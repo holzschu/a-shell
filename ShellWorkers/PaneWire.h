@@ -18,6 +18,7 @@ NSObject<AShellPaneWire> *ashell_worker_service(void);
 
 // A worker asks its owning host to allocate another isolated process.
 @protocol AShellSpawnBrokerWire
+- (void)bookmarkedDirectory:(NSString * _Nonnull)path reply:(void (^ _Nonnull)(NSString * _Nonnull))reply;
 - (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;
 - (void)spawnHostChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;
 - (void)pollChild:(NSString *)token reply:(void (^)(int, int))reply;
@@ -29,4 +30,4 @@ NSObject<AShellPaneWire> *ashell_worker_service(void);
 - (void)releaseChild:(NSString *)token;
 @end
 
-NSObject<AShellSpawnBrokerWire> *ashell_spawn_broker(void);
+NSObject<AShellSpawnBrokerWire> * _Nonnull ashell_spawn_broker(void);
