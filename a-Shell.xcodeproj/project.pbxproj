@@ -7,6 +7,9 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		E70200000000000000000003 /* TmuxNative.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000001 /* TmuxNative.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		E70200000000000000000006 /* TmuxHost.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000004 /* TmuxHost.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		E70200000000000000000009 /* TmuxAcceptance.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000007 /* TmuxAcceptance.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		BD38832A31B54982B7A1DF41 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		830BC06085C3439AB6B9CF38 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		C641E445E2774E1083C01C0A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
@@ -1384,6 +1387,9 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				E70200000000000000000006 /* TmuxHost.xcframework in Embed Frameworks */,
+				E70200000000000000000009 /* TmuxAcceptance.xcframework in Embed Frameworks */,
+				E70200000000000000000003 /* TmuxNative.xcframework in Embed Frameworks */,
 				2269076E2F97BBD20071F551 /* curl-impersonate.framework in Embed Frameworks */,
 				22D1424B2E62091700E76E2E /* Python.framework in Embed Frameworks */,
 				22D1424C2E62091700E76E2E /* Python-_cffi_backend.framework in Embed Frameworks */,
@@ -2303,6 +2309,9 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		E70200000000000000000001 /* TmuxNative.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "tmux/build/TmuxNative.xcframework"; sourceTree = SOURCE_ROOT; };
+		E70200000000000000000004 /* TmuxHost.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "tmux/build/TmuxHost.xcframework"; sourceTree = SOURCE_ROOT; };
+		E70200000000000000000007 /* TmuxAcceptance.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = "tmux/build/TmuxAcceptance.xcframework"; sourceTree = SOURCE_ROOT; };
 		6340626F325A4F91A38BF63C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		070AE9F6D58955EE5B3B2FB9 /* Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Worker.swift; path = "$(DERIVED_FILE_DIR)/Worker.swift"; sourceTree = "<absolute>"; };
 		0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShellWorkers/Worker.xcconfig; sourceTree = SOURCE_ROOT; };
@@ -3505,6 +3514,9 @@
 		22984EE122C93DBC00069497 = {
 			isa = PBXGroup;
 			children = (
+				E70200000000000000000004 /* TmuxHost.xcframework */,
+				E70200000000000000000007 /* TmuxAcceptance.xcframework */,
+				E70200000000000000000001 /* TmuxNative.xcframework */,
 				A2B1818A0000000000000002 /* Herdr LICENSE */,
 				220F36512BC458C800842FEE /* PrivacyInfo.xcprivacy */,
 				223FC3CA2611F9C300CDC89F /* wasm.html */,
