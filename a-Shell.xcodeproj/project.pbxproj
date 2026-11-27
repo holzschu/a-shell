@@ -7,11 +7,6 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
-		BD38832A31B54982B7A1DF41 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
-		830BC06085C3439AB6B9CF38 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
-		C641E445E2774E1083C01C0A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
-		2D38E053FCDE4311A49EFF55 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
-		92340F9058C04FF08197BBD0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		01254C24560A350B59662101 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		059C086B6EEAB7CA8D2590E6 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		0673335401F0E6294B1D6A65 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
@@ -128,9 +123,6 @@
 		224A903C2ADD0999006DB9CC /* AppDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22984EED22C93DBC00069497 /* AppDelegate.swift */; };
 		224A903E2ADD0999006DB9CC /* Tips.swift in Sources */ = {isa = PBXBuildFile; fileRef = 223A1C1B2A5EDCA700B1B9AD /* Tips.swift */; };
 		224A903F2ADD0999006DB9CC /* SceneDelegate.swift in Sources */ = {isa = PBXBuildFile; fileRef = 22984EEF22C93DBC00069497 /* SceneDelegate.swift */; };
-		F4276B2BA7C245A48B6E2821 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
-		F4276B2BA7C245A48B6E2822 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
-		F4276B2BA7C245A48B6E2823 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		224A90402ADD0999006DB9CC /* Intents.intentdefinition in Sources */ = {isa = PBXBuildFile; fileRef = 2220059F2871EF3300DC7A23 /* Intents.intentdefinition */; };
 		224A90412ADD0999006DB9CC /* UIColor+hexString.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2291286622D9DAC40004A5EA /* UIColor+hexString.swift */; };
 		224A90422ADD0999006DB9CC /* UIViewController+showAlert.swift in Sources */ = {isa = PBXBuildFile; fileRef = 226AD81D23436B7A00E5D672 /* UIViewController+showAlert.swift */; };
@@ -1005,6 +997,7 @@
 		22FFB44429E88AE80054F01F /* url-polyfill.js in Resources */ = {isa = PBXBuildFile; fileRef = 22FFB44329E88AE60054F01F /* url-polyfill.js */; };
 		27937DD7D9B079E79382E010 /* ShellWorkerD.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 671E1D67938C7F8A1BF10D84 /* ShellWorkerD.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		2A45EE5BE77CD575DD0ADEBE /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		2D38E053FCDE4311A49EFF55 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		359DDEBBC7AB6E4D48032723 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		35CEEFFA3E32E690A179CFAC /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		3AABA6ADD41BDE6C2C6BEC6E /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
@@ -1061,9 +1054,11 @@
 		755E22C57BB293CDAD64CB41 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		7A025EB47CCEBDAA7E49CB3E /* ShellWorkers/Host.swift in Sources */ = {isa = PBXBuildFile; fileRef = D847238C57D48CADF264887A /* ShellWorkers/Host.swift */; };
 		8299DBD0E93022AAEACE5F54 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		830BC06085C3439AB6B9CF38 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		87806CB937978E72E1E59179 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		89483CE425CC48B2008EF012 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
 		8F4F306A0A771AF4667582BA /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		92340F9058C04FF08197BBD0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		92590DF487A4D5B48CEE3C36 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
 		948BA9E69DBEE6BFD829414C /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		96976D843556F3E024DE3B2F /* ShellWorkerJ.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 93314A863CABFBA3A5626312 /* ShellWorkerJ.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -1079,11 +1074,13 @@
 		B70CFF8BCD5A858CCB5D600B /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		BA926A37EC68326E951422FF /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		BD336245D81BD967822E8805 /* ShellWorkerF.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = A8EA5B4748F0CC00F65BA1A1 /* ShellWorkerF.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		BD38832A31B54982B7A1DF41 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		C14B2CCCCE38CFD39751A8F3 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C27C502276A1F0301FBC2CBA /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C3EEB3DED5B57200DA36F34E /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C608987E0D35D7D8C92CF091 /* ShellWorkers/RemotePane.m in Sources */ = {isa = PBXBuildFile; fileRef = 11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */; };
 		C608987E0D35D7D8C92CF092 /* codex/home.m in Sources */ = {isa = PBXBuildFile; fileRef = 11189940A2AF26A6542BDEB0 /* codex/home.m */; };
+		C641E445E2774E1083C01C0A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		CDECC5E5A6CB9CC531134296 /* ShellWorkerE.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 366758A2DEC0386D139D2234 /* ShellWorkerE.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D2F30C91685F9DC284616312 /* ShellWorkerA.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 3BA328FE78F02ED540EFB7DA /* ShellWorkerA.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8F1C3A27B5E4E0C9A61B2F4 /* ExecuteLongCommandIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D42108A37D6DADFD0F492BE /* ExecuteLongCommandIntent.swift */; };
@@ -1093,6 +1090,9 @@
 		E6EE7A32A41968AF7EFAAF71 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		F1632FC1E103CFB4010F7006 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		F2D20BDE70DB7C92C03509DE /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		F4276B2BA7C245A48B6E2821 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
+		F4276B2BA7C245A48B6E2822 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
+		F4276B2BA7C245A48B6E2823 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		FD33E045D3FF5D175364CB7C /* ShellWorkerC.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 1D81B2E2F18AE7821D05A7AD /* ShellWorkerC.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
@@ -2114,7 +2114,6 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
-		6340626F325A4F91A38BF63C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		070AE9F6D58955EE5B3B2FB9 /* Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Worker.swift; path = "$(DERIVED_FILE_DIR)/Worker.swift"; sourceTree = "<absolute>"; };
 		0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShellWorkers/Worker.xcconfig; sourceTree = SOURCE_ROOT; };
 		0D42108A37D6DADFD0F492BE /* ExecuteLongCommandIntent.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExecuteLongCommandIntent.swift; sourceTree = "<group>"; };
@@ -2252,7 +2251,6 @@
 		22984EEA22C93DBC00069497 /* a-Shell.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = "a-Shell.app"; sourceTree = BUILT_PRODUCTS_DIR; };
 		22984EED22C93DBC00069497 /* AppDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppDelegate.swift; sourceTree = "<group>"; };
 		22984EEF22C93DBC00069497 /* SceneDelegate.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneDelegate.swift; sourceTree = "<group>"; };
-		F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveCommandRestoration.swift; sourceTree = "<group>"; };
 		22984EF122C93DBC00069497 /* ContentView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContentView.swift; sourceTree = "<group>"; };
 		22984EF322C93DBF00069497 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
 		22984EF622C93DBF00069497 /* Preview Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = "Preview Assets.xcassets"; sourceTree = "<group>"; };
@@ -2978,6 +2976,7 @@
 		610000000000000000000010 /* Themes */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Themes; path = Resources/Themes; sourceTree = SOURCE_ROOT; };
 		619225000000000000000002 /* gitoxide/gitoxide.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = gitoxide/gitoxide.xcframework; sourceTree = SOURCE_ROOT; };
 		620000000000000000000001 /* TerminalPrompt.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalPrompt.swift; sourceTree = "<group>"; };
+		6340626F325A4F91A38BF63C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		671E1D67938C7F8A1BF10D84 /* ShellWorkerD.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = ShellWorkerD.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		6BD953652BFFCC0C00C2508F /* PutFileIntentHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PutFileIntentHandler.swift; sourceTree = "<group>"; };
 		6BD953692BFFCC4000C2508F /* GetFileIntentHandler.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = GetFileIntentHandler.swift; sourceTree = "<group>"; };
@@ -3006,6 +3005,7 @@
 		BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/Worker.m; sourceTree = SOURCE_ROOT; };
 		CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/NativePane.m; sourceTree = SOURCE_ROOT; };
 		D847238C57D48CADF264887A /* ShellWorkers/Host.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellWorkers/Host.swift; sourceTree = SOURCE_ROOT; };
+		F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = InteractiveCommandRestoration.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -5940,7 +5940,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = "a-Shell/a-Shell.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 619;
+				CURRENT_PROJECT_VERSION = 620;
 				DEAD_CODE_STRIPPING = NO;
 				DEVELOPMENT_ASSET_PATHS = "a-Shell/Preview\\ Content";
 				ENABLE_ON_DEMAND_RESOURCES = NO;
@@ -6010,7 +6010,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = "a-Shell/a-Shell.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 619;
+				CURRENT_PROJECT_VERSION = 620;
 				DEAD_CODE_STRIPPING = NO;
 				DEVELOPMENT_ASSET_PATHS = "a-Shell/Preview\\ Content";
 				ENABLE_ON_DEMAND_RESOURCES = NO;
