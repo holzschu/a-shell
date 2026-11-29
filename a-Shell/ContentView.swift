@@ -1326,7 +1326,6 @@ struct ContentView: View {
     @State private var keyboardHeight: CGFloat = 0
     @State private var lastKeyboardHeight: CGFloat = 0
     @State private var frameHeight: CGFloat = 0
-    @State private var frameWidth: CGFloat = 0
     @State private var dynamicIsland: CGFloat = 0
     @State private var localShowWebView: Bool = false
 
@@ -1453,12 +1452,8 @@ struct ContentView: View {
                     keyboardHeight = 0
                 }
                 frameHeight = geometry.size.height
-                frameWidth = geometry.size.width
                 if (!isiPad) {
                     // iPhones (only)
-                    if (frameWidth > UIScreen.main.bounds.width) {
-                        frameWidth = UIScreen.main.bounds.width
-                    }
                     let globalFrame = geometry.frame(in: .global)
                     if (globalFrame.minY > 45) {
                         // There is a dynamic island at the top, we need to move the terminal window up a bit.
@@ -1519,7 +1514,6 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .init("showWebView"), object: webview.webView)) { _ in
                 keyboardHeight = 0
                 frameHeight = isiPad ? 0 : geometry.size.height
-                frameWidth = geometry.size.width
                 localShowWebView = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .init("hideWebView"))) { _ in
@@ -1531,7 +1525,7 @@ struct ContentView: View {
                                                                 
             // iPhones
             .if(!isiPad && showWebView && localShowWebView) {
-                $0.frame(height: min(frameHeight, geometry.size.height)).position(x: frameWidth / 2, y: frameHeight / 2 - dynamicIsland )
+                $0.frame(height: min(frameHeight, geometry.size.height)).position(x: geometry.size.width / 2, y: frameHeight / 2 - dynamicIsland )
             }
             // if nothing is defined, the size is geometry.size.height
             .if((viewBehavior == .ignoreSafeArea || viewBehavior == .original) && isiPad && showWebView && localShowWebView) {
