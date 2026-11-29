@@ -40,6 +40,28 @@ if [[ $product == codex ]]; then
   checksum=a7b8881369549973ae46bd362702b92980abafdbd2537befa3c339b94029d38b
 fi
 if [[ $product != Herdr && ( $product != node || -n $stage ) && $stage != package ]]; then
+  checked_sdk=''
+  for platform in "${platforms[@]}"; do
+    sdk=iphonesimulator
+    [[ $platform != device ]] || sdk=iphoneos
+    [[ $sdk != "$checked_sdk" ]] || continue
+    if ! sdk_path=$(xcrun --sdk "$sdk" --show-sdk-path) ||
+      ! floor=$(plutil -extract "SupportedTargets.$sdk.MinimumDeploymentTarget" raw -o - "$sdk_path/SDKSettings.plist") ||
+      [[ ! $floor =~ ^[0-9]+(\.[0-9]+)+$ ]]; then
+      echo "Cannot read the $sdk deployment floor; select a complete Xcode with DEVELOPER_DIR." >&2
+      exit 2
+    fi
+    if ! awk -v required="$sdk_minimum" -v floor="$floor" 'BEGIN {
+      n = split(required, r, "."); m = split(floor, f, ".")
+      for (i = 1; i <= n || i <= m; i++) {
+        if (r[i]+0 != f[i]+0) exit (r[i]+0 < f[i]+0)
+      }
+    }'; then
+      echo "$sdk SDK requires iOS $floor, but $product builds ios_system $sdk_minimum. Select the workflow Xcode via DEVELOPER_DIR; do not raise the deployment pin." >&2
+      exit 2
+    fi
+    checked_sdk=$sdk
+  done
   if [[ ! -f $work/ios-system.tar.gz ]]; then
     curl -fLsS --retry 2 --connect-timeout 15 --max-time 300 \
       "https://codeload.github.com/holzschu/ios_system/tar.gz/$revision" -o "$work/ios-system.tar.gz.part"
