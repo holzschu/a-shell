@@ -28,4 +28,6 @@ uv run ci/build-app.py package > xcfs/Package.swift
 uv run ci/build-app.py package --check
 ```
 
-Run `bash tests/app-frameworks.sh` to check the staging CLI's missing-input summary, universal Simulator fallback, rerun, checksum failure and second-interpreter packaging without network downloads.
+Each archive download has one retry window shared by all dependent paths. The summary names the archive and lists those paths together. If the pinned nightly.link route is slow and you have an authorized GitHub session, download the same archive with `gh api repos/OWNER/REPO/actions/artifacts/ID/zip > archive.zip`, verify its SHA-256 against the manifest, then copy it into `.build/app-frameworks/archives/<sha256>.zip` from the same checkout. Do not seed the cache if the digest does not match.
+
+Run `bash tests/app-frameworks.sh` to check the staging CLI's retry arguments, shared failures, checksum handling, universal Simulator fallback, rerun and second-interpreter packaging without network downloads.
