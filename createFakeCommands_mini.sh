@@ -75,6 +75,7 @@ touch Resources_mini/bin/uniq
 touch Resources_mini/bin/unlink
 touch Resources_mini/bin/unsetenv
 touch Resources_mini/bin/uptime
+touch Resources_mini/bin/nvim
 touch Resources_mini/bin/vim
 touch Resources_mini/bin/wc
 touch Resources_mini/bin/whoami
@@ -103,3 +104,6 @@ touch Resources_mini/bin/mogrify
 touch Resources_mini/bin/montage
 touch Resources_mini/bin/stream
 
+touch Resources_mini/bin/tmux
+touch Resources_mini/bin/tmux-native
+touch Resources_mini/bin/tmux-acceptance
