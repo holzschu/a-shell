@@ -623,6 +623,10 @@ def build(
                 ["sh", root / "scripts/python-stdlib-tests.sh", "--check", app],
                 check=True,
             )
+            subprocess.run(
+                ["sh", root / "scripts/python-bytecode.sh", "--check", app],
+                check=True,
+            )
     except (InputError, OSError, subprocess.CalledProcessError) as error:
         report(scheme, platform, f"Build or executable verification failed: {error}")
         raise typer.Exit(1) from error
