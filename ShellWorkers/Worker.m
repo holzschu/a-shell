@@ -26,6 +26,14 @@ __attribute__((used, visibility("default"))) int clear(int argc, char **argv) {
     return fputs("\033[H\033[2J", thread_stdout) == EOF || fflush(thread_stdout) == EOF ? 1 : 0;
 }
 
+// Query the extension's real entitlement through Foundation. The containing
+// app's existing metadata names the shared container; no path is manufactured.
+__attribute__((used, visibility("default"))) int ashell_worker_has_shared_container(void) {
+    NSBundle *app = [NSBundle bundleWithURL:NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent];
+    NSString *group = [app objectForInfoDictionaryKey:@"AppGroupIdentifier"];
+    return group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group] != nil;
+}
+
 static int check_directory(NSURL *url) {
     DIR *directory = opendir(url.fileSystemRepresentation);
     if (!directory) return errno;
@@ -35,7 +43,7 @@ static int check_directory(NSURL *url) {
 static int check_documents_write(NSURL *documents, NSString *probe) {
     NSString *parent = probe.stringByDeletingLastPathComponent.stringByResolvingSymlinksInPath;
     if (![parent isEqualToString:documents.path.stringByResolvingSymlinksInPath] ||
-        ![probe.lastPathComponent hasPrefix:@".ashell-worker-access."]) return EINVAL;
+        ![probe.lastPathComponent hasPrefix:@".ashell-pane-access."]) return EINVAL;
     int directory = open(probe.fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC);
     if (directory < 0) return errno;
     int fd = openat(directory, "capability", O_RDWR | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
@@ -54,6 +62,14 @@ static int check_documents_write(NSURL *documents, NSString *probe) {
 }
 
 static id<AShellSpawnBrokerWire> spawnBroker;
+
+// The host owns bookmark names; return a copy for the prompt renderer to free.
+__attribute__((used, visibility("default"))) char *ashell_bookmarked_directory(const char *path) {
+    if (!spawnBroker || !path) return NULL;
+    __block NSString *display = nil;
+    [spawnBroker bookmarkedDirectory:@(path) reply:^(NSString *value) { display = value; }];
+    return display ? strdup(display.UTF8String) : NULL;
+}
 @interface BrokerRemoteChild : NSObject
 @property(nonatomic, strong) id<AShellSpawnBrokerWire> broker;
 @property(nonatomic, copy) NSString *token;
@@ -175,6 +191,9 @@ __attribute__((used, visibility("default"))) int ashell_worker_host_interrupt(vo
     return result;
 }
 
+__attribute__((used, visibility("default"))) int ashell_worker_resize(void *job, unsigned cols, unsigned rows) { return ashell_worker_host_resize(job, cols, rows); }
+__attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *job) { return ashell_worker_host_interrupt(job); }
+
 @interface PaneService : NSObject <AShellPaneWire>
 @end
 
@@ -234,16 +253,22 @@ __attribute__((used, visibility("default"))) int ashell_worker_host_interrupt(vo
     if (!temporaryDirectory.length) { [self releasePane]; reply(EIO, nil, nil, getpid()); return; }
     // The host's directory bookmark does not grant its tmp directory. Keep the
     // extension's stock Foundation/libc temp domain in both environment views.
-    NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithCapacity:env.count + 3];
+    NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithCapacity:env.count + 6];
     for (NSString *value in env)
-        if (![value hasPrefix:@"TMPDIR="] && ![value hasPrefix:@"HOME="] &&
-            ![value hasPrefix:@"ASHELL_WORKER_PID="] && ![value hasPrefix:@"ASHELL_WORKER_ROOT_PID="]) [environment addObject:value];
+        if (![value hasPrefix:@"ASHELL_REQUIRED_APP_GROUP="] && ![value hasPrefix:@"TMPDIR="] && ![value hasPrefix:@"HOME="] &&
+            ![value hasPrefix:@"ASHELL_WORKER_PID="] && ![value hasPrefix:@"ASHELL_WORKER_ROOT_PID="] &&
+            ![value hasPrefix:@"ASHELL_IOS_PTY="] && ![value hasPrefix:@"LC_CTYPE="] &&
+            ![value hasPrefix:@"ASHELL_IOS_SOCKET_INPUT="]) [environment addObject:value];
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
     // A home-root bookmark can resolve relative to the extension's own home.
     // Documents retains the host path; nested spawns need that same host HOME.
     [environment addObject:[@"HOME=" stringByAppendingString:documentsURL.URLByDeletingLastPathComponent.path]];
     // Dash imports libc environ when it initializes its own variable table.
     [environment addObject:[NSString stringWithFormat:@"ASHELL_WORKER_PID=%d", getpid()]];
+    // Use socket input on both SDKs; device workers cannot own a kernel PTY.
+    [environment addObject:@"ASHELL_IOS_PTY=0"];
+    [environment addObject:@"LC_CTYPE=UTF-8"];
+    [environment addObject:@"ASHELL_IOS_SOCKET_INPUT=1"];
     env = environment;
     initializeEnvironment();
     // The app embeds Python and pythonA only. Reuse those slots instead of
@@ -263,20 +288,12 @@ __attribute__((used, visibility("default"))) int ashell_worker_host_interrupt(vo
         if (!stockCommands || addCommandList(stockCommands)) { [self releasePane]; reply(ENOENT, nil, nil, getpid()); return; }
     }
     // Match stock SceneDelegate before libedit decodes Unicode or measures it.
-    if (setenv("LC_CTYPE", "UTF-8", 1)) { int error = errno; [self releasePane]; reply(error, nil, nil, getpid()); return; }
     const char *locale = setlocale(LC_CTYPE, "UTF-8");
     if (!locale) { [self releasePane]; reply(EINVAL, nil, nil, getpid()); return; }
     NSLog(@"Shell worker locale: real_pid=%d ctype=%s", getpid(), locale);
-    // The physical device has no kernel tty. Use the same socket-backed route
-    // on Simulator so its acceptance cannot pass through a desktop-only PTY.
-    if (setenv("ASHELL_IOS_PTY", "0", 1)) { int error = errno; [self releasePane]; reply(error, nil, nil, getpid()); return; }
-    const char **values = calloc(env.count + 3, sizeof(char *));
+    const char **values = calloc(env.count + 1, sizeof(char *));
     if (!values) { [self releasePane]; reply(ENOMEM, nil, nil, getpid()); return; }
-    for (NSUInteger i = 0; i < env.count; i++)
-        values[i] = [env[i] hasPrefix:@"ASHELL_IOS_PTY="] ? "ASHELL_IOS_PTY=0" :
-            [env[i] hasPrefix:@"LC_CTYPE="] ? "LC_CTYPE=UTF-8" : env[i].UTF8String;
-    values[env.count] = "LC_CTYPE=UTF-8";
-    values[env.count + 1] = "ASHELL_IOS_SOCKET_INPUT=1";
+    for (NSUInteger i = 0; i < env.count; i++) values[i] = env[i].UTF8String;
     int fd = -1;
     int secretFd = secretInput ? secretInput.fileDescriptor : -1;
     ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separateStderr,

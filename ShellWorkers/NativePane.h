@@ -59,7 +59,9 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
 // Lost XPC returns -EPIPE without inventing an exit status. Explicit cancellation
 // returns 137; that status does not identify the cause of an unexpected process loss.
 int ashell_pane_poll(void *job, int *status_out);
-// Optional usage is the worker's RUSAGE_SELF snapshot at exit, unavailable for lost workers.
+// Reports the worker process's RUSAGE_SELF snapshot at exit (process lifetime,
+// not per-command CPU accounting); usage_available is zero for lost workers
+// or when no sample exists.
 int ashell_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out, int *usage_available);
 
 // These operations return 0 or POSITIVE errno, unlike poll.
