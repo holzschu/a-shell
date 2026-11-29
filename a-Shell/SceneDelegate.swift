@@ -51,12 +51,10 @@ extension UIBarButtonItem {
 
     var toolbarSelected: Bool {
         get {
-            if #available(iOS 15, *) { return isSelected }
-            return (customView as? UIButton)?.isSelected ?? false
+            return isSelected
         }
         set {
-            if #available(iOS 15, *) { isSelected = newValue }
-            else { (customView as? UIButton)?.isSelected = newValue }
+            isSelected = newValue
         }
     }
 }
@@ -79,7 +77,9 @@ private final class PhonePasteTarget: UIResponder {
 }
 
 private final class PhoneSymbolItem: UIBarButtonItem {
-    var symbols: [String] = []
+    // The #+= group's entries in order: the text on each panel cell and the item whose action runs when it is chosen.
+    var entries: [(value: String, item: UIBarButtonItem)] = []
+    var symbols: [String] { entries.map(\.value) }
 }
 
 private final class PhoneSymbolButton: UIButton {
@@ -90,7 +90,7 @@ private final class PhoneSymbolButton: UIButton {
     }
 }
 
-// Both keys measure motion from touch-down, independently of the key's centre.
+// The arrow key measures motion from touch-down, independently of the key's centre.
 private func toolbarMotion(_ delta: CGPoint) -> (direction: String, arrowReady: Bool) {
     let horizontal = abs(delta.x) > abs(delta.y)
     let major = horizontal ? abs(delta.x) : abs(delta.y)
@@ -99,19 +99,45 @@ private func toolbarMotion(_ delta: CGPoint) -> (direction: String, arrowReady: 
     return (direction, (major >= 12 && minor <= 0.58 * major) || hypot(delta.x, delta.y) >= 24)
 }
 
+// The combined arrow keys and the directions each one moves in; a flick on the key moves only along these.
+private let combinedArrowDirections = ["up.down.left.right": ["up", "down", "left", "right"], "up.down": ["up", "down"], "left.right": ["left", "right"], "up": ["up"], "down": ["down"], "left": ["left"], "right": ["right"]]
+
+// Holds the arrow key's own icon, so the key shows it again after a flick has shown a direction glyph, whether a
+// tap moves the cursor (it does for a key from .toolbarDefinition, the stock key shows a hint instead), and the
+// directions the key moves in.
+private final class PrecisionArrowGesture: UILongPressGestureRecognizer {
+    var restingImage: UIImage?
+    var tapMoves = false
+    var directions: [String] = []
+}
+
 // Keep the customizable item model and the iPad assistant, but avoid UIToolbar's
 // automatic overflow on a phone keyboard's narrower key pitch.
 final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     static let symbolConfiguration = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold, scale: .medium)
     private var nativeToolbar: UIToolbar?
+    // The glass capsule exists only on iOS 26 iPhones; every other device keeps the native toolbar.
+    static var isCustom: Bool {
+        if #available(iOS 26, *) { return UIDevice.current.userInterfaceIdiom == .phone }
+        return false
+    }
     private let glass = UIVisualEffectView()
     private let more = UIButton(type: .system)
     private let keyFeedback = UIImpactFeedbackGenerator(style: .light)
     private var keys: [UIBarButtonItem] = []
-    var insertSymbol: ((String) -> Void)?
+    var insertSymbol: ((String, UIBarButtonItem?) -> Void)?
     weak var outsideWindow: UIWindow?
     var pasteTarget: UIPasteConfigurationSupporting?
     var configureArrow: ((UIBarButtonItem, UIView) -> Void)?
+    override var backgroundColor: UIColor? {
+        didSet { nativeToolbar?.backgroundColor = backgroundColor }
+    }
+    // Forward the assigned color: reading tintColor back from this UIInputView returns white, even after .label was set (iOS 17.5), which drew the native toolbar's keys white on the terminal background.
+    override var tintColor: UIColor! {
+        willSet { nativeToolbar?.tintColor = newValue }
+    }
+    private var pasteControlStyle = UIUserInterfaceStyle.unspecified
+    private var pasteControl: UIView?
     private var symbolItem: PhoneSymbolItem?
     private var symbolPanel: UIView?
     private var symbolCells: [UIButton] = []
@@ -121,7 +147,7 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     private var symbolArmed = false
     private var symbolSelection: Int?
     var symbolFontName = factoryFontName {
-        didSet { if #available(iOS 15, *) { symbolCells.forEach { $0.setNeedsUpdateConfiguration() } } }
+        didSet { symbolCells.forEach { $0.setNeedsUpdateConfiguration() } }
     }
     private var outsideTaps: [UITapGestureRecognizer] = []
     private var keyboardObservers: [NSObjectProtocol] = []
@@ -130,13 +156,15 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     private var keyboardAnimationOptions: UIView.AnimationOptions = [.beginFromCurrentState, .allowUserInteraction, .curveEaseInOut]
     private var voiceOverObserver: NSObjectProtocol?
     private(set) var symbolsPinned = false
-    static let symbolNames = ["%": "Percent", "[": "Left bracket", "]": "Right bracket", "{": "Left brace", "}": "Right brace", "+": "Plus", "#": "Hash", "^": "Caret", "_": "Underscore", "$": "Dollar", "-": "Hyphen", "/": "Slash", "~": "Tilde", "|": "Pipe", ".": "Period", "*": "Asterisk", ";": "Semicolon", "<": "Less-than", "&": "Ampersand", "=": "Equals", "\"": "Double quote", "'": "Single quote", "`": "Backtick", "\\": "Backslash", ">": "Greater-than"]
+    static let symbolNames = ["%": "Percent", "[": "Left bracket", "]": "Right bracket", "{": "Left brace", "}": "Right brace", "+": "Plus", "#": "Hash", "_": "Underscore", "$": "Dollar", "-": "Hyphen", "/": "Slash", "~": "Tilde", "|": "Pipe", ".": "Period", "*": "Asterisk", ";": "Semicolon", "<": "Less-than", "&": "Ampersand", "=": "Equals", "\"": "Double quote", "'": "Single quote", "`": "Backtick", "\\": "Backslash", ">": "Greater-than"]
     var items: [UIBarButtonItem]? {
         get { nativeToolbar?.items ?? keys }
         set {
             if let nativeToolbar { nativeToolbar.items = newValue; return }
             keys.forEach { $0.customView?.removeFromSuperview() }
             keys = newValue ?? []
+            let wasPinned = symbolsPinned, oldSymbols = symbolItem?.symbols
+            symbolItem = nil
             for item in keys {
                 if item.customView == nil {
                     let key = item is PhoneSymbolItem ? PhoneSymbolButton(type: .system) : UIButton(type: .system)
@@ -147,10 +175,8 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
                             UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
                         }, for: .touchUpInside)
                     }
-                    if #available(iOS 15, *) {
-                        key.configurationUpdateHandler = { button in
-                            button.alpha = button.isHighlighted ? 0.5 : 1
-                        }
+                    key.configurationUpdateHandler = { button in
+                        button.alpha = button.isHighlighted ? 0.5 : 1
                     }
                     item.customView = key
                 }
@@ -159,7 +185,8 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
                 }
                 // Keep key colors outside the glass effect's legibility adaptation.
                 if let key = item.customView { addSubview(key) }
-                if item.possibleTitles?.contains("up.down.left.right") == true, let key = item.customView { configureArrow?(item, key) }
+                let combinedArrow = item.possibleTitles?.contains(where: { combinedArrowDirections[$0] != nil }) == true
+                if combinedArrow, let key = item.customView { configureArrow?(item, key) }
                 if let group = item as? PhoneSymbolItem, let key = item.customView as? UIButton {
                     symbolItem = group
                     group.toolbarSelected = symbolsPinned
@@ -175,28 +202,35 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
                     key.addGestureRecognizer(touch)
                     key.isExclusiveTouch = true
                     key.accessibilityLabel = "Symbols"
-                    key.accessibilityHint = UIAccessibility.isVoiceOverRunning ? "Double-tap for symbols. Actions include Period." : "Tap for symbols. Swipe down for a period."
+                    key.accessibilityHint = "Tap for symbols. Swipe down for a period."
                     (key as? PhoneSymbolButton)?.activateSymbol = { [weak self] in self?.toggleSymbols() }
-                    key.accessibilityCustomActions = (["."] + group.symbols.filter { $0 != "." }).map { value in
-                        UIAccessibilityCustomAction(name: Self.symbolNames[value] ?? value) { [weak self] _ in
-                            self?.chooseSymbol(value); return true
+                    let periodEntry = group.entries.first { $0.value == "." }?.item
+                    let period = UIAccessibilityCustomAction(name: Self.symbolNames["."] ?? ".") { [weak self] _ in
+                        self?.chooseSymbol(".", entry: periodEntry); return true
+                    }
+                    key.accessibilityCustomActions = [period] + group.entries.filter { $0.value != "." }.map { entry in
+                        UIAccessibilityCustomAction(name: Self.symbolNames[entry.value] ?? entry.value) { [weak self] _ in
+                            self?.chooseSymbol(entry.value, entry: entry.item); return true
                         }
                     }
                     key.addAction(UIAction(identifier: UIAction.Identifier("symbol-activation")) { [weak self] _ in self?.toggleSymbols() }, for: .primaryActionTriggered)
-
                 }
-                if item.possibleTitles?.contains("up.down.left.right") != true, let key = item.customView as? UIButton {
+                // While VoiceOver runs, the two-direction keys get no flick and keep their touch-down haptic.
+                let flickKey = item.possibleTitles?.contains("up.down.left.right") == true || (combinedArrow && !UIAccessibility.isVoiceOverRunning)
+                if !flickKey, let key = item.customView as? UIButton {
                     key.removeTarget(self, action: #selector(keyTouchDown), for: .touchDown)
                     key.addTarget(self, action: #selector(keyTouchDown), for: .touchDown)
                 }
             }
+            if symbolItem == nil { closeSymbols() }
+            else if wasPinned, symbolItem?.symbols != oldSymbols { closeSymbols(duration: 0); pinSymbols() }
             setNeedsLayout()
         }
     }
 
     init(frame: CGRect) {
         super.init(frame: frame, inputViewStyle: .default)
-        if UIDevice.current.userInterfaceIdiom != .phone {
+        guard #available(iOS 26, *), Self.isCustom else {
             let toolbar = UIToolbar(frame: bounds)
             nativeToolbar = toolbar
             addSubview(toolbar)
@@ -206,16 +240,13 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
         allowsSelfSizing = true
         autoresizingMask = .flexibleHeight
         semanticContentAttribute = .forceLeftToRight
-        if #available(iOS 26, *) {
-            let effect = UIGlassEffect(style: .regular)
-            effect.tintColor = .systemGray5
-            glass.effect = effect
-        }
-        else { glass.effect = UIBlurEffect(style: .systemMaterial) }
+        let effect = UIGlassEffect(style: .regular)
+        effect.tintColor = .systemGray5
+        glass.effect = effect
         glass.layer.cornerRadius = 22
         glass.clipsToBounds = false
         glass.isUserInteractionEnabled = false
-        if #available(iOS 26, *) { glass.cornerConfiguration = .capsule() }
+        glass.cornerConfiguration = .capsule()
         addSubview(glass)
         more.setImage(UIImage(systemName: "ellipsis", withConfiguration: Self.symbolConfiguration), for: .normal)
         more.accessibilityLabel = "More keys"
@@ -240,9 +271,9 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
             })
         }
         voiceOverObserver = NotificationCenter.default.addObserver(forName: UIAccessibility.voiceOverStatusDidChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            guard let self else { return }
-            self.closeSymbols()
-            if showToolbar { (self.outsideWindow?.windowScene?.delegate as? SceneDelegate)?.showEditorToolbar() }
+            self?.closeSymbols()
+            guard let scene = self?.outsideWindow?.windowScene?.delegate as? SceneDelegate, scene.showToolbar else { return }
+            scene.showEditorToolbar()
         }
     }
 
@@ -254,16 +285,22 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
     @available(iOS 16, *)
     private func makePasteControl(target: UIPasteConfigurationSupporting) -> UIPasteControl {
+        // The toolbar regenerates its keys whenever a service item registers, and a new control starts dimmed until the system validates it: reuse the current one while its colors still match.
+        if let pasteControl = pasteControl as? UIPasteControl, pasteControl.target === target, pasteControlStyle == traitCollection.userInterfaceStyle {
+            return pasteControl
+        }
         let configuration = UIPasteControl.Configuration()
         configuration.displayMode = .iconOnly
         configuration.cornerStyle = .capsule
         configuration.baseBackgroundColor = UIColor { traits in
             traits.userInterfaceStyle == .dark
-                ? UIColor(red: 44.0 / 255.0, green: 44.0 / 255.0, blue: 46.0 / 255.0, alpha: 1)
-                : UIColor(red: 230.0 / 255.0, green: 230.0 / 255.0, blue: 235.0 / 255.0, alpha: 1)
+            ? UIColor(red: 44.0 / 255.0, green: 44.0 / 255.0, blue: 46.0 / 255.0, alpha: 1)
+            : UIColor(red: 230.0 / 255.0, green: 230.0 / 255.0, blue: 235.0 / 255.0, alpha: 1)
         }.resolvedColor(with: traitCollection)
         configuration.baseForegroundColor = UIColor.label.resolvedColor(with: traitCollection)
+        pasteControlStyle = traitCollection.userInterfaceStyle
         let paste = UIPasteControl(configuration: configuration)
+        pasteControl = paste
         paste.target = target
         paste.addTarget(self, action: #selector(keyTouchDown), for: .touchDown)
         return paste
@@ -272,6 +309,8 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     @available(iOS 16, *)
     private func rebuildPasteControls() {
         guard let pasteTarget else { return }
+        // A new control starts dimmed until the system validates it: keep the current one while its resolved colors still match the style.
+        guard pasteControlStyle != traitCollection.userInterfaceStyle else { return }
         for item in keys where item.possibleTitles?.contains("paste") == true {
             let frame = item.customView?.frame ?? .zero
             item.customView?.removeFromSuperview()
@@ -319,7 +358,7 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     }
 
     private var keyboardGap: CGFloat {
-        if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .phone { return 8 }
+        if Self.isCustom { return 8 }
         return 0
     }
     var pinnedPanelHeight: CGFloat {
@@ -333,7 +372,7 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
     func containsKeyboardGap(_ point: CGPoint) -> Bool {
         keyboardGap > 0 && bounds.contains(point) && point.y >= glass.frame.maxY
     }
-    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: toolbarVisible ? 45 + keyboardGap : 0) }
+    override var intrinsicContentSize: CGSize { CGSize(width: UIView.noIntrinsicMetric, height: toolbarVisible ? (nativeToolbar == nil ? 45 + keyboardGap : 40) : 0) }
 
     override func systemLayoutSizeFitting(_ targetSize: CGSize) -> CGSize {
         CGSize(width: bounds.width, height: intrinsicContentSize.height)
@@ -362,13 +401,13 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
         }
     }
 
-    private func chooseSymbol(_ value: String, keepingPanelOpen: Bool = false) {
+    private func chooseSymbol(_ value: String, entry: UIBarButtonItem? = nil, keepingPanelOpen: Bool = false) {
         if !keepingPanelOpen { closeSymbols() }
         else {
             symbolSelection = nil
             symbolCells.forEach { $0.isSelected = false }
         }
-        insertSymbol?(value)
+        insertSymbol?(value, entry)
     }
 
     private func toggleSymbols() {
@@ -420,7 +459,8 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
         panelGlass.frame = panel.bounds
         panelGlass.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         panel.addSubview(panelGlass)
-        symbolCells = item.symbols.prefix(24).enumerated().map { index, value in
+        symbolCells = item.entries.prefix(24).enumerated().map { index, entry in
+            let value = entry.value
             let cell = UIButton(type: .system)
             let face = UIView()
             face.cornerConfiguration = .corners(radius: .containerConcentric(minimum: 8))
@@ -454,7 +494,7 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
             cell.accessibilityLabel = name
             cell.accessibilityIdentifier = "symbol-cell-" + name
             cell.frame = CGRect(x: 3 + CGFloat(index % panelColumns) * (panel.bounds.width - 6) / CGFloat(panelColumns), y: 3 + CGFloat(index / panelColumns) * 44, width: (panel.bounds.width - 6) / CGFloat(panelColumns), height: 44)
-            cell.addAction(UIAction { [weak self] _ in self?.chooseSymbol(value, keepingPanelOpen: true) }, for: .touchUpInside)
+            cell.addAction(UIAction { [weak self] _ in self?.chooseSymbol(value, entry: entry.item, keepingPanelOpen: true) }, for: .touchUpInside)
             cell.addTarget(self, action: #selector(keyTouchDown), for: .touchDown)
             face.frame = cell.frame.insetBy(dx: 3, dy: 3)
             panel.addSubview(face)
@@ -495,6 +535,11 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
         guard outsideTaps.contains(where: { $0 === gestureRecognizer }) else { return true }
         if let panel = symbolPanel, panel.bounds.contains(touch.location(in: panel)) { return false }
         if let key = symbolItem?.customView, key.bounds.contains(touch.location(in: key)) { return false }
+        // A bar key keeps its own touch and still closes the panel.
+        if glass.frame.contains(touch.location(in: self)) {
+            DispatchQueue.main.async { [weak self] in self?.closeSymbols() }
+            return false
+        }
         return true
     }
 
@@ -522,9 +567,9 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
             }
         } else if sender.state == .ended {
             if delta.y >= 12 && delta.y > abs(delta.x) {
-                chooseSymbol(".")
-            } else if let selected = symbolSelection, let item = symbolItem, item.symbols.indices.contains(selected) {
-                chooseSymbol(item.symbols[selected])
+                chooseSymbol(".", entry: symbolItem?.entries.first { $0.value == "." }?.item)
+            } else if let selected = symbolSelection, let item = symbolItem, item.entries.indices.contains(selected) {
+                chooseSymbol(item.entries[selected].value, entry: item.entries[selected].item)
             } else if hypot(delta.x, delta.y) < 12 || (symbolsPinned && key.bounds.contains(sender.location(in: key))) {
                 if symbolWasPinned { closeSymbols() } else { pinSymbols() }
             } else { closeSymbols() }
@@ -540,68 +585,255 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
         return super.hitTest(point, with: event)
     }
 
-    override func layoutSubviews() {
-        super.layoutSubviews()
-        if let nativeToolbar { nativeToolbar.frame = bounds; nativeToolbar.tintColor = tintColor; return }
-        let visible = keys.filter { item in
-            if #available(iOS 16, *) { return !item.isHidden }
-            return true
-        }
-        let outerPadding: CGFloat = 18
-        let fullWidthGrid = keyboardGap > 0
-        let gridBounds = fullWidthGrid ? bounds.inset(by: safeAreaInsets) : bounds
-        let width = fullWidthGrid ? min(max(0, gridBounds.width - 16), landscapePanel ? min(8 * 48.25, max(0, (gridBounds.width - 6) * 8 / 12)) : .greatestFiniteMagnitude) : min(CGFloat(visible.count) * 44 + outerPadding * 2, max(0, bounds.width - 16))
-        var pasteSize = CGSize.zero
-        if #available(iOS 16, *), let paste = visible.compactMap(\.customView).first(where: { $0 is UIPasteControl }) {
-            pasteSize = paste.intrinsicContentSize
-            if pasteSize.width <= 0 || pasteSize.height <= 0 { pasteSize = paste.sizeThatFits(.zero) }
-            if pasteSize.width <= 0 || pasteSize.height <= 0 { pasteSize = CGSize(width: 41, height: 35) }
-        }
-        glass.frame = CGRect(x: gridBounds.midX - width / 2, y: 0, width: width, height: max(45, pasteSize.height + 10))
-        guard !visible.isEmpty else { return }
-        let slots = max(1, min(visible.count, Int((width - outerPadding * 2) / 28)))
-        let overflow = visible.count > slots
-        let shown = Array(visible.prefix(overflow ? slots - 1 : slots))
-        for item in keys { item.customView?.isHidden = !shown.contains(where: { $0 === item }) }
-        let padding = fullWidthGrid ? 0 : outerPadding
-        let pitch = (width - padding * 2) / CGFloat(slots)
-        let firstSlot = glass.frame.minX + padding
-        more.isHidden = !overflow
-        if overflow {
-            more.frame = CGRect(x: firstSlot + CGFloat(slots - 1) * pitch, y: 0, width: pitch, height: glass.bounds.height)
-            more.menu = UIMenu(children: visible.dropFirst(shown.count).map { item -> UIMenuElement in
-                if let menu = item.menu { return menu }
-                if let group = item as? PhoneSymbolItem {
-                    return UIMenu(title: "Symbols", children: group.symbols.map { value in
-                        UIAction(title: Self.symbolNames[value] ?? value) { [weak self] _ in self?.chooseSymbol(value) }
-                    })
+    private func title(_ button: UIBarButtonItem) -> String? {
+        if let possibleTitles = button.possibleTitles {
+            for attemptedTitle in possibleTitles {
+                if (attemptedTitle.count > 0) {
+                    return attemptedTitle
                 }
-                if let action = item.primaryAction { return action }
-                return UIAction(title: item.accessibilityLabel ?? item.title ?? "Key", image: item.image) { [weak item] _ in
-                    guard let item, let action = item.action else { return }
-                    UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
-                }
-            })
+            }
         }
-        for (index, item) in shown.enumerated() {
-            guard let key = item.customView else { continue }
-            let slot = CGRect(x: firstSlot + CGFloat(index) * pitch, y: 0, width: pitch, height: glass.bounds.height)
-            if #available(iOS 16, *), key is UIPasteControl {
-                key.frame = CGRect(x: slot.midX - pasteSize.width / 2, y: slot.midY - pasteSize.height / 2, width: pasteSize.width, height: pasteSize.height)
-            } else { key.frame = slot }
-            key.accessibilityLabel = item.accessibilityLabel ?? item.title
-            key.accessibilityIdentifier = item.accessibilityIdentifier
-            key.accessibilityValue = item.accessibilityValue
-            if let actions = item.accessibilityCustomActions { key.accessibilityCustomActions = actions }
-            if let button = key as? UIButton {
-                button.menu = item.menu
-                button.showsMenuAsPrimaryAction = item.menu != nil
-                let image = item.image?.withConfiguration(Self.symbolConfiguration)
-                let title = item.title
-                let control = item.possibleTitles?.contains("control") == true
-                let foreground: UIColor = item is PhoneSymbolItem ? .label : (item.toolbarSelected ? (control ? .systemBackground : tintColor) : .label)
-                let labelFontSize: CGFloat = 16
-                if #available(iOS 15, *) {
+        return button.title
+    }
+
+    private func singleArrow(title: String?) -> Bool {
+        return ((title == "up") || (title == "down") || (title == "left") || (title == "right"))
+    }
+    private func doubleArrow(title: String?) -> Bool {
+        return ((title == "up.down") || (title == "left.right"))
+    }
+
+    private func isArrow(title: String?) -> Bool {
+        return singleArrow(title: title) || doubleArrow(title: title) || (title == "up.down.left.right")
+    }
+
+    private func verticalArrow(title: String?) -> Bool {
+        return (title == "up" || title == "down" || title == "up.down" || title == "up.down.left.right")
+    }
+    private func horizontalArrow(title: String?) -> Bool {
+        return (title == "left" || title == "right" || title == "left.right" || title == "up.down.left.right")
+    }
+    
+    private func accessibilityLabel(arrow: String) -> String {
+        switch arrow {
+        case "up.down":
+            return "Up and down arrows"
+        case "left.right":
+            return "Left and right arrows"
+        case "up.down.left.right":
+            return "Arrows"
+        default:
+            return arrow
+        }
+    }
+    
+    private func imageSystemName(arrow: String) -> String {
+        switch arrow {
+        case "up.down":
+            return "arrow.up.and.down"
+        case "left.right":
+            return "arrow.left.and.right"
+        case "up.down.left.right":
+            return "arrow.up.and.down.and.arrow.left.and.right"
+        default:
+            return "arrow." + arrow
+        }
+    }
+
+        override func layoutSubviews() {
+            super.layoutSubviews()
+            if let nativeToolbar { nativeToolbar.frame = bounds; return }
+            var visible = keys.filter { item in
+                if #available(iOS 16, *) { return !item.isHidden }
+                return true
+            }
+            let outerPadding: CGFloat = 18
+            let fullWidthGrid = keyboardGap > 0
+            let gridBounds = fullWidthGrid ? bounds.inset(by: safeAreaInsets) : bounds
+            let width = fullWidthGrid ? min(max(0, gridBounds.width - 16), landscapePanel && keys.contains(where: { $0 is PhoneSymbolItem }) ? min(8 * 48.25, max(0, (gridBounds.width - 6) * 8 / 12)) : .greatestFiniteMagnitude) : min(CGFloat(visible.count) * 44 + outerPadding * 2, max(0, bounds.width - 16))
+            var pasteSize = CGSize.zero
+            if #available(iOS 16, *), let paste = visible.compactMap(\.customView).first(where: { $0 is UIPasteControl }) {
+                pasteSize = paste.intrinsicContentSize
+                if pasteSize.width <= 0 || pasteSize.height <= 0 { pasteSize = paste.sizeThatFits(.zero) }
+                if pasteSize.width <= 0 || pasteSize.height <= 0 { pasteSize = CGSize(width: 41, height: 35) }
+            }
+            glass.frame = CGRect(x: gridBounds.midX - width / 2, y: 0, width: width, height: max(45, pasteSize.height + 10))
+            guard !visible.isEmpty else { return }
+            let slots = max(1, min(visible.count, Int((width - outerPadding * 2) / 28)))
+            // if there are too many buttons, start by hiding the showBrowser button:
+            // (and possibly the "connect" button later on)
+            if (internalBrowserStarted && (visible.count > slots)) {
+                // recompute "visible":
+                visible = keys.filter { item in
+                    if #available(iOS 16, *) { return (title(item) != "showBrowser") && !item.isHidden }
+                    return true
+                }
+            }
+            // Next step: count the arrows, make them merge
+            // Original position and values for the changed buttons (at most two)
+            var changedButtons: [UIBarButtonItem?] = [nil, nil]
+            var originalButtonsLabels: [String?] = [nil, nil]
+            var originalButtonsImages: [UIImage?] = [nil, nil]
+            // restore the arrows callback directions to the original values:
+            // (because we potentially changed them if overflow)
+            for button in visible {
+                if let gesture = button.toolbarView?.gestureRecognizers?.compactMap({ $0 as? PrecisionArrowGesture }).first,
+                   let label = title(button) {
+                    button.accessibilityLabel = accessibilityLabel(arrow: label)
+                    let image = UIImage(systemName: imageSystemName(arrow: label))
+                    button.image = image
+                    gesture.restingImage = image
+                    gesture.directions = combinedArrowDirections[title(button) ?? ""] ?? []
+                }
+            }
+            if (visible.count > slots) {
+                // There are still too many buttons
+                let arrows = visible.filter { isArrow(title: title($0)) }
+                let fourArrows = visible.filter { (title($0) == "up.down.left.right") }
+                if (fourArrows.count > 0) && (arrows.count > 1) {
+                    // There is already a four-arrows button and there are *other* arrow buttons
+                    // Just remove all of them:
+                    visible.removeAll(where: { (singleArrow(title: title($0)) || doubleArrow(title: title($0))) })
+                    // If there are multiple four-arrow buttons, this will leave them in place (but why would you do that?)
+                } else {
+                    var firstVerticalButton = -1
+                    var firstHorizontalButton = -1
+                    var firstArrowButton = -1
+                    if (arrows.count >= 1) {
+                        for k in 0..<visible.count {
+                            let button = visible[k]
+                            if (firstVerticalButton < 0) && verticalArrow(title: title(button)) {
+                                firstVerticalButton = k
+                            }
+                            if (firstHorizontalButton < 0) && horizontalArrow(title: title(button))  {
+                                firstHorizontalButton = k
+                            }
+                            if (firstHorizontalButton >= 0) && (firstVerticalButton >= 0) {
+                                break
+                            }
+                        }
+                        firstArrowButton = min(firstVerticalButton, firstHorizontalButton)
+                        if (firstArrowButton < 0) {
+                            if (firstVerticalButton >= 0) {
+                                firstArrowButton = firstVerticalButton
+                            } else if (firstHorizontalButton >= 0) {
+                                firstArrowButton = firstHorizontalButton
+                            }
+                        }
+                        if (arrows.count >= 4) && (visible.count - slots <= (arrows.count - 2)) && (firstVerticalButton > 0) && (firstHorizontalButton > 0) {
+                            // There are at least 4 arrow buttons and we can fit everything by reducing them to two:
+                            // Switch to two double-arrow buttons:
+                            changedButtons[0] = visible[firstVerticalButton]
+                            originalButtonsLabels[0] = title(changedButtons[0]!)
+                            originalButtonsImages[0] = changedButtons[0]?.image
+                            visible[firstVerticalButton].image = UIImage(systemName: "arrow.up.and.down")
+                            visible[firstVerticalButton].possibleTitles = ["", "up.down"]
+                            visible[firstVerticalButton].title = nil
+                            visible[firstVerticalButton].accessibilityLabel = "Up and down arrows"
+                            if let gesture = changedButtons[0]?.toolbarView?.gestureRecognizers?.compactMap({ $0 as? PrecisionArrowGesture }).first {
+                                gesture.restingImage = visible[firstVerticalButton].image
+                                gesture.directions = combinedArrowDirections["up.down"] ?? []
+                            }
+                            changedButtons[1] = visible[firstHorizontalButton]
+                            originalButtonsLabels[1] = title(changedButtons[1]!)
+                            originalButtonsImages[1] = changedButtons[1]?.image
+                            visible[firstHorizontalButton].image = UIImage(systemName: "arrow.left.and.right")
+                            visible[firstHorizontalButton].possibleTitles = ["", "left.right"]
+                            visible[firstHorizontalButton].title = nil
+                            visible[firstVerticalButton].accessibilityLabel = "Left and right arrows"
+                            if let gesture = changedButtons[1]?.toolbarView?.gestureRecognizers?.compactMap({ $0 as? PrecisionArrowGesture }).first {
+                                gesture.restingImage = visible[firstHorizontalButton].image
+                                gesture.directions = combinedArrowDirections["left.right"] ?? []
+                            }
+                            visible.removeAll(where: { singleArrow(title: title($0)) })
+                        } else {
+                            // Either we only have two arrow buttons or we need to gain more than two slots:
+                            // -> insert a four-arrow button, remove everything else:
+                            // create a single 4-arrows button
+                            // start from visible, insert an up.down.left.right button, then remove the others
+                            if (firstArrowButton > 0) { // This test should not be necessary
+                                changedButtons[0] = visible[firstArrowButton]
+                                originalButtonsLabels[0] = title(changedButtons[0]!)
+                                originalButtonsImages[0] = changedButtons[0]?.image
+                                visible[firstArrowButton].image = UIImage(systemName: "arrow.up.and.down.and.arrow.left.and.right")
+                                visible[firstArrowButton].possibleTitles = ["", "up.down.left.right"]
+                                visible[firstArrowButton].title = nil
+                                if let gesture = changedButtons[0]?.toolbarView?.gestureRecognizers?.compactMap({ $0 as? PrecisionArrowGesture }).first {
+                                    gesture.restingImage = visible[firstArrowButton].image
+                                    gesture.directions = combinedArrowDirections["up.down.left.right"] ?? []
+                                }
+                                // remove all the other arrow buttons:
+                                visible.removeAll(where: { (singleArrow(title: title($0)) || doubleArrow(title: title($0))) })
+                            }
+                        }
+                    }
+                }
+            }
+            // After that: if the four-direction arrow is inside the "more" menu,
+            // move it to just before the "more" menu (and remove it)
+            let overflow = visible.count > slots
+            var shown = Array(visible.prefix(overflow ? slots - 1 : slots))
+            var extraButtons = visible.dropFirst(shown.count)
+            // Are the arrows in "shown"?
+            if overflow && slots > 2 {
+                // if we're still overflowing, arrows must be four-arrow buttons
+                if shown.filter({ isArrow(title: title($0)) }).isEmpty && !extraButtons.filter({ isArrow(title: title($0)) }).isEmpty {
+                    // There are no arrow buttons being shown, and there are arrow buttons in extraButtons
+                    // take the last button from shown, place it in extraButtons, replace it with the arrowbutton from extraButtons
+                    shown = Array(visible.prefix(slots - 2))
+                    extraButtons = visible.dropFirst(shown.count)
+                    var arrowButtonPosition = -1
+                    for k in 0..<extraButtons.count {
+                        if title(extraButtons[shown.count+k]) == "up.down.left.right" {
+                            arrowButtonPosition = shown.count+k
+                            break
+                        }
+                    }
+                    if (arrowButtonPosition > 0) {
+                        shown.append(extraButtons[arrowButtonPosition])
+                        extraButtons.removeAll(where: { isArrow(title: title($0)) })
+                    }
+                }
+            }
+            for item in keys { item.customView?.isHidden = !shown.contains(where: { $0 === item }) }
+            let padding = fullWidthGrid ? 0 : outerPadding
+            let pitch = (width - padding * 2) / CGFloat(slots)
+            let firstSlot = glass.frame.minX + padding
+            more.isHidden = !overflow
+            if overflow {
+                more.frame = CGRect(x: firstSlot + CGFloat(slots - 1) * pitch, y: 0, width: pitch, height: glass.bounds.height)
+                more.menu = UIMenu(children: extraButtons.map { item -> UIMenuElement in
+                    if let menu = item.menu { return menu }
+                    if let group = item as? PhoneSymbolItem {
+                        return UIMenu(title: "Symbols", children: group.entries.map { entry in
+                            UIAction(title: Self.symbolNames[entry.value] ?? entry.value) { [weak self] _ in self?.chooseSymbol(entry.value, entry: entry.item) }
+                        })
+                    }
+                    if let action = item.primaryAction { return action }
+                    return UIAction(title: item.accessibilityLabel ?? item.title ?? "Key", image: item.image) { [weak item] _ in
+                        guard let item, let action = item.action else { return }
+                        UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
+                    }
+                })
+            }
+            for (index, item) in shown.enumerated() {
+                guard let key = item.customView else { continue }
+                let slot = CGRect(x: firstSlot + CGFloat(index) * pitch, y: 0, width: pitch, height: glass.bounds.height)
+                if #available(iOS 16, *), key is UIPasteControl {
+                    key.frame = CGRect(x: slot.midX - pasteSize.width / 2, y: slot.midY - pasteSize.height / 2, width: pasteSize.width, height: pasteSize.height)
+                } else { key.frame = slot }
+                key.accessibilityLabel = item.accessibilityLabel ?? item.title
+                key.accessibilityIdentifier = item.accessibilityIdentifier
+                key.accessibilityValue = item.accessibilityValue
+                if let actions = item.accessibilityCustomActions { key.accessibilityCustomActions = actions }
+                if let button = key as? UIButton {
+                    button.menu = item.menu
+                    button.showsMenuAsPrimaryAction = item.menu != nil
+                    let image = item.image?.withConfiguration(Self.symbolConfiguration)
+                    let title = item.title
+                    let control = item.possibleTitles?.contains("control") == true
+                    let foreground: UIColor = item is PhoneSymbolItem ? .label : (item.toolbarSelected ? (control ? .systemBackground : tintColor) : .label)
+                    let labelFontSize: CGFloat = 16
                     var configuration = UIButton.Configuration.plain()
                     configuration.title = image == nil ? title : nil
                     configuration.image = image
@@ -618,37 +850,41 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
                     configuration.background.backgroundInsets = NSDirectionalEdgeInsets(top: 5, leading: (pitch - min(pitch, pasteSize.width > 0 ? pasteSize.width : 40)) / 2, bottom: 5, trailing: (pitch - min(pitch, pasteSize.width > 0 ? pasteSize.width : 40)) / 2)
                     configuration.background.cornerRadius = (glass.bounds.height - 10) / 2
                     button.configuration = configuration
+                    button.isSelected = item.toolbarSelected
+                    button.accessibilityTraits = item.toolbarSelected ? [.button, .selected] : .button
+                }
+            }
+            // Here, restore the original values for the edited buttons (if any)
+            if let button = changedButtons[0] {
+                let label = originalButtonsLabels[0] ?? "up"
+                button.possibleTitles = ["", label]
+                button.accessibilityLabel = accessibilityLabel(arrow: label)
+                button.image = originalButtonsImages[0]
+            }
+            if let button = changedButtons[1] {
+                let label = originalButtonsLabels[1] ?? "left"
+                button.possibleTitles = ["", label]
+                button.accessibilityLabel = accessibilityLabel(arrow: label)
+                button.image = originalButtonsImages[1]
+            }
+            if symbolsPinned, let panel = symbolPanel {
+                let previousHeight = panel.bounds.height
+                if let window, panel.window !== window { window.addSubview(panel) }
+                let layoutPanel = {
+                    panel.frame = self.panelFrame()
+                    for (index, cell) in self.symbolCells.enumerated() {
+                        cell.frame = CGRect(x: 3 + CGFloat(index % self.panelColumns) * (panel.bounds.width - 6) / CGFloat(self.panelColumns), y: 3 + CGFloat(index / self.panelColumns) * 44, width: (panel.bounds.width - 6) / CGFloat(self.panelColumns), height: 44)
+                        self.symbolFaces[index].frame = cell.frame.insetBy(dx: 3, dy: 3)
+                    }
+                    if panel.bounds.height != previousHeight { self.updateTerminalLayout() }
+                }
+                if let coordinator = outsideWindow?.rootViewController?.transitionCoordinator {
+                    coordinator.animate(alongsideTransition: { _ in layoutPanel() })
                 } else {
-                    button.setTitle(image == nil ? title : nil, for: .normal)
-                    button.setImage(image, for: .normal)
-                    button.titleLabel?.font = .systemFont(ofSize: labelFontSize, weight: .semibold)
-                    button.setTitleColor(foreground, for: .normal)
-                    button.tintColor = foreground
-                    button.backgroundColor = item.toolbarSelected ? (control ? .label : .tertiarySystemFill) : .clear
-                    button.layer.cornerRadius = 15
+                    layoutPanel()
                 }
-                button.isSelected = item.toolbarSelected
-                button.accessibilityTraits = item.toolbarSelected ? [.button, .selected] : .button
             }
         }
-        if symbolsPinned, let panel = symbolPanel {
-            let previousHeight = panel.bounds.height
-            if let window, panel.window !== window { window.addSubview(panel) }
-            let layoutPanel = {
-                panel.frame = self.panelFrame()
-                for (index, cell) in self.symbolCells.enumerated() {
-                    cell.frame = CGRect(x: 3 + CGFloat(index % self.panelColumns) * (panel.bounds.width - 6) / CGFloat(self.panelColumns), y: 3 + CGFloat(index / self.panelColumns) * 44, width: (panel.bounds.width - 6) / CGFloat(self.panelColumns), height: 44)
-                    self.symbolFaces[index].frame = cell.frame.insetBy(dx: 3, dy: 3)
-                }
-                if panel.bounds.height != previousHeight { self.updateTerminalLayout() }
-            }
-            if let coordinator = outsideWindow?.rootViewController?.transitionCoordinator {
-                coordinator.animate(alongsideTransition: { _ in layoutPanel() })
-            } else {
-                layoutPanel()
-            }
-        }
-    }
 }
 
 class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate, UIPopoverPresentationControllerDelegate, UIFontPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, UIDocumentInteractionControllerDelegate, UIGestureRecognizerDelegate, TerminalViewDelegate {
@@ -689,6 +925,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var stdout_active = false
     var stdout_button_active = false
     var persistentIdentifier: String? = nil
+    // ios_system indexes scene sessions by address and borrows this buffer.
+    var shellContext: NSData? = nil
     var stdin_file: UnsafeMutablePointer<FILE>? = nil
     var stdin_file_input: FileHandle? = nil
     var stdout_file: UnsafeMutablePointer<FILE>? = nil
@@ -719,7 +957,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     // Are we editing a file?
     var closeAfterCommandTerminates = false
     var resetDirectoryAfterCommandTerminates = ""
+    private var intentSessionsSeen = (generation: 0, active: false) // only used on commandQueue
     var currentCommand = ""
+    private let interactiveCommandRestoration = InteractiveCommandRestoration()
     var interactiveCommandRunning = true
     //
     var windowPrintedContent = ""
@@ -765,42 +1005,32 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var leftButtonGroups: [UIBarButtonItemGroup] = []
     var rightButtonGroup: [UIBarButtonItem] = []
     var rightButtonGroups: [UIBarButtonItemGroup] = []
-    private var remoteToolbarItem: UIBarButtonItem?
     private lazy var phonePasteTarget: PhonePasteTarget = {
         let target = PhonePasteTarget()
         target.receive = { [weak self] text in
             guard let self else { return }
             self.releaseToolbarControl()
-            // Route paste through the scene's confirmation handler when available.
-            let receiver = NSSelectorFromString("receiveToolbarPaste:")
-            if self.responds(to: receiver) { self.perform(receiver, with: text); return }
-            if self.terminalView?.isFirstResponder == true, let terminal = self.terminalView {
-                let bracketed = terminal.getTerminal().bracketedPasteMode
-                if bracketed { terminal.send(data: Array("\u{1b}[200~".utf8)[...]) }
-                terminal.send(data: Array(text.utf8)[...])
-                if bracketed { terminal.send(data: Array("\u{1b}[201~".utf8)[...]) }
-            } else { self.webView?.paste(text) }
+            self.confirmPaste(text)
         }
         return target
     }()
+    var showToolbar: Bool { toolbarShouldBeShown && (!hardwareKeyboardOnly || hardwareToolbarOverride) }
     private var hardwareKeyboardConnected = false
+    private var softwareKeyboardShown = false
+    private var keyboardSizeTransition = false
+    // The Simulator always reports the Mac keyboard while showing the software keyboard, so a connected keyboard alone does not hide the bar.
+    private var hardwareKeyboardOnly: Bool { hardwareKeyboardConnected && !softwareKeyboardShown }
     private var hardwareToolbarOverride = false
-    private var arrowTouches: [ObjectIdentifier: (start: TimeInterval, touch: UITouch)] = [:]
-    private var arrowHeldViews: Set<ObjectIdentifier> = []
+    private var arrowTipController: UIViewController?
+    private var toolbarTipController: UIViewController?
     private var arrowTipTask: Task<Void, Never>?
     private var arrowTipTaskID: UUID?
     private var arrowHUD: UIView?
     private var arrowHUDGlass: UIVisualEffectView?
     private var arrowHUDLabel: UILabel?
     private var arrowHUDDismissal: DispatchWorkItem?
-    private weak var heldArrow: UIBarButtonItem?
-    private var arrowRepeatCount = 0
-    private var arrowRepeatDirection: String?
-    private var arrowRepeatOrigin: CGFloat = 0
-    private var arrowRepeatInterval: TimeInterval = 0.25
-    private var arrowLastRepeat = Date()
-    private var arrowFirstRepeat = Date()
-    private var arrowRepeatLevel = 0
+    // The arrow key came from the stock phone defaults, not from the user's .toolbarDefinition.
+    private var stockPhoneArrowKey = false
     let maxSubmenuLevels = 15
     var buttonRegex: [Int:String] = [:]
     var noneTag = -1
@@ -845,7 +1075,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
     
     var toolbarHeight: CGFloat {
-        if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .phone {
+        if PhoneKeyboardToolbar.isCustom {
             // 45-point glass and an 8-point gap above the system keyboard.
             return 53
         }
@@ -904,7 +1134,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     // This works with CodeMirror and ACE:
                     // document.execCommand("insertText", false, "This is a test");
                     DispatchQueue.main.async {
-                        self.webView?.evaluateJavaScript("document.execCommand(\"insertText\", false, \"" + title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"").replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(of: "\r", with: "\\r") + "\");") { (result, error) in
+                        self.webView?.evaluateJavaScript("document.execCommand(\"insertText\", false, \"" + title.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\n", with: "\\n").replacingOccurrences(of: "\r", with: "\\r") + "\");") { (result, error) in
                             // if let error = error { print(error) }
                             // if let result = result { print(result) }
                         }
@@ -1262,26 +1492,18 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         editorToolbar.setNeedsLayout()
     }
 
-    @objc private func registerPhoneToolbarService(_ notification: Notification) {
-        guard notification.object as AnyObject? === self,
-              let item = notification.userInfo?["item"] as? UIBarButtonItem else { return }
-        guard remoteToolbarItem !== item else { return }
-        remoteToolbarItem = item
-        if showToolbar { showEditorToolbar() }
-    }
-
     @objc private func systemAction(_ sender: UIBarButtonItem) {
         defer {
             if title(sender) == "control" { (terminalView?.inputAccessoryView as? PhoneKeyboardToolbar)?.setNeedsLayout() }
         }
         if let title = title(sender) {
             if title == "hideKeyboard" {
-                releaseToolbarControl()
+                if PhoneKeyboardToolbar.isCustom { releaseToolbarControl() }
                 hideKeyboard()
                 return
             }
             if title == "paste" {
-                releaseToolbarControl()
+                if PhoneKeyboardToolbar.isCustom { releaseToolbarControl() }
                 if let text = UIPasteboard.general.string { confirmPaste(text) }
                 return
             }
@@ -1322,23 +1544,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                             sendArrow(direction: "up")
                         }
                     }
-                case "paste":
-                    terminalView?.paste(sender)
                 case "copy":
                     terminalView?.copy(sender)
                 case "cut":
                     terminalView?.cut(sender)
                 case "control":
                     controlOn = !controlOn;
-                    if #available(iOS 15.0, *) {
-                        // This has no impact on the button appearance with systemToolbar and no keyboard visible.
-                        sender.isSelected = controlOn
-                    } else {
-                        // buttonName.fill? if it exists?
-                        let configuration = UIImage.SymbolConfiguration(pointSize: buttonFontSize, weight: .regular, scale: .large)
-                        sender.image = controlOn ? UIImage(systemName: "chevron.up.square.fill")!.withConfiguration(configuration) :
-                        UIImage(systemName: "chevron.up.square")!.withConfiguration(configuration)
-                    }
+                    // This has no impact on the button appearance with systemToolbar and no keyboard visible.
+                    sender.isSelected = controlOn
                 case "selectAll":
                     terminalView?.selectAll(sender)
                 case "showBrowser":
@@ -1397,21 +1610,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     break
                 case "selectAll":
                     commandString = "editor.selectAll();"
-                case "paste":
-                    if let pastedString = UIPasteboard.general.string {
-                        webView?.paste(pastedString)
-                    }
                 case "control":
                     controlOn = !controlOn;
-                    if #available(iOS 15.0, *) {
-                        // This has no impact on the button appearance with systemToolbar and no keyboard visible.
-                        sender.isSelected = controlOn
-                    } else {
-                        // buttonName.fill? if it exists?
-                        let configuration = UIImage.SymbolConfiguration(pointSize: buttonFontSize, weight: .regular, scale: .large)
-                        sender.image = controlOn ? UIImage(systemName: "chevron.up.square.fill")!.withConfiguration(configuration) :
-                        UIImage(systemName: "chevron.up.square")!.withConfiguration(configuration)
-                    }
+                    // This has no impact on the button appearance with systemToolbar and no keyboard visible.
+                    sender.isSelected = controlOn
                     commandString = controlOn ? "window.controlOn = true;" : "window.controlOn = false;"
                 default:
                     break
@@ -1631,7 +1833,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             guard self.terminalView != nil else { return }
             if self.terminalView!.isFirstResponder {
                 showKeyboardAtStartup = false
-                if UIDevice.current.userInterfaceIdiom == .phone {
+                if PhoneKeyboardToolbar.isCustom {
                     self.editorToolbar.animateKeyboardChange {
                         _ = self.terminalView!.resignFirstResponder()
                         self.editorToolbar.superview?.layoutIfNeeded()
@@ -1654,7 +1856,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
 
     @objc func hideToolbar() {
         editorToolbar.closeSymbols()
-        if UIDevice.current.userInterfaceIdiom == .phone, terminalView?.inputAccessoryView === editorToolbar {
+        if PhoneKeyboardToolbar.isCustom, terminalView?.inputAccessoryView === editorToolbar {
             editorToolbar.setToolbarVisible(false)
             return
         }
@@ -1667,73 +1869,21 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 self.webView!.inputAssistantItem.leadingBarButtonGroups = []
                 self.webView!.inputAssistantItem.trailingBarButtonGroups = []
             }
-            self.terminalView?.reloadInputViews()
-            self.webView?.reloadInputViews()
+            if PhoneKeyboardToolbar.isCustom {
+                self.terminalView?.reloadInputViews()
+                self.webView?.reloadInputViews()
+            }
         }
-    }
-
-    private func computeNumberOfButtons(toolbar: String) -> UInt {
-        var numButtons: UInt = 0
-        let buttonsDefinition = toolbar.split(separator: "\n")
-        // We have to count all buttons, even if they're hidden, because we cannot change the toolbar font size
-        // once it has been created.
-        for buttonLine in buttonsDefinition {
-            let trimmedButtonLine = buttonLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            if (trimmedButtonLine.hasPrefix("#")) { continue } // skip comments
-            if (trimmedButtonLine.count == 0) { continue } // skip blank lines
-            if (trimmedButtonLine == "separator") { continue } // we're in a situation where the separator will be ignored
-            let regularLine = trimmedButtonLine.contains("insertString") || trimmedButtonLine.contains("systemAction") || trimmedButtonLine.contains("insertCommand")
-            if ((trimmedButtonLine == "[")
-                || (trimmedButtonLine.hasPrefix("[=\"")) && !regularLine
-                || ((trimmedButtonLine.hasPrefix("[='")) && !regularLine)) { continue }
-            if trimmedButtonLine.hasPrefix("]") { continue }
-            let buttonPartsLine = trimmedButtonLine.components(separatedBy: .whitespaces)
-            var buttonParts: [String] = []
-            var buttonCount = 0
-            for str in buttonPartsLine {
-                // command is a single string, the others can have spaces
-                if (str.count > 0) {
-                    if ((str == "insertString") || (str == "systemAction") || (str == "insertCommand")) {
-                        if (buttonParts.count == 0) {
-                            buttonParts.append("questionmark.app.dashed")
-                        }
-                        buttonParts.append(str)
-                        buttonCount = 2
-                    } else if (buttonCount == 0) {
-                        if (buttonParts.count > 0) {
-                            buttonParts[0].append(" ")
-                            buttonParts[0].append(str)
-                        } else {
-                            buttonParts.append(str)
-                        }
-                    } else {
-                        if (buttonParts.count <= 2) {
-                            buttonParts.append(str)
-                        } else {
-                            buttonParts[2].append(" ")
-                            buttonParts[2].append(str)
-                        }
-                    }
-                }
-            }
-            if (buttonParts.count < 2) {
-                continue
-            }
-            if (String(buttonParts[2]) == "showBrowser") {
-                continue
-            }
-            numButtons += 1
-        }
-        return numButtons
     }
     
-
     @objc func generateToolbarButtons() {
         // check issue with screen size and pico.
         // Scan the configuration file to generate the button groups:
-        let filename = UIDevice.current.userInterfaceIdiom == .phone ? "defaultToolbar.txt" : "defaultToolbar_iPad.txt"
-        var configFile = Bundle.main.resourceURL?.appendingPathComponent(filename)
-        var showBrowserButtonFound = false // new feature, introduced with v2.0.0. Add it for older implamentations.
+        // Before iOS 26, or iPads, or VoiceOver active: single-arrow button
+        // TODO: iPhone Duo, iPad style is OK when opened. How to adjust?
+        var configFile = Bundle.main.resourceURL?.appendingPathComponent("defaultToolbar.txt")
+        // The iOS 26 phone bar starts from the phone defaults, VoiceOver included: its arrow key has named actions.
+        var phoneDefaults = PhoneKeyboardToolbar.isCustom
         if let documentsUrl = try? FileManager().url(for: .documentDirectory,
                                                      in: .userDomainMask,
                                                      appropriateFor: nil,
@@ -1741,10 +1891,12 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             let localConfigFile = documentsUrl.appendingPathComponent(".toolbarDefinition")
             if FileManager().fileExists(atPath: localConfigFile.path) {
                 configFile = localConfigFile
+                phoneDefaults = false
             }
         }
         if let configFileUrl = configFile {
             if let contentOfFile = try? String(contentsOf: configFileUrl, encoding: String.Encoding.utf8) {
+                stockPhoneArrowKey = phoneDefaults
                 leftButtonGroup = []
                 rightButtonGroup = []
                 leftButtonGroups = []
@@ -1756,30 +1908,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 var pastSeparator = false
                 var activeTag = 0
                 noneTag = -1
-                // iPhones, iOS 26+ only: recompute button font size based on number of buttons
-                // This a "liquidglass-only" issue, all other devices work well with default size of 19.
-                if #available(iOS 26, *) {
-                    if !UIDevice.current.model.hasPrefix("iPad") {
-                        // parse the config file to get the number of buttons
-                        let numButtons = computeNumberOfButtons(toolbar: contentOfFile)
-                        let multiplier = 3.17 // Ensures roughly 15 to 21 for fontsize for 6 to 8 buttons
-                        // smaller than 15 won't change the button size (but it will change the label size!)
-                        // larger than 22 feels much larger than the keyboard keys
-                        buttonFontSize =  min(max(screenWidth/(multiplier * CGFloat(numButtons)), 15.0), 22)
-                        if (UIDevice.current.name == "iPhone Duo") && (screenWidth == 466) {
-                            // vertical, closed iPhone Duo. This is the maximum size for 6 buttons
-                            // nothing can convince the closed iPhone Duo to display 7 buttons.
-                            buttonFontSize = 19.1
-                        }
-                        #if DEBUG
-                        NSLog("button size: \(buttonFontSize): \(screenWidth)/\(multiplier) * \(numButtons)")
-                        #endif
-                        // With liquiglass, 8 buttons is the maximum for an iPhone screen
-                    }
-                }
                 let buttonsDefinition = contentOfFile.split(separator: "\n")
                 var activeButtonGroup: [UIBarButtonItem] = []
-                let configuration = UIDevice.current.userInterfaceIdiom == .phone ? PhoneKeyboardToolbar.symbolConfiguration : UIImage.SymbolConfiguration(pointSize: buttonFontSize, weight: .regular)
+                let configuration = PhoneKeyboardToolbar.isCustom ? PhoneKeyboardToolbar.symbolConfiguration : UIImage.SymbolConfiguration(pointSize: buttonFontSize, weight: .regular)
                 for buttonLine in buttonsDefinition {
                     let trimmedButtonLine = buttonLine.trimmingCharacters(in: .whitespacesAndNewlines)
                     if (trimmedButtonLine.hasPrefix("#")) { continue } // skip comments
@@ -1853,36 +1984,43 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                             }
                         }
                         if (button != nil) {
-                            if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .phone,
-                               !UIAccessibility.isVoiceOverRunning, iconName == "#+=" {
-                                let symbols = PhoneSymbolItem(title: "#+=", style: .plain, target: nil, action: nil)
-                                symbols.symbols = Array(activeButtonGroup.prefix(24)).compactMap { title($0) }
-                                symbols.possibleTitles = ["", "#+="]
-                                symbols.accessibilityLabel = "Symbols"
-                                button = symbols
-                                activeButtonGroup = [symbols]
-                            } else if iconName == "#+=", UIDevice.current.userInterfaceIdiom == .phone {
-                                let symbols = activeButtonGroup.filter { title($0) == "." } + activeButtonGroup.filter { title($0) != "." }
-                                let period = UIBarButtonItem(title: "#+=", style: .plain, target: nil, action: nil)
-                                period.possibleTitles = ["", "#+="]
-                                period.accessibilityLabel = "Symbols"
-                                period.accessibilityCustomActions = symbols.compactMap { item in
-                                    guard let value = title(item) else { return nil }
-                                    return UIAccessibilityCustomAction(name: PhoneKeyboardToolbar.symbolNames[value] ?? value) { _ in
-                                        guard let action = item.action else { return false }
-                                        return UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
+                            // activate the sub-menus. First the special extra-keys sub-menu on iPhones (iOS 26+)
+                            if (buttonRegex[activeTag] == "extraKeys") && UIDevice.current.model.hasPrefix("iPhone") {
+                                if #available(iOS 26, *) {
+                                    // The panel has 24 cells; a group with more entries becomes the Symbols menu below. Both list the entries that have a parameter.
+                                    let groupEntries = activeButtonGroup.compactMap { item in title(item).map { (value: $0, item: item) } }
+                                    if PhoneKeyboardToolbar.isCustom, !UIAccessibility.isVoiceOverRunning, true, groupEntries.count <= 24 {
+                                        let symbols = PhoneSymbolItem(title: iconName, style: .plain, target: nil, action: nil)
+                                        symbols.entries = groupEntries
+                                        symbols.possibleTitles = ["", iconName]
+                                        symbols.accessibilityLabel = "Symbols"
+                                        button = symbols
+                                        activeButtonGroup = [symbols]
+                                    } else if PhoneKeyboardToolbar.isCustom {
+                                        let symbols = activeButtonGroup.filter { title($0) == "." } + activeButtonGroup.filter { title($0) != "." }
+                                        let symbolsMenu = UIBarButtonItem(title: iconName, style: .plain, target: nil, action: nil)
+                                        symbolsMenu.possibleTitles = ["", iconName]
+                                        symbolsMenu.accessibilityLabel = "Symbols"
+                                        symbolsMenu.accessibilityCustomActions = symbols.compactMap { item in
+                                            guard let value = title(item) else { return nil }
+                                            return UIAccessibilityCustomAction(name: PhoneKeyboardToolbar.symbolNames[value] ?? value) { _ in
+                                                guard let action = item.action else { return false }
+                                                return UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
+                                            }
+                                        }
+                                        symbolsMenu.menu = UIMenu(children: symbols.compactMap { item in
+                                            guard let value = title(item) else { return nil }
+                                            return UIAction(title: PhoneKeyboardToolbar.symbolNames[value] ?? value) { _ in
+                                                guard let action = item.action else { return }
+                                                UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
+                                            }
+                                        })
+                                        button = symbolsMenu
+                                        activeButtonGroup = [symbolsMenu]
                                     }
+                                    activeTag = 0 // make it always visible, despite the label
                                 }
-                                period.menu = UIMenu(children: symbols.compactMap { item in
-                                    guard let value = title(item) else { return nil }
-                                    return UIAction(title: PhoneKeyboardToolbar.symbolNames[value] ?? value) { _ in
-                                        guard let action = item.action else { return }
-                                        UIApplication.shared.sendAction(action, to: item.target, from: item, for: nil)
-                                    }
-                                })
-                                button = period
-                                activeButtonGroup = [period]
-                            }
+                            } // end extraKeys case
                             button!.tag = activeTag
                             if #available(iOS 16.0, *) {
                                 if (activeTag != 0) && (activeTag != noneTag) {
@@ -1937,11 +2075,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     }
                     // How to use hierarchical UIImages. Contrast not good enough in Dec. 2022, so disabled.
                     /* var configuration: UIImage.SymbolConfiguration
-                     if #available(iOS 15.0, *) {
                      configuration = UIImage.SymbolConfiguration(hierarchicalColor: .placeholderText)
-                     } else {
-                     configuration = UIImage.SymbolConfiguration(pointSize: buttonFontSize, weight: .regular)
-                     } */
+                     */
                     // If there's no string to insert, string to insert == title
                     if (buttonParts.count == 2) {
                         buttonParts.append(buttonParts[0])
@@ -1977,11 +2112,13 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     if buttonParts[1] == "systemAction", buttonParts[2] == "paste" {
                         button!.accessibilityLabel = "Paste"
                     }
+                    if buttonParts[1] == "systemAction", buttonParts[2] == "left.right" { button!.accessibilityLabel = "Left and right arrows" }
+                    if buttonParts[1] == "systemAction", buttonParts[2] == "up.down" { button!.accessibilityLabel = "Up and down arrows" }
                     if buttonParts[0] == "tab" || buttonParts[0] == "arrow.right.to.line.alt" { button!.accessibilityLabel = "Tab" }
                     if buttonParts[0] == "ctrl" || buttonParts[0] == "chevron.up.square" { button!.accessibilityLabel = "Control" }
                     if buttonParts[0] == "esc" || buttonParts[0] == "escape" { button!.accessibilityLabel = "Escape" }
-                    if buttonParts[0] == "." { button!.accessibilityLabel = "Period" }
-                    if buttonParts[0] == "/" { button!.accessibilityLabel = "Slash" }
+                    if PhoneKeyboardToolbar.isCustom, buttonParts[0] == "." { button!.accessibilityLabel = "Period" }
+                    if PhoneKeyboardToolbar.isCustom, buttonParts[0] == "/" { button!.accessibilityLabel = "Slash" }
                     button!.tag = activeTag
                     if #available(iOS 16.0, *) {
                         if (activeTag != 0) && (activeTag != noneTag) {
@@ -1989,7 +2126,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         }
                         // button to switch back to the internal web browser. Hidden until the browser is activated.
                         if (title(button!) == "showBrowser") {
-                            showBrowserButtonFound = true
                             button!.isHidden = !internalBrowserStarted
                         }
                     }
@@ -1997,48 +2133,51 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 }
                 rightButtonGroup.append(contentsOf: activeButtonGroup)
                 rightButtonGroups.append(UIBarButtonItemGroup(barButtonItems: activeButtonGroup, representativeItem: nil))
-                #if DISABLED
-                if (!showBrowserButtonFound) {
-                    // old configuration file (before v2.0). Add the showBrowser button manually:
-                    if let systemImage = UIImage(systemName: "network") {
-                        let showBrowserButton = UIBarButtonItem(image: systemImage.withConfiguration(configuration), style: .plain, target: self, action: #selector(self.systemAction(_:)))
-                        showBrowserButton.target = self
-                        showBrowserButton.possibleTitles = ["", "showBrowser"]
-                        if #available(iOS 16.0, *) {
-                            showBrowserButton.isHidden = !internalBrowserStarted
-                        }
-                        leftButtonGroup.append(showBrowserButton)
+            }
+        }
+        // An unused native toolbar takes the assistant's UIBarButtonItems on first launch on iPadOS 16/17. Populate only the toolbar that will display them, after generating the current buttons.
+        if !useSystemToolbar {
+            let toolbar = editorToolbar
+            var items = leftButtonGroup
+            if (leftButtonGroup.count == 0) {
+                items = rightButtonGroup
+            } else {
+                var useLiquidGlass = false
+                if #available(iOS 26, *) {
+                    if let preference = Bundle.main.infoDictionary?["UIDesignRequiresCompatibility"] as? Bool {
+                        #if DEBUG
+                        NSLog("stored UIDesignRequiresCompatibility: \(preference)")
+                        #endif
+                        useLiquidGlass = !preference
                     }
                 }
-                #endif
+                if PhoneKeyboardToolbar.isCustom {
+                    // A single capsule has no middle spacer.
+                } else if useLiquidGlass {
+                    NSLog("screen width: \(screenWidth) buttoncount: \(leftButtonGroup.count + rightButtonGroup.count) device: \(UIDevice.current.name) ")
+                    // liquid glass makes the buttons larger, we can't have a middle space on small screens
+                    // NSLog("leftButtonGroup: \(leftButtonGroup)")
+                    // NSLog("rightButtonGroup: \(rightButtonGroup)")
+                    if (screenWidth > 550) || (leftButtonGroup.count + rightButtonGroup.count < 7) {
+                        items.append(UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: self, action: nil))
+                    }
+                } else {
+                    items.append(UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: self, action: nil))
+                }
+                if (rightButtonGroup.count > 0) {
+                    items.append(contentsOf: rightButtonGroup)
+                }
             }
+            // Assign once: a partial list without Symbols closes its pinned panel.
+            toolbar.items = items
         }
     }
-
+    
     @objc func showEditorToolbar() {
-        guard !hardwareKeyboardConnected || hardwareToolbarOverride else { hideToolbar(); return }
+        guard !hardwareKeyboardOnly || hardwareToolbarOverride else { hideToolbar(); return }
         generateToolbarButtons()
         editorToolbar.outsideWindow = self.window
-        if UIDevice.current.userInterfaceIdiom == .phone {
-            var items = leftButtonGroup + rightButtonGroup
-            if let remoteToolbarItem {
-                let index = items.firstIndex { title($0) == "up.down.left.right" } ?? items.count
-                items.insert(remoteToolbarItem, at: index)
-            }
-            editorToolbar.items = items
-        }
-        let needsHold = UIDevice.current.userInterfaceIdiom != .phone || !(editorToolbar.items ?? []).contains(where: { title($0) == "hideKeyboard" })
-        let existing = editorToolbar.gestureRecognizers?.first { $0.name == "toolbar-hide" }
-        if needsHold && existing == nil {
-            let hold = UILongPressGestureRecognizer(target: self, action: #selector(longPressAction(_:)))
-            hold.name = "toolbar-hide"
-            hold.minimumPressDuration = 1.0
-            hold.allowableMovement = 15
-            hold.delegate = self
-            editorToolbar.addGestureRecognizer(hold)
-        } else if !needsHold, let existing { editorToolbar.removeGestureRecognizer(existing) }
-
-        if UIDevice.current.userInterfaceIdiom == .phone {
+        if PhoneKeyboardToolbar.isCustom {
             editorToolbar.setToolbarVisible(true)
             if terminalView?.inputAccessoryView === editorToolbar { return }
         }
@@ -2079,61 +2218,92 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
 
     private func observeHardwareKeyboard() {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        guard PhoneKeyboardToolbar.isCustom else { return }
         hardwareKeyboardConnected = GCKeyboard.coalesced != nil
         let center = NotificationCenter.default
         center.removeObserver(self, name: .GCKeyboardDidConnect, object: nil)
         center.removeObserver(self, name: .GCKeyboardDidDisconnect, object: nil)
         center.addObserver(self, selector: #selector(keyboardConnectionChanged(_:)), name: .GCKeyboardDidConnect, object: nil)
         center.addObserver(self, selector: #selector(keyboardConnectionChanged(_:)), name: .GCKeyboardDidDisconnect, object: nil)
+        for name in [UIResponder.keyboardWillChangeFrameNotification, UIResponder.keyboardDidChangeFrameNotification, UIResponder.keyboardWillHideNotification] {
+            center.removeObserver(self, name: name, object: nil)
+            center.addObserver(self, selector: #selector(softwareKeyboardChanged(_:)), name: name, object: nil)
+        }
+    }
+
+    @available(iOS 17, *)
+    private func closeArrowTip(reason: Tip.InvalidationReason) {
+        guard let controller = arrowTipController else { return }
+        arrowTipController = nil
+        ArrowToolbarTip().invalidate(reason: reason)
+        controller.dismiss(animated: true)
+    }
+
+    func beginKeyboardSizeTransition(with coordinator: UIViewControllerTransitionCoordinator) {
+        guard PhoneKeyboardToolbar.isCustom else { return }
+        // Mid-rotation frames can cover only the accessory while the software keyboard stays up; read the settled keyboard afterwards.
+        keyboardSizeTransition = true
+        coordinator.animate(alongsideTransition: nil) { [weak self] _ in
+            guard let self else { return }
+            self.keyboardSizeTransition = false
+            self.readSettledKeyboard()
+        }
+    }
+
+    private func readSettledKeyboard() {
+        var ancestor = terminalView?.superview
+        while let view = ancestor, !(view is TerminalContainerView) { ancestor = view.superview }
+        guard let container = ancestor else { return }
+        setSoftwareKeyboardShown(container.keyboardLayoutGuide.layoutFrame.height > 100)
+    }
+
+    @objc private func softwareKeyboardChanged(_ notification: Notification) {
+        // The tip points at a toolbar key that goes away with the keyboard.
+        if #available(iOS 17, *), notification.name == UIResponder.keyboardWillHideNotification { closeArrowTip(reason: .tipClosed) }
+        guard notification.userInfo?[UIResponder.keyboardIsLocalUserInfoKey] as? Bool ?? true else { return }
+        guard !keyboardSizeTransition else { return }
+        switch notification.name {
+        case UIResponder.keyboardWillHideNotification:
+            setSoftwareKeyboardShown(false)
+        case UIResponder.keyboardDidChangeFrameNotification:
+            // A frame no taller than the accessory does not prove a hardware keyboard: after unfolding an iPhone Duo the last frames cover only the accessory while the software keyboard stays up, which hid the bar. Decide from the settled guide.
+            readSettledKeyboard()
+        default:
+            // With a hardware keyboard the frame covers at most the accessory bar, far below a software keyboard.
+            let frame = notification.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect ?? .zero
+            if frame.intersection(window?.screen.bounds ?? UIScreen.main.bounds).height > 100 { setSoftwareKeyboardShown(true) }
+        }
+    }
+
+    private func setSoftwareKeyboardShown(_ shown: Bool) {
+        guard shown != softwareKeyboardShown else { return }
+        softwareKeyboardShown = shown
+        guard hardwareKeyboardConnected else { return }
+        updateKeyboardToolbar()
     }
 
     @objc private func keyboardConnectionChanged(_ notification: Notification) {
-        guard UIDevice.current.userInterfaceIdiom == .phone else { return }
+        guard PhoneKeyboardToolbar.isCustom else { return }
         DispatchQueue.main.async {
-            self.hardwareKeyboardConnected = notification.name == .GCKeyboardDidConnect
+            self.hardwareKeyboardConnected = GCKeyboard.coalesced != nil
             self.hardwareToolbarOverride = false
             self.updateKeyboardToolbar()
         }
     }
 
     private func updateKeyboardToolbar() {
-        let shown = toolbarShouldBeShown && (!hardwareKeyboardConnected || hardwareToolbarOverride)
-        let visibilityChanged = shown != showToolbar
-        showToolbar = shown
-        if shown { showEditorToolbar() } else { hideToolbar() }
-        DispatchQueue.main.async {
-            self.terminalView?.accessibilityCustomActions = [UIAccessibilityCustomAction(name: shown ? "Hide key toolbar" : "Show key toolbar") { [weak self] _ in
-                self?.toggleKeyToolbar()
-                return true
-            }]
-            if shown {
-                self.editorToolbar.accessibilityCustomActions = [UIAccessibilityCustomAction(name: "Hide key toolbar") { [weak self] _ in
-                    self?.toggleKeyToolbar()
-                    return true
-                }]
-            }
-            if visibilityChanged { UIAccessibility.post(notification: .layoutChanged, argument: nil) }
-        }
+        if showToolbar { showEditorToolbar() } else { hideToolbar() }
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
         if gestureRecognizer.name == "toolbar-hide", editorToolbar.containsKeyboardGap(touch.location(in: editorToolbar)) { return false }
-        if gestureRecognizer.name == "arrow-flick", let view = gestureRecognizer.view {
-            let identity = ObjectIdentifier(view)
-            arrowHeldViews.remove(identity)
-            arrowTouches[identity] = (touch.timestamp, touch)
-        }
         return true
-    }
-
-    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool {
-        gestureRecognizer.view === other.view && ((gestureRecognizer.name == "arrow-flick" && other is UILongPressGestureRecognizer) || (other.name == "arrow-flick" && gestureRecognizer is UILongPressGestureRecognizer))
     }
 
     private var precisionArrowOrigin = CGPoint.zero
     private var precisionArrowDirection: String?
     private var precisionArrowCount = 0
+    private var precisionArrowOffAxis = false
     private var precisionArrowSince = Date()
     private var precisionArrowLast = Date()
     private var precisionArrowTimer: Timer?
@@ -2148,25 +2318,46 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             }
         }
         view.gestureRecognizers?.forEach { view.removeGestureRecognizer($0) }
-        let touch = UILongPressGestureRecognizer(target: self, action: #selector(precisionArrowTouch(_:)))
-        touch.name = "precision-arrow"; touch.minimumPressDuration = 0
+        let touch = PrecisionArrowGesture(target: self, action: #selector(precisionArrowTouch(_:)))
+        touch.name = "precision-arrow"; touch.minimumPressDuration = 0; touch.restingImage = item.image; touch.tapMoves = !stockPhoneArrowKey
+        touch.directions = combinedArrowDirections[title(item) ?? ""] ?? []
         view.addGestureRecognizer(touch); view.isExclusiveTouch = true
-        item.accessibilityLabel = "Arrows"; view.accessibilityLabel = "Arrows"
-        view.accessibilityCustomActions = ["up", "down", "left", "right"].map { direction in
-            UIAccessibilityCustomAction(name: direction.capitalized) { [weak self] _ in
-                self?.sendArrow(direction: direction); return true
-            }
+        if (touch.directions.count > 1) { // don't show the tip for single arrows
+            showArrowTip()
         }
-        showArrowTip()
     }
 
+    // Because a button can go from single arrow to combined arrow when the screen space is sparse,
+    // we merged precisionArrowTouch (for combined arrows) and longPressAction (for single arrows)
+    // for single arrows, continuous press = more arrows being sent, even if no movement.
     @objc private func precisionArrowTouch(_ sender: UILongPressGestureRecognizer) {
         guard let view = sender.view else { return }
         let point = sender.location(in: window)
         if sender.state == .began {
             precisionArrowTimer?.invalidate(); precisionArrowDirection = nil
-            precisionArrowCount = 0; precisionArrowOrigin = point
+            precisionArrowCount = 0; precisionArrowOrigin = point; precisionArrowOffAxis = false
+            if let directions = (sender as? PrecisionArrowGesture)?.directions {
+                if directions.count == 1 {
+                    // single arrow button
+                    self.sendArrow(direction: directions[0]) // make sure single tap works, too.
+                    if (directions[0] == "up") || (directions[0] == "down") {
+                        continuousButtonTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true, block: {_ in
+                            self.sendArrow(direction: directions[0])
+                        })
+                    } else if (directions[0] == "left") || (directions[0] == "right") {
+                        continuousButtonTimer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true, block: {_ in
+                            self.sendArrow(direction: directions[0])
+                        })
+                    }
+                }
+            }
         } else if sender.state == .changed {
+            // Single arrow buttons: do nothing
+            if let directions = (sender as? PrecisionArrowGesture)?.directions {
+                if directions.count == 1 {
+                    return
+                }
+            }
             let delta = CGPoint(x: point.x - precisionArrowOrigin.x, y: point.y - precisionArrowOrigin.y)
             if let direction = precisionArrowDirection {
                 let projection = direction == "right" ? delta.x : direction == "left" ? -delta.x : direction == "down" ? delta.y : -delta.y
@@ -2176,88 +2367,65 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 }
             }
             let motion = toolbarMotion(delta)
-            if precisionArrowDirection == nil && motion.arrowReady {
+            let onAxis = (sender as? PrecisionArrowGesture)?.directions.contains(motion.direction) == true
+            if precisionArrowCount == 0 && motion.arrowReady && !onAxis { precisionArrowOffAxis = true }
+            if precisionArrowDirection == nil && motion.arrowReady && onAxis {
                 let direction = motion.direction
                 precisionArrowDirection = direction; precisionArrowSince = Date(); precisionArrowLast = Date()
                 precisionArrowCount = 1; precisionArrowLevel = 0
                 sendArrow(direction: direction); setArrowGlyph(direction, from: view)
+                if #available(iOS 17, *) { closeArrowTip(reason: .actionPerformed) }
                 UISelectionFeedbackGenerator().selectionChanged()
                 showArrowHUD(direction: direction, count: 1, from: view)
                 let timer = Timer(timeInterval: 0.01, repeats: true) { [weak self, weak view] _ in
                     guard let self, let view, let direction = self.precisionArrowDirection else { return }
                     let elapsed = Date().timeIntervalSince(self.precisionArrowSince)
-                    let level = elapsed >= 2 ? 2 : elapsed >= 1 ? 1 : 0
+                    // Vertical moves are single lines, so they start later, speed up later and top out lower than horizontal ones.
+                    let horizontal = direction == "left" || direction == "right"
+                    let first: TimeInterval = horizontal ? 0.40 : 0.70
+                    let step: TimeInterval = horizontal ? 1.0 : 1.5
+                    let level = elapsed >= 2 * step ? 2 : elapsed >= step ? 1 : 0
                     if level != self.precisionArrowLevel {
                         self.precisionArrowLevel = level; UISelectionFeedbackGenerator().selectionChanged()
                     }
-                    let horizontal = direction == "left" || direction == "right"
-                    let interval: TimeInterval = level == 2 ? 1 / 15 : level == 1 ? (horizontal ? 1 / 11.7 : 1 / 9.5) : (horizontal ? 0.12 : 0.25)
-                    guard elapsed >= 0.40, self.precisionArrowCount == 1 || Date().timeIntervalSince(self.precisionArrowLast) >= interval else { return }
+                    let interval: TimeInterval
+                    if horizontal {
+                        interval = level == 2 ? 0.0667 : level == 1 ? 0.0855 : 0.12
+                    } else {
+                        interval = level == 2 ? 0.0855 : level == 1 ? 0.1429 : 0.25
+                    }
+                    guard elapsed >= first, self.precisionArrowCount == 1 || Date().timeIntervalSince(self.precisionArrowLast) >= interval else { return }
                     self.sendArrow(direction: direction); self.precisionArrowLast = Date(); self.precisionArrowCount += 1
                     self.showArrowHUD(direction: direction, count: self.precisionArrowCount, from: view)
                 }
                 precisionArrowTimer = timer; RunLoop.main.add(timer, forMode: .common)
             }
         } else if sender.state == .ended || sender.state == .cancelled || sender.state == .failed {
+            // single arrow buttons:
+            if let directions = (sender as? PrecisionArrowGesture)?.directions {
+                if directions.count == 1 {
+                    continuousButtonTimer.invalidate()
+                    return
+                }
+            }
             precisionArrowTimer?.invalidate(); precisionArrowDirection = nil
             setArrowGlyph(nil, from: view)
-            if sender.state == .ended && precisionArrowCount == 0 {
+            // A flick across a two-direction key's axis is ignored, not taken for a tap, even if it comes back near where it started or first crosses the threshold on release.
+            let end = toolbarMotion(CGPoint(x: point.x - precisionArrowOrigin.x, y: point.y - precisionArrowOrigin.y))
+            if end.arrowReady && (sender as? PrecisionArrowGesture)?.directions.contains(end.direction) != true { precisionArrowOffAxis = true }
+            if sender.state == .ended && precisionArrowCount == 0 && precisionArrowOffAxis {
+                dismissArrowHUD()
+            } else if sender.state == .ended && precisionArrowCount == 0 && (sender as? PrecisionArrowGesture)?.tapMoves == true {
+                // A key from .toolbarDefinition keeps its tap: the tap position picks the direction, as with the other arrow keys.
+                dismissArrowHUD()
+                let location = sender.location(in: view)
+                tapPosition = CGPoint(x: location.x / view.bounds.width - 0.5, y: location.y / view.bounds.height - 0.5)
+                if let item = (editorToolbar.items ?? []).first(where: { $0.toolbarView === view }) { systemAction(item) }
+                if #available(iOS 17, *) { closeArrowTip(reason: .actionPerformed) }
+            } else if sender.state == .ended && precisionArrowCount == 0 {
                 showArrowHUD(direction: "up", count: nil, from: view); dismissArrowHUD(after: 1.4)
             } else { dismissArrowHUD() }
         }
-    }
-
-    @objc private func trackArrowHold(_ sender: UILongPressGestureRecognizer) {
-        if sender.state == .began, let view = sender.view { arrowHeldViews.insert(ObjectIdentifier(view)) }
-        if sender.state == .ended || sender.state == .cancelled || sender.state == .failed {
-            heldArrow = nil
-            setArrowGlyph(nil, from: sender.view)
-            dismissArrowHUD()
-        }
-    }
-
-    @objc private func flickArrow(_ sender: UIPanGestureRecognizer) {
-        guard let view = sender.view else { return }
-        let identity = ObjectIdentifier(view)
-        if sender.state == .cancelled || sender.state == .failed {
-            arrowTouches.removeValue(forKey: identity)
-            arrowHeldViews.remove(identity)
-            return
-        }
-        guard sender.state == .ended else { return }
-        defer { arrowTouches.removeValue(forKey: identity); arrowHeldViews.remove(identity) }
-        guard !arrowHeldViews.contains(identity), !continuousButtonTimer.isValid,
-              let touch = arrowTouches[identity], touch.touch.timestamp - touch.start < 0.15 else { return }
-        let delta = sender.translation(in: view)
-        let direction: String
-        if max(abs(delta.x), abs(delta.y)) < 12 { direction = "up" }
-        else if abs(delta.x) > abs(delta.y) { direction = delta.x > 0 ? "right" : "left" }
-        else { direction = delta.y > 0 ? "down" : "up" }
-        sendArrow(direction: direction)
-        flashArrowGlyph(direction, from: view)
-    }
-
-    private func attachArrowFlick(_ button: UIBarButtonItem, view: UIView, tap: UITapGestureRecognizer, hold: UILongPressGestureRecognizer) {
-        if title(button) == "up.down.left.right" {
-            let actions = ["up", "down", "left", "right"].map { direction in
-                UIAccessibilityCustomAction(name: direction.capitalized) { [weak self] _ in
-                    self?.sendArrow(direction: direction)
-                    return self != nil
-                }
-            }
-            button.accessibilityCustomActions = actions
-            view.accessibilityCustomActions = actions
-        }
-        tap.require(toFail: hold)
-        guard title(button) == "up.down.left.right" else { return }
-        hold.addTarget(self, action: #selector(trackArrowHold(_:)))
-        let pan = UIPanGestureRecognizer(target: self, action: #selector(flickArrow(_:)))
-        pan.name = "arrow-flick"
-        pan.maximumNumberOfTouches = 1
-        pan.delegate = self
-        view.addGestureRecognizer(pan)
-        tap.require(toFail: pan)
-        showArrowTip()
     }
 
     private func showArrowTip() {
@@ -2272,34 +2440,82 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     self?.arrowTipTaskID = nil
                 }
             }
+            // toolbarTip comes first: this tip waits until toolbarTip is closed. toolbarTip never shows to a user who already has a .toolbarDefinition.
+            if !ArrowToolbarTip.toolbarTipDone {
+                let edited = self?.hasToolbarDefinition ?? true
+                // statusUpdates may report only changes, so a status reached before this task started counts here.
+                var closed = false
+                switch myToolbarTip.status {
+                case .invalidated: closed = true
+                case .pending: break
+                default: closed = edited
+                }
+                if !closed {
+                    for await status in myToolbarTip.statusUpdates {
+                        if case .invalidated = status { break }
+                        // For a .toolbarDefinition user, wait only until TipKit has loaded toolbarTip: a parameter set while it loads can be lost, and this tip then never shows.
+                        if edited, status != .pending { break }
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                ArrowToolbarTip.toolbarTipDone = true
+            }
             let tip = ArrowToolbarTip()
             for await shouldDisplay in tip.shouldDisplayUpdates {
                 guard !Task.isCancelled, let self else { return }
-                if shouldDisplay, let root = self.window?.rootViewController,
-                   let view = (self.editorToolbar.items ?? []).first(where: { self.title($0) == "up.down.left.right" })?.toolbarView,
-                   view.window != nil, root.presentedViewController == nil {
+                // Close only invalidates the tip; its popover has to be dismissed here, but not on a false that only means it was already shown.
+                guard shouldDisplay else {
+                    if case .invalidated = tip.status { self.arrowTipController?.dismiss(animated: true); self.arrowTipController = nil }
+                    continue
+                }
+                // The key reaches its place only once the keyboard is up and the toolbar has finished regenerating its keys; a popover anchored earlier lands at the screen corner or on another key.
+                // Right after toolbarTip closes, its popover can still be on screen and refuse this one: try again shortly.
+                for _ in 0..<3 {
+                    var lastFrame: CGRect?
+                    for _ in 0..<50 {
+                        let ready = self.arrowKeyIsPlaced && self.toolbarTipController?.viewIfLoaded?.window == nil
+                        let frame = ready ? self.arrowKeyView.map { $0.convert($0.bounds, to: nil) } : nil
+                        if frame != nil && frame == lastFrame { break }
+                        lastFrame = frame
+                        try? await Task.sleep(nanoseconds: 100_000_000)
+                    }
+                    guard !Task.isCancelled else { return }
+                    guard self.arrowKeyIsPlaced, let root = self.window?.rootViewController,
+                          let view = self.arrowKeyView, root.presentedViewController == nil,
+                          self.toolbarTipController?.viewIfLoaded?.window == nil,
+                          self.arrowTipController?.presentingViewController == nil else { break }
                     let controller = TipUIPopoverViewController(tip, sourceItem: view)
+                    controller.popoverPresentationController?.permittedArrowDirections = .down
+                    // A touch outside the popover only dismisses it; let the first arrow flick through.
+                    controller.popoverPresentationController?.passthroughViews = [self.editorToolbar]
                     root.present(controller, animated: true)
+                    if controller.presentingViewController != nil {
+                        self.arrowTipController = controller
+                        break
+                    }
+                    try? await Task.sleep(nanoseconds: 500_000_000)
                 }
             }
         }
     }
 
+    private var hasToolbarDefinition: Bool {
+        let definition = FileManager().urls(for: .documentDirectory, in: .userDomainMask).first?.appendingPathComponent(".toolbarDefinition")
+        return definition.map { FileManager().fileExists(atPath: $0.path) } ?? false
+    }
+
+    private var arrowKeyView: UIView? {
+        (editorToolbar.items ?? []).first(where: { combinedArrowDirections[title($0) ?? ""] != nil })?.toolbarView
+    }
+
+    private var arrowKeyIsPlaced: Bool {
+        guard let view = arrowKeyView, view.window != nil else { return false }
+        let frame = view.convert(view.bounds, to: nil)
+        return !frame.isEmpty && frame.minY > 100 && frame.maxY <= (window?.bounds.height ?? .greatestFiniteMagnitude)
+    }
+
+
     func continuousButtonAction(_ button: UIBarButtonItem)  {
-        if title(button) == "up.down.left.right" {
-            heldArrow = button
-            arrowRepeatCount = 0
-            arrowRepeatDirection = heldArrowDirection
-            arrowRepeatOrigin = 0
-            arrowLastRepeat = Date()
-            let touchStart = (button.toolbarView).flatMap { arrowTouches[ObjectIdentifier($0)]?.start }
-            let elapsed = touchStart.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0.15
-            arrowFirstRepeat = Date().addingTimeInterval(max(0, 0.55 - elapsed))
-            arrowRepeatLevel = 0
-            UIImpactFeedbackGenerator(style: .soft).impactOccurred()
-            updateArrowRepeat()
-            return
-        }
         if (title(button) == "up") || (title(button) == "down") || (title(button) == "up.down")
             || (title(button) == "up.down.left.right" && abs(tapPosition.x) <= abs(tapPosition.y)){
             continuousButtonTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true, block: {_ in
@@ -2311,63 +2527,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 self.systemAction(button)
             })
         }
-    }
-
-    private var heldArrowDirection: String {
-        if abs(tapPosition.x) > abs(tapPosition.y) { return tapPosition.x > 0 ? "right" : "left" }
-        return tapPosition.y > 0 ? "down" : "up"
-    }
-
-    private func updateArrowRepeat() {
-        guard let button = heldArrow, let view = button.toolbarView else { return }
-        setArrowGlyph(heldArrowDirection, from: view)
-        let horizontal = abs(tapPosition.x) > abs(tapPosition.y)
-        let dimension = horizontal ? view.bounds.width : view.bounds.height
-        let distance = abs(horizontal ? tapPosition.x : tapPosition.y) * dimension
-        let radius = dimension / 2
-        if distance > 4, arrowRepeatDirection != heldArrowDirection {
-            arrowRepeatDirection = heldArrowDirection
-            arrowRepeatOrigin = max(0, distance - radius)
-            arrowRepeatCount = 1
-            arrowRepeatLevel = 0
-            arrowLastRepeat = Date()
-            continuousButtonTimer.invalidate()
-            systemAction(button)
-        }
-        let frame = view.convert(view.bounds, to: window)
-        let screen = window?.bounds ?? view.bounds
-        let room = max(0, (horizontal
-            ? (tapPosition.x < 0 ? frame.minX - screen.minX : screen.maxX - frame.maxX)
-            : (tapPosition.y < 0 ? frame.minY - screen.minY : screen.maxY - frame.maxY)) - arrowRepeatOrigin)
-        let dead = min(40, room / 3)
-        let ease = max(1, room - dead - 8)
-        let fraction = min(1, max(0, (distance - radius - arrowRepeatOrigin - dead) / ease))
-        let progress = fraction * fraction
-        let level = progress >= 0.81 ? 2 : (progress >= 0.25 ? 1 : 0)
-        if level != arrowRepeatLevel {
-            arrowRepeatLevel = level
-            UISelectionFeedbackGenerator().selectionChanged()
-        }
-        let base: TimeInterval = 1 / 3.5
-        let interval = level == 2 ? 1 / 15.0 : (level == 1 ? 1 / 7.0 : base)
-        showArrowHUD(direction: heldArrowDirection, count: arrowRepeatCount, from: view)
-        // A centred hold aims without emitting an accidental Up arrow.
-        guard distance > 4 else { continuousButtonTimer.invalidate(); return }
-        guard !continuousButtonTimer.isValid || abs(interval - arrowRepeatInterval) > 0.001 else { return }
-        arrowRepeatInterval = interval
-        continuousButtonTimer.invalidate()
-        let nextRepeat = arrowRepeatCount == 0 ? arrowFirstRepeat : arrowLastRepeat.addingTimeInterval(interval)
-        let fireDate = max(Date().addingTimeInterval(0.001), nextRepeat)
-        continuousButtonTimer = Timer(fire: fireDate, interval: interval, repeats: true) { [weak self] _ in
-            guard let self, let button = self.heldArrow else { return }
-            self.systemAction(button)
-            self.arrowLastRepeat = Date()
-            self.arrowRepeatCount += 1
-            if let view = button.toolbarView {
-                self.showArrowHUD(direction: self.heldArrowDirection, count: self.arrowRepeatCount, from: view)
-            }
-        }
-        RunLoop.main.add(continuousButtonTimer, forMode: .common)
     }
 
     private func showArrowHUD(direction: String, count: Int?, from anchor: UIView) {
@@ -2397,7 +2556,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             arrowHUDLabel = label
         }
         let glyph = ["up": "↑", "down": "↓", "left": "←", "right": "→"][direction] ?? "↑"
-        label.text = count.map { "\(glyph) ×\($0)" } ?? "Swipe to move · keep holding to repeat"
+        label.text = count.map { "\(glyph) ×\($0)" } ?? "Flick to move · keep holding to repeat"
         label.sizeToFit()
         let size = CGSize(width: label.bounds.width + 24, height: 36)
         let key = anchor.convert(anchor.bounds, to: window)
@@ -2438,38 +2597,35 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: dismissal)
     }
 
-    private var arrowGlyphReset: DispatchWorkItem?
-
     private func setArrowGlyph(_ direction: String?, from view: UIView?) {
-        arrowGlyphReset?.cancel()
         guard let button = (editorToolbar.items ?? []).first(where: { $0.toolbarView === view }) else { return }
-        let symbol = direction.map { "arrow." + $0 } ?? "arrow.up.and.down.and.arrow.left.and.right"
         let configuration = UIDevice.current.userInterfaceIdiom == .phone ? PhoneKeyboardToolbar.symbolConfiguration : UIImage.SymbolConfiguration(pointSize: 22, weight: .regular)
-        guard let image = UIImage(systemName: symbol, withConfiguration: configuration) else { return }
+        // At rest the key shows its own icon again, or its text when it has no icon.
+        let resting = view?.gestureRecognizers?.compactMap { $0 as? PrecisionArrowGesture }.first?.restingImage
+        let image: UIImage?
+        if let direction {
+            guard let glyph = UIImage(systemName: "arrow." + direction, withConfiguration: configuration) else { return }
+            image = glyph
+        } else { image = resting?.withConfiguration(configuration) }
         button.image = image
         if let key = view as? UIButton {
-            if #available(iOS 15, *), var configuration = key.configuration {
+            if var configuration = key.configuration {
                 configuration.image = image
+                configuration.title = image == nil ? button.title : nil
                 if #available(iOS 26, *) {
                     configuration.symbolContentTransition = UIAccessibility.isReduceMotionEnabled ? nil : UISymbolContentTransition(.replace)
                 }
                 key.configuration = configuration
             } else {
-                if #available(iOS 17, *), !UIAccessibility.isReduceMotionEnabled {
+                if #available(iOS 17, *), let image, !UIAccessibility.isReduceMotionEnabled {
                     key.imageView?.setSymbolImage(image, contentTransition: .replace)
                 }
                 key.setImage(image, for: .normal)
+                key.setTitle(image == nil ? button.title : nil, for: .normal)
             }
         }
     }
 
-    private func flashArrowGlyph(_ direction: String, from view: UIView?) {
-        setArrowGlyph(direction, from: view)
-        let reset = DispatchWorkItem { [weak self, weak view] in self?.setArrowGlyph(nil, from: view) }
-        arrowGlyphReset = reset
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.28, execute: reset)
-    }
-    
     @objc func tapAction(_ sender: UITapGestureRecognizer) {
         // NSLog("tap action, sender.state: \(sender.state): \(tapPosition.x) -- \(tapPosition.y) bounds: \(sender.view!.frame.width) -- \(sender.view!.frame.height)")
         tapPosition = sender.location(in: sender.view)
@@ -2521,7 +2677,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     @objc func longPressAction(_ sender: UILongPressGestureRecognizer) {
         // If up-down-left-right buttons are currently being pressed, activate multi-action arrows (instead of hide keyboard)
         
-        if sender.state == .ended || sender.state == .cancelled || sender.state == .failed {
+        if sender.state == .ended || (PhoneKeyboardToolbar.isCustom && (sender.state == .cancelled || sender.state == .failed)) {
             continuousButtonTimer.invalidate()
             return
         }
@@ -2537,7 +2693,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 tapPosition.y -= 0.5
             }
         }
-        if sender.state == .changed, heldArrow != nil { updateArrowRepeat() }
         if (sender.state == .began) {
             // NSLog("sender of long press: \(sender)") // it's a button, now
             if !useSystemToolbar {
@@ -2580,7 +2735,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         if (continuousButtonTimer.isValid) {
             return
         }
-        if sender.state == .began { hideKeyboard() }
+        if !PhoneKeyboardToolbar.isCustom || sender.state == .began { hideKeyboard() }
     }
     
     public lazy var emptyToolbar: UIToolbar = {
@@ -2595,13 +2750,21 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     // Possible additions: undo/redo buttons
     lazy var editorToolbar: PhoneKeyboardToolbar = {
         let toolbar = PhoneKeyboardToolbar(frame: CGRect(x: 0, y: 0, width: screenWidth, height: toolbarHeight))
-        toolbar.tintColor = UIDevice.current.userInterfaceIdiom == .phone ? .systemBlue : .label
-        toolbar.backgroundColor = UIDevice.current.userInterfaceIdiom == .phone ? .clear : terminalBackgroundColor
-        toolbar.insertSymbol = { [weak self] value in
+        toolbar.tintColor = PhoneKeyboardToolbar.isCustom ? .systemBlue : .label
+        toolbar.backgroundColor = PhoneKeyboardToolbar.isCustom ? .clear : terminalBackgroundColor
+        toolbar.insertSymbol = { [weak self] value, entry in
             guard let self else { return }
-            let item = UIBarButtonItem(title: value, style: .plain, target: self, action: nil)
-            item.possibleTitles = ["", value]
-            self.insertString(item)
+            // A group entry runs its own action. Without one (the swipe-down or VoiceOver period when the group
+            // has no "." entry), the text is inserted.
+            if let entry, let action = entry.action {
+                UIApplication.shared.sendAction(action, to: entry.target, from: entry, for: nil)
+                // A control entry toggles Control as the Control key does; releasing it here would switch it straight back off.
+                if NSStringFromSelector(action).hasPrefix("systemAction"), self.title(entry) == "control" { return }
+            } else {
+                let item = UIBarButtonItem(title: value, style: .plain, target: self, action: nil)
+                item.possibleTitles = ["", value]
+                self.insertString(item)
+            }
             DispatchQueue.main.async {
                 self.releaseToolbarControl()
             }
@@ -2610,48 +2773,29 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         toolbar.symbolFontName = terminalFontName ?? factoryFontName
         toolbar.pasteTarget = self.phonePasteTarget
         toolbar.configureArrow = { [weak self] item, view in
-            let actions = ["up", "down", "left", "right"].map { direction in
+            guard let self else { return }
+            let actions = (combinedArrowDirections[self.title(item) ?? ""] ?? []).map { direction in
                 UIAccessibilityCustomAction(name: direction.capitalized) { [weak self] _ in
                     self?.sendArrow(direction: direction)
+                    if #available(iOS 17, *) { self?.closeArrowTip(reason: .actionPerformed) }
                     return self != nil
                 }
             }
+            // The two-direction keys keep their labels: "Up and down arrows", "Left and right arrows".
+            if self.title(item) == "up.down.left.right" { item.accessibilityLabel = "Arrows"; view.accessibilityLabel = "Arrows" }
             item.accessibilityCustomActions = actions
             view.accessibilityCustomActions = actions
-            if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .phone, !UIAccessibility.isVoiceOverRunning {
-                self?.attachPrecisionArrow(item, view: view)
+            if PhoneKeyboardToolbar.isCustom, !UIAccessibility.isVoiceOverRunning {
+                self.attachPrecisionArrow(item, view: view)
             }
         }
-        if (leftButtonGroup.count == 0) {
-            toolbar.items = rightButtonGroup
-        } else {
-            toolbar.items = leftButtonGroup
-            var useLiquidGlass = false
-            if #available(iOS 26, *) {
-                if let preference = Bundle.main.infoDictionary?["UIDesignRequiresCompatibility"] as? Bool {
-                    #if DEBUG
-                    NSLog("stored UIDesignRequiresCompatibility: \(preference)")
-                    #endif
-                    useLiquidGlass = !preference
-                }
-            }
-            if UIDevice.current.userInterfaceIdiom == .phone {
-                // A single capsule has no middle spacer.
-            } else if useLiquidGlass {
-                NSLog("screen width: \(screenWidth) buttoncount: \(leftButtonGroup.count + rightButtonGroup.count) device: \(UIDevice.current.name) ")
-                // liquid glass makes the buttons larger, we can't have a middle space on small screens
-                // NSLog("leftButtonGroup: \(leftButtonGroup)")
-                // NSLog("rightButtonGroup: \(rightButtonGroup)")
-                if (screenWidth > 550) || (leftButtonGroup.count + rightButtonGroup.count < 7) {
-                    toolbar.items?.append(UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: self, action: nil))
-                }
-            } else {
-                toolbar.items?.append(UIBarButtonItem(barButtonSystemItem: .flexibleSpace, target: self, action: nil))
-            }
-            if (rightButtonGroup.count > 0) {
-                toolbar.items?.append(contentsOf: rightButtonGroup)
-            }
-        }
+        // Long press gesture recognizer for when the toolbar itself is pressed.
+        let longPressGesture = UILongPressGestureRecognizer(target: self, action: #selector(longPressAction(_:)))
+        longPressGesture.name = "toolbar-hide"
+        longPressGesture.minimumPressDuration = 1.0 // 1 second press
+        longPressGesture.allowableMovement = 15 // 30 points
+        longPressGesture.delegate = self
+        toolbar.addGestureRecognizer(longPressGesture)
         return toolbar
     }()
     
@@ -3286,6 +3430,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             }
             if #available(iOS 15.0, *), false {
                 // Execution of asynchronous JS code, while still waiting for the result
+                // Note: this code has been deactivated. Try to find out why, possibly reactivate.
                 Task { @MainActor in
                     do {
                         let result = try await jscWebView?.callAsyncJavaScript(javascript, arguments: [:], in: nil, contentWorld: .page)
@@ -3520,7 +3665,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             // Force writing all config to term. Used when we changed many parameters.
             self.terminalView?.installColors(self.terminalTheme?.colors.dropFirst(3).map { UIColor(hexString: $0).toSwiftTermColor() } ?? SwiftTerm.Color.defaultInstalledColors)
             self.terminalView?.backgroundColor = backgroundColor
-            self.terminalView?.inputAccessoryView?.backgroundColor = UIDevice.current.userInterfaceIdiom == .phone ? .clear : self.terminalBackgroundColor
+            self.terminalView?.inputAccessoryView?.backgroundColor = PhoneKeyboardToolbar.isCustom ? .clear : self.terminalBackgroundColor
             self.window?.rootViewController?.view.backgroundColor = self.terminalBackgroundColor ?? .systemBackground
             self.terminalView?.nativeBackgroundColor = backgroundColor
             self.setEnvironmentFGBG(foregroundColor: foregroundColor, backgroundColor: backgroundColor)
@@ -3561,7 +3706,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if let backgroundColor = backgroundColor {
                 self.terminalBackgroundColor = backgroundColor
                 self.terminalView?.backgroundColor = backgroundColor
-                self.terminalView?.inputAccessoryView?.backgroundColor = UIDevice.current.userInterfaceIdiom == .phone ? .clear : backgroundColor
+                self.terminalView?.inputAccessoryView?.backgroundColor = PhoneKeyboardToolbar.isCustom ? .clear : backgroundColor
                 self.window?.rootViewController?.view.backgroundColor = backgroundColor
                 self.terminalView?.nativeBackgroundColor = backgroundColor
                 // We need to act on the getTerminal() colors as well, otherwise the default color is not very visible.
@@ -3631,7 +3776,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             complete()
         }
     }
-
 
     func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
         if presentationController.presentedViewController === fontPicker {
@@ -3761,11 +3905,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             guard (avplayer != nil) else {
                 return -1
             }
-            if #available(iOS 14.2, *) {
-                // Doesn't do anything, should start PiP when going to background:
-                // Works differently on iPhones and iPads?
-                avcontroller!.canStartPictureInPictureAutomaticallyFromInline = true
-            }
+            // Doesn't do anything, should start PiP when going to background:
+            // Works differently on iPhones and iPads?
+            avcontroller!.canStartPictureInPictureAutomaticallyFromInline = true
             avcontroller!.allowsPictureInPicturePlayback = true
             avcontroller!.delegate = self
             avControllerPiPEnabled = false
@@ -3853,20 +3995,18 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         fputs("Scheduled command: \(scheduledCommand)\nRepeat every: \(scheduleInterval) seconds\n", thread_stdout)
         let dateFormatter = DateFormatter()
         dateFormatter.timeStyle = .medium
-        if #available(iOS 15, *) {
-            if (lastExecution != .distantPast) {
-                fputs("Last executed at: \(dateFormatter.string(from: lastExecution)).\n", thread_stdout)
-            } else {
-                fputs("Not executed yet.\n", thread_stdout)
+        if (lastExecution != .distantPast) {
+            fputs("Last executed at: \(dateFormatter.string(from: lastExecution)).\n", thread_stdout)
+        } else {
+            fputs("Not executed yet.\n", thread_stdout)
+        }
+        if (nextExecution != .distantFuture) {
+            while (self.nextExecution <= .now) {
+                self.nextExecution += TimeInterval(scheduleInterval)
             }
-            if (nextExecution != .distantFuture) {
-                while (self.nextExecution <= .now) {
-                    self.nextExecution += TimeInterval(scheduleInterval)
-                }
-                let delay = nextExecution.timeIntervalSinceNow
-                let formattedDelay = String(format: "%.2f", delay)
-                fputs("Next execution at: \(dateFormatter.string(from: nextExecution)), in \(formattedDelay) seconds\n", thread_stdout)
-            }
+            let delay = nextExecution.timeIntervalSinceNow
+            let formattedDelay = String(format: "%.2f", delay)
+            fputs("Next execution at: \(dateFormatter.string(from: nextExecution)), in \(formattedDelay) seconds\n", thread_stdout)
         }
     }
     
@@ -3880,9 +4020,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             self.scheduledCommand = command
             self.scheduleInterval = interval
             self.lastExecution = .distantPast
-            if #available(iOS 15, *) {
-                self.nextExecution = .now + TimeInterval(interval)
-            }
+            self.nextExecution = .now + TimeInterval(interval)
             self.timer = Timer.scheduledTimer(withTimeInterval: TimeInterval(interval), repeats: true) { _ in
                 if (!self.stdout_active) {
                     let stdout_pipe = Pipe()
@@ -3892,18 +4030,16 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         // we need to have a stdin, even if we won't use it.
                         let stdin_pipe = Pipe()
                         let stdin_file = fdopen(stdin_pipe.fileHandleForReading.fileDescriptor, "r")
-                        ios_switchSession(self.persistentIdentifier?.toCString())
-                        ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()))
+                        ios_switchSession(self.shellContext?.bytes)
+                        ios_setContext(self.shellContext?.bytes)
                         ios_setStreams(stdin_file, stdout_file, stdout_file)
                         // don't run the scheduled command if another command is already running
                         // (either one from the user or another run of the scheduled command)
                         // This is to avoid messy screens, and to avoid system overload if the
                         // scheduled command takes longer to complete than the interval.
                         self.stdout_active = true
-                        if #available(iOS 15, *) {
-                            self.lastExecution = .now
-                            self.nextExecution += TimeInterval(interval)
-                        }
+                        self.lastExecution = .now
+                        self.nextExecution += TimeInterval(interval)
                         let pid = ios_fork()
                         _ = ios_system(command.decomposedStringWithCanonicalMapping)
                         ios_waitpid(pid)
@@ -4055,7 +4191,26 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         return true
     }
     
-    func executeCommand(command: String) {
+    private func restoreCommandDirectory(_ directory: String) -> Bool {
+        // cd_main writes errors to the thread-local stream, not the session stream.
+        let previousStderr = thread_stderr
+        thread_stderr = stdout_file
+        defer {
+            fflush(thread_stderr)
+            thread_stderr = previousStderr
+        }
+        "cd".withCString { command in
+            directory.withCString { path in
+                // cd_main reads the arguments but takes a mutable C argv.
+                var argv = [UnsafeMutablePointer(mutating: command), UnsafeMutablePointer(mutating: path), nil]
+                _ = cd_main(2, &argv)
+            }
+        }
+        // cd_main can report success even if it did not change directories.
+        return URL(fileURLWithPath: directory).sameFileLocation(path: FileManager.default.currentDirectoryPath)
+    }
+
+    func executeCommand(command: String, restoringDirectory: String? = nil) {
         // This line, specifically, causes a crash with the following command:
         // open shortcuts://run-shortcut?name=%EC%9C%A0%ED%8A%9C%EB%B8%8C%20%EB%B0%9B%EA%B8%B0&input=%22hi%22
         // See: https://discord.com/channels/935519150305050644/1452153688284987443/1534518700500320329
@@ -4187,12 +4342,20 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             stdout_pipe.fileHandleForReading.readabilityHandler = self.onStdout
             self.stdout_active = true
             // Make sure we're on the right session:
-            ios_switchSession(self.persistentIdentifier?.toCString())
-            ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+            ios_switchSession(self.shellContext?.bytes)
+            let terminalContext = self.shellContext?.bytes
+            ios_setContext(terminalContext)
+            // Intents running in the app (Execute Long Command) move the process directory, and ios_switchSession
+            // restores this session's directory only when this thread switches sessions:
+            let intentsBefore = intentSessionsState()
+            if (intentsBefore.active || intentsBefore != self.intentSessionsSeen) && (self.resetDirectoryAfterCommandTerminates == ""),
+               let sessionDirectory = ios_getenv("PWD") {
+                FileManager().changeCurrentDirectoryPath(String(cString: sessionDirectory))
+            }
             // Set COLUMNS to term width:
             setenv("COLUMNS", "\(self.width)".toCString(), 1);
             setenv("LINES", "\(self.height)".toCString(), 1);
-            ios_setWindowSize(Int32(self.width), Int32(self.height), self.persistentIdentifier?.toCString())
+            ios_setWindowSize(Int32(self.width), Int32(self.height), self.shellContext?.bytes)
             thread_stdin  = nil
             thread_stdout = nil
             thread_stderr = nil
@@ -4206,7 +4369,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             // Setting these breaks lualatex -- not setting them might break something else.
             // setenv("LC_ALL", "UTF-8", 1);
             // setlocale(LC_ALL, "UTF-8");
-            let commands = command.components(separatedBy: "\n")
+            // Restore in the selected ios_system session, not on UIKit's thread.
+            // Skip dispatch if the workspace is gone; normal cleanup shows the shell prompt.
+            let commands: [String]
+            if let restoringDirectory, !self.restoreCommandDirectory(restoringDirectory) {
+                commands = []
+            } else {
+                commands = command.components(separatedBy: "\n")
+            }
             for command in commands {
                 let arguments = command.components(separatedBy: " ")
                 if let actualCommand = aliasedCommand(arguments[0]) {
@@ -4258,6 +4428,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     }
                 }
                 self.resultStack.removeAll()
+                let workingDirectory = ios_getenv("PWD").flatMap { String(validatingUTF8: $0) }.map {
+                    URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+                }
+                self.interactiveCommandRestoration.bind(to: terminalContext, workingDirectory: workingDirectory)
                 self.pid = ios_fork()
                 DispatchQueue.main.async {
                     UIApplication.shared.isIdleTimerDisabled = true
@@ -4327,7 +4501,13 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 }
             }
             // Did the command change the current directory?
-            let newDirectory = FileManager().currentDirectoryPath
+            var newDirectory = FileManager().currentDirectoryPath
+            // If an intent ran meanwhile, the process directory may be its own: use this session's.
+            let intentsAfter = intentSessionsState()
+            if (intentsBefore.active || intentsAfter != intentsBefore), let sessionDirectory = ios_getenv("PWD") {
+                newDirectory = String(cString: sessionDirectory)
+            }
+            self.intentSessionsSeen = intentsAfter
             if (newDirectory != self.currentDirectory) {
                 self.previousDirectory = self.currentDirectory
                 self.currentDirectory = newDirectory
@@ -4336,8 +4516,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (self.resetDirectoryAfterCommandTerminates != "") {
                 // NSLog("Calling resetDirectoryAfterCommandTerminates to \(self.resetDirectoryAfterCommandTerminates)")
                 if (!changeDirectory(path: self.resetDirectoryAfterCommandTerminates)) {
-                    ios_switchSession(self.persistentIdentifier?.toCString())
-                    ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()))
+                    ios_switchSession(self.shellContext?.bytes)
+                    ios_setContext(self.shellContext?.bytes)
                     changeDirectory(path: self.resetDirectoryAfterCommandTerminates)
                 }
                 self.resetDirectoryAfterCommandTerminates = ""
@@ -4402,6 +4582,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 }
             }
             self.currentCommand = ""
+            if let identifier = self.persistentIdentifier,
+               let checkpoint = InteractiveCommandRestoration.checkpointURL(for: identifier) {
+                InteractiveCommandRestoration.discard(at: checkpoint)
+            }
             self.pid = 0
             self.printPrompt() // Needs to be in main queue
         }
@@ -4417,46 +4601,37 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // TODO: check if these commands are used by the editors.
         if (cmd.hasPrefix("controlOff")) {
             controlOn = false
-            if #available(iOS 15.0, *) {
-                if (!useSystemToolbar) {
-                    for button in editorToolbar.items! {
-                        if title(button) == "control" {
-                            button.isSelected = controlOn
-                            break
+            if (!useSystemToolbar) {
+                for button in editorToolbar.items! {
+                    if title(button) == "control" {
+                        button.isSelected = controlOn
+                        break
+                    }
+                }
+                editorToolbar.setNeedsLayout()
+            } else {
+                var foundControl = false
+                if let leftButtonGroups = terminalView?.inputAssistantItem.leadingBarButtonGroups {
+                    for leftButtonGroup in leftButtonGroups {
+                        for button in leftButtonGroup.barButtonItems {
+                            if title(button) == "control" {
+                                foundControl = true
+                                button.isSelected = controlOn
+                                break
+                            }
                         }
                     }
-                } else {
-                    var foundControl = false
-                    if let leftButtonGroups = terminalView?.inputAssistantItem.leadingBarButtonGroups {
-                        for leftButtonGroup in leftButtonGroups {
-                            for button in leftButtonGroup.barButtonItems {
+                }
+                if (!foundControl) {
+                    if let rightButtonGroups = terminalView?.inputAssistantItem.trailingBarButtonGroups {
+                        for rightButtonGroup in rightButtonGroups {
+                            for button in rightButtonGroup.barButtonItems {
                                 if title(button) == "control" {
-                                    foundControl = true
                                     button.isSelected = controlOn
                                     break
                                 }
                             }
                         }
-                    }
-                    if (!foundControl) {
-                        if let rightButtonGroups = terminalView?.inputAssistantItem.trailingBarButtonGroups {
-                            for rightButtonGroup in rightButtonGroups {
-                                for button in rightButtonGroup.barButtonItems {
-                                    if title(button) == "control" {
-                                        button.isSelected = controlOn
-                                        break
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            } else {
-                let configuration = UIImage.SymbolConfiguration(pointSize: buttonFontSize, weight: .regular, scale: .large)
-                for button in editorToolbar.items! {
-                    if title(button) == "control" {
-                        button.image = UIImage(systemName: "chevron.up.square")!.withConfiguration(configuration)
-                        break
                     }
                 }
             }
@@ -4708,8 +4883,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     if (FileManager().fileExists(atPath: previousDirectory) && FileManager().isReadableFile(atPath: previousDirectory)) {
                         NSLog("set previousDirectory to \(previousDirectory)")
                         // Call cd_main instead of executeCommand("cd dir") to avoid closing a prompt and history.
-                        ios_switchSession(self.persistentIdentifier?.toCString())
-                        ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()))
+                        ios_switchSession(self.shellContext?.bytes)
+                        ios_setContext(self.shellContext?.bytes)
                         changeDirectory(path: previousDirectory) // call cd_main and checks secured bookmarked URLs
                     }
                 }
@@ -4733,8 +4908,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     if (FileManager().fileExists(atPath: currentDirectory) && FileManager().isReadableFile(atPath: currentDirectory)) {
                         NSLog("set currentDirectory to \(currentDirectory)")
                         // Call cd_main instead of executeCommand("cd dir") to avoid closing a prompt and history.
-                        ios_switchSession(self.persistentIdentifier?.toCString())
-                        ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()))
+                        ios_switchSession(self.shellContext?.bytes)
+                        ios_setContext(self.shellContext?.bytes)
                         changeDirectory(path: currentDirectory) // call cd_main and checks secured bookmarked URLs
                     }
                 }
@@ -4952,7 +5127,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // NSLog("Scene, willConnectTo session: \(connectionOptions)")
         NSLog("Scene, willConnectTo session.role: \(session.role)")
         if let windowScene = scene as? UIWindowScene {
-            NotificationCenter.default.addObserver(self, selector: #selector(registerPhoneToolbarService(_:)), name: .init("phoneToolbarRegisterRemoteAccess"), object: self)
             self.windowScene = windowScene
             let window = UIWindow(windowScene: windowScene)
             contentView = ContentView()
@@ -4970,15 +5144,17 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             //     }
             // }
             self.persistentIdentifier = session.persistentIdentifier
+            if shellContext == nil {
+                shellContext = Data((session.persistentIdentifier + "\0").utf8) as NSData
+            }
             NSLog("Setting identifier to \(session.persistentIdentifier)")
-            ios_switchSession(self.persistentIdentifier?.toCString())
-            ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+            ios_switchSession(self.shellContext?.bytes)
+            ios_setContext(self.shellContext?.bytes);
             terminalView = contentView?.terminalview.view
             if let terminalFont = terminalView?.font {
                 basicCharWidth = NSAttributedString(string: "m", attributes: [.font: terminalFont]).size().width
             }
             terminalView?.terminalDelegate = self
-            NotificationCenter.default.post(name: .init("phoneToolbarRequestsRemoteAccess"), object: self)
             observeHardwareKeyboard()
             terminalView?.optionAsMetaKey = false
             /*  tell SwiftTerm to use Metal rendering:
@@ -4999,8 +5175,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 }
             }
             // printPrompt here doesn't work yet.
-            if (!toolbarShouldBeShown || (hardwareKeyboardConnected && !hardwareToolbarOverride)) {
-                showToolbar = false
+            if (!toolbarShouldBeShown || (hardwareKeyboardOnly && !hardwareToolbarOverride)) {
                 self.terminalView!.inputAccessoryView = self.emptyToolbar
                 self.webView?.addInputAccessoryView(toolbar: self.emptyToolbar)
             } else {
@@ -5015,7 +5190,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     self.terminalView!.inputAccessoryView = self.editorToolbar
                     self.webView?.addInputAccessoryView(toolbar: self.editorToolbar)
                 }
-                if #available(iOS 17, *), !(leftButtonGroup + rightButtonGroup).contains(where: { title($0) == "up.down.left.right" }) {
+                if #available(iOS 17, *) {
                     // Do not show the toolbar tip if the app has been started from a Shortcut:
                     if (!startedFromShortcut) {
                         // Do *not* show the toolbar tip if the user has already edited the toolbar
@@ -5037,6 +5212,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                                                     controller.popoverPresentationController?.canOverlapSourceViewRect = true
                                                     let rootVC = self.window?.rootViewController
                                                     rootVC?.present(controller, animated: false)
+                                                    if controller.presentingViewController != nil { self.toolbarTipController = controller }
                                                 } else {
                                                     if let centerButton = terminalView?.inputAssistantItem.leadingBarButtonGroups.first?.barButtonItems.last {
                                                         NSLog("centerButton: \(centerButton)")
@@ -5045,18 +5221,16 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                                                             controller.popoverPresentationController?.canOverlapSourceViewRect = true
                                                             let rootVC = self.window?.rootViewController
                                                             rootVC?.present(controller, animated: false)
+                                                            if controller.presentingViewController != nil { self.toolbarTipController = controller }
                                                             
                                                         }
                                                     }
                                                 }
                                             }
                                         }  else {
-                                            let rootVC = self.window?.rootViewController
-                                            if let controller = rootVC?.presentedViewController {
-                                                if controller is TipUIPopoverViewController {
-                                                    controller.dismiss(animated: false)
-                                                }
-                                            }
+                                            // On an iOS 26 iPhone the keyboard's window presents the popover, so the root view controller has no presentedViewController: dismiss the tip's own controller.
+                                            self.toolbarTipController?.dismiss(animated: false)
+                                            self.toolbarTipController = nil
                                         }
                                     }
                                 }
@@ -5115,8 +5289,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         do {
                             let contentOfFile = try String(contentsOf: configFileUrl, encoding: String.Encoding.utf8)
                             let commands = contentOfFile.split(separator: "\n")
-                            ios_switchSession(self.persistentIdentifier?.toCString())
-                            ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+                            ios_switchSession(self.shellContext?.bytes)
+                            ios_setContext(self.shellContext?.bytes);
                             thread_stdin  = nil
                             thread_stdout = nil
                             thread_stderr = nil
@@ -5133,7 +5307,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                             // Set COLUMNS to term width:
                             setenv("COLUMNS", "\(self.width)".toCString(), 1);
                             setenv("LINES", "\(self.height)".toCString(), 1);
-                            ios_setWindowSize(Int32(self.width), Int32(self.height), self.persistentIdentifier?.toCString())
+                            ios_setWindowSize(Int32(self.width), Int32(self.height), self.shellContext?.bytes)
                             // Make sure we're running the right session
                             ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                             for command in commands {
@@ -5159,7 +5333,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             }
             // restore window content, using commandQueue so it happens after the .profile has been loaded:
             // also move the environment variables code here (separate function?)
-            if UserDefaults.standard.bool(forKey: "keep_content") {
+            let keepContent = UserDefaults.standard.bool(forKey: "keep_content")
+            let normalLaunch = connectionOptions.urlContexts.isEmpty && connectionOptions.userActivities.isEmpty
+                && connectionOptions.shortcutItem == nil && connectionOptions.notificationResponse == nil
+            let checkpoint = InteractiveCommandRestoration.checkpointURL(for: session.persistentIdentifier)
+            if keepContent {
                 // commandQueue so that it is executed after the .profile loading,
                 // DispatchQueue.main because SwiftTerm can crash if it receives data outside the main queue.
                 // Note: if the .profile prints something, we can see that something printed twice (once by the
@@ -5177,6 +5355,22 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         self.restoreEnvironment(scene: scene)
                     }
                 }
+            }
+            // Resume after profile loading and optional scrollback restoration.
+            if let checkpoint, normalLaunch {
+                commandQueue.async {
+                    DispatchQueue.main.async {
+                        guard self.currentCommand.isEmpty else {
+                            InteractiveCommandRestoration.discard(at: checkpoint)
+                            return
+                        }
+                        guard let resume = InteractiveCommandRestoration.consume(from: checkpoint) else { return }
+                        self.currentCommand = resume.command
+                        self.executeCommand(command: resume.command, restoringDirectory: resume.workingDirectory)
+                    }
+                }
+            } else if let checkpoint {
+                InteractiveCommandRestoration.discard(at: checkpoint)
             }
             // Now load wasm.html:
             commandQueue.async { // Make sure this is loaded after the .profile + .bashrc + restoreEnvironment
@@ -5352,9 +5546,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (currentCommand == "") {
                 commandQueue.async {
                     DispatchQueue.main.async {
-                        // printPrompt needs to be in the same queue as restoreHistoryAndDirectories
-                        // otherwise the prompt is printed with the wrong directory.
-                        self.printPrompt()
+                        // Restoration may have queued a command after the profile loaded.
+                        // Print only after restoring the directory and only if still idle.
+                        if self.currentCommand.isEmpty {
+                            self.printPrompt()
+                        }
                     }
                 }
             }
@@ -5456,8 +5652,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     }
                     command += fileURL.path.removingPercentEncoding!.replacingOccurrences(of: " ", with: "\\ ") + "\n"
                     if let data = command.data(using: .utf8) {
-                        ios_switchSession(self.persistentIdentifier?.toCString())
-                        ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+                        ios_switchSession(self.shellContext?.bytes)
+                        ios_setContext(self.shellContext?.bytes);
                         ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                         if (stdin_file_input != nil) {
                             stdin_file_input?.write(data)
@@ -5478,7 +5674,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
     
     func sceneDidDisconnect(_ scene: UIScene) {
-        NotificationCenter.default.removeObserver(self, name: .init("phoneToolbarRegisterRemoteAccess"), object: self)
         editorToolbar.closeSymbols()
         arrowTipTask?.cancel()
         arrowTipTask = nil
@@ -5519,8 +5714,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (exitCommand != "") {
                 exitCommand += "\n"
                 if let data = exitCommand.data(using: .utf8) {
-                    ios_switchSession(self.persistentIdentifier?.toCString())
-                    ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()))
+                    ios_switchSession(self.shellContext?.bytes)
+                    ios_setContext(self.shellContext?.bytes)
                     ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                     if (stdin_file_input != nil) {
                         stdin_file_input?.write(data)
@@ -5594,20 +5789,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // TODO: maybe not repeat, but redo after each keyboard change?
         if (!useSystemToolbar) {
             for button in editorToolbar.items! {
-                if #available(iOS 26, *), UIDevice.current.userInterfaceIdiom == .phone,
-                   !UIAccessibility.isVoiceOverRunning, title(button) == "up.down.left.right", let view = button.toolbarView {
+                if PhoneKeyboardToolbar.isCustom,
+                   !UIAccessibility.isVoiceOverRunning, combinedArrowDirections[title(button) ?? ""] != nil, let view = button.toolbarView {
                     attachPrecisionArrow(button, view: view); returnValue = true; continue
                 }
                 if (title(button) == "up") || (title(button) == "down") || (title(button) == "left") || (title(button) == "right")
                     || title(button) == "up.down" || title(button) == "left.right" || title(button) == "up.down.left.right" {
                     if let buttonView = button.toolbarView {
-                        if buttonView.gestureRecognizers?.contains(where: { $0.name == "arrow-hold" }) == true { returnValue = true; continue }
-                        if let key = buttonView as? UIButton {
-                            key.removeTarget(nil, action: nil, for: .touchUpInside)
-                            key.enumerateEventHandlers { action, _, event, _ in
-                                if let action { key.removeAction(action, for: event) }
-                            }
-                        }
+                        if PhoneKeyboardToolbar.isCustom, buttonView.gestureRecognizers?.contains(where: { $0.name == "arrow-hold" }) == true { returnValue = true; continue }
                         let tapGesture = UITapGestureRecognizer(target: self, action: #selector(self.tapAction(_:)))
                         tapGesture.delegate = self
                         buttonView.addGestureRecognizer(tapGesture)
@@ -5617,7 +5806,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         longPressGesture.allowableMovement = 30 // 30 points
                         longPressGesture.delegate = self
                         buttonView.addGestureRecognizer(longPressGesture)
-                        attachArrowFlick(button, view: buttonView, tap: tapGesture, hold: longPressGesture)
                         returnValue = true
                     }
                 }
@@ -5630,13 +5818,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         if (title(button) == "up") || (title(button) == "down") || (title(button) == "left") || (title(button) == "right")
                             || title(button) == "up.down" || title(button) == "left.right" || title(button) == "up.down.left.right" {
                             if let buttonView = button.toolbarView {
-                                if buttonView.gestureRecognizers?.contains(where: { $0.name == "arrow-hold" }) == true { returnValue = true; continue }
-                                if let key = buttonView as? UIButton {
-                                    key.removeTarget(nil, action: nil, for: .touchUpInside)
-                                    key.enumerateEventHandlers { action, _, event, _ in
-                                        if let action { key.removeAction(action, for: event) }
-                                    }
-                                }
+                                if PhoneKeyboardToolbar.isCustom, buttonView.gestureRecognizers?.contains(where: { $0.name == "arrow-hold" }) == true { returnValue = true; continue }
                                 let tapGesture = UITapGestureRecognizer(target: self, action: #selector(self.tapAction(_:)))
                                 tapGesture.delegate = self
                                 buttonView.addGestureRecognizer(tapGesture)
@@ -5646,7 +5828,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                                 longPressGesture.allowableMovement = 30 // 30 points
                                 longPressGesture.delegate = self
                                 buttonView.addGestureRecognizer(longPressGesture)
-                                attachArrowFlick(button, view: buttonView, tap: tapGesture, hold: longPressGesture)
                                 returnValue = true
                             }
                         }
@@ -5659,13 +5840,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         if (title(button) == "up") || (title(button) == "down") || (title(button) == "left") || (title(button) == "right")
                             || title(button) == "up.down" || title(button) == "left.right" || title(button) == "up.down.left.right" {
                             if let buttonView = button.toolbarView {
-                                if buttonView.gestureRecognizers?.contains(where: { $0.name == "arrow-hold" }) == true { returnValue = true; continue }
-                                if let key = buttonView as? UIButton {
-                                    key.removeTarget(nil, action: nil, for: .touchUpInside)
-                                    key.enumerateEventHandlers { action, _, event, _ in
-                                        if let action { key.removeAction(action, for: event) }
-                                    }
-                                }
+                                if PhoneKeyboardToolbar.isCustom, buttonView.gestureRecognizers?.contains(where: { $0.name == "arrow-hold" }) == true { returnValue = true; continue }
                                 if (!returnValue) {
                                     NSLog("activating long press for \(title(button)). view= \(buttonView)")
                                 }
@@ -5678,7 +5853,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                                 longPressGesture.allowableMovement = 30 // 30 points
                                 longPressGesture.delegate = self
                                 buttonView.addGestureRecognizer(longPressGesture)
-                                attachArrowFlick(button, view: buttonView, tap: tapGesture, hold: longPressGesture)
                                 returnValue = true
                             }
                         }
@@ -5714,6 +5888,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // Called when the scene has moved from an inactive state to an active state.
         // Use this method to restart any tasks that were paused (or not yet started) when the scene was inactive.
         NSLog("sceneDidBecomeActive: \(self.persistentIdentifier).")
+        (window?.rootViewController as? TerminalHostingController)?.updateSystemBarAppearance()
         let traitCollection = terminalView!.traitCollection
         // Set scene parameters (unless they were set before)
         let backgroundColor = terminalBackgroundColor ?? UIColor.systemBackground.resolvedColor(with: traitCollection)
@@ -5728,7 +5903,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             terminalView?.tintColor = foregroundColor
             terminalView?.caretColor = cursorColor
             terminalView?.backgroundColor = backgroundColor
-            terminalView?.inputAccessoryView?.backgroundColor = UIDevice.current.userInterfaceIdiom == .phone ? .clear : terminalBackgroundColor
+            terminalView?.inputAccessoryView?.backgroundColor = PhoneKeyboardToolbar.isCustom ? .clear : terminalBackgroundColor
             window?.rootViewController?.view.backgroundColor = terminalBackgroundColor ?? .systemBackground
             terminalView?.selectedTextBackgroundColor = cursorColor.makeTransparent()
             self.terminalView?.nativeForegroundColor = foregroundColor
@@ -5796,8 +5971,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         if (userActivity?.activityType == "AsheKube.app.a-Shell.OpenDirectory") { return }
         // Otherwise, go for it:
         NSLog("sceneWillEnterForeground: \(self.persistentIdentifier). userActivity: \(userActivity)")
-        if (!toolbarShouldBeShown || (hardwareKeyboardConnected && !hardwareToolbarOverride)) {
-            showToolbar = false
+        if (!toolbarShouldBeShown || (hardwareKeyboardOnly && !hardwareToolbarOverride)) {
             self.terminalView!.inputAccessoryView = self.emptyToolbar
             self.webView!.addInputAccessoryView(toolbar: self.emptyToolbar)
         } else {
@@ -5812,15 +5986,17 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 self.terminalView!.inputAccessoryView = self.editorToolbar
                 self.webView?.addInputAccessoryView(toolbar: self.editorToolbar)
             }
-            if #available(iOS 17, *), !(leftButtonGroup + rightButtonGroup).contains(where: { title($0) == "up.down.left.right" }) {
+            if #available(iOS 17, *) {
                 NSLog("myToolbarTip status: \(myToolbarTip.status)")
-                if (myToolbarTip.shouldDisplay) {
+                // As at launch: no toolbar tip for a user who has edited the toolbar.
+                if (myToolbarTip.shouldDisplay && !hasToolbarDefinition) {
                     if (self.terminalView != nil) {
                         // TODO: re-check placement of tips
                         let controller = TipUIPopoverViewController(myToolbarTip, sourceItem: self.terminalView!)
                         controller.popoverPresentationController?.canOverlapSourceViewRect = true
                         let rootVC = self.window?.rootViewController
                         rootVC?.present(controller, animated: false)
+                        if controller.presentingViewController != nil { self.toolbarTipController = controller }
                     }
                 }
             }
@@ -5900,6 +6076,13 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             scene.session.stateRestorationActivity?.userInfo!["fontLigature"] = terminalFontLigature!
         }
         scene.session.stateRestorationActivity?.userInfo!["currentCommand"] = currentCommand
+        if let checkpoint = InteractiveCommandRestoration.checkpointURL(for: scene.session.persistentIdentifier) {
+#if NVIM_EMBEDDED
+            interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand, workingDirectory: currentDirectory)
+#else
+            interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand)
+#endif
+        }
         // save the environment variables:
         var env = [String]()
         var currentPath: String = ""
@@ -5952,8 +6135,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (saveCommand != "") {
                 // NSLog("Sending save command: \(saveCommand)")
                 if let data = saveCommand.data(using: .utf8) {
-                    ios_switchSession(self.persistentIdentifier?.toCString())
-                    ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+                    ios_switchSession(self.shellContext?.bytes)
+                    ios_setContext(self.shellContext?.bytes);
                     ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                     if (stdin_file_input != nil) {
                         stdin_file_input?.write(data)
@@ -6331,8 +6514,8 @@ extension SceneDelegate: WKUIDelegate {
                 NSLog("prompt: \(prompt.replacingOccurrences(of: "\n", with: " "))")
             }
             // Make sure we are on the right iOS session. This resets the current working directory.
-            ios_switchSession(self.persistentIdentifier?.toCString())
-            ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+            ios_switchSession(self.shellContext?.bytes)
+            ios_setContext(self.shellContext?.bytes);
             if (arguments[1] == "open") {
                 // NSLog("opening file: \(arguments[2])")
                 let rights = Int32(arguments[3]) ?? 577;
@@ -6405,7 +6588,10 @@ extension SceneDelegate: WKUIDelegate {
                                 // let returnValue = write(fd, data, numValues)
                                 let file = FileHandle(fileDescriptor: fd)
                                 do {
-                                    try file.seek(toOffset: offset)
+                                    // stdout and stderr write at the descriptor's current position, so they stay in order with 2>&1.
+                                    if arguments[2] != "1" && arguments[2] != "2" {
+                                        try file.seek(toOffset: offset)
+                                    }
                                 }
                                 catch {
                                     let error = error as NSError
@@ -6915,8 +7101,8 @@ extension SceneDelegate: WKUIDelegate {
             // Copied from the extensions in iOS_system, making them available to WkWebView JS interpreter.
             // Make sure we are on the right iOS session. This resets the current working directory.
             // TODO: that's one call to ios_switchSession. Reset?
-            ios_switchSession(self.persistentIdentifier?.toCString())
-            ios_setContext(UnsafeMutableRawPointer(mutating: self.persistentIdentifier?.toCString()));
+            ios_switchSession(self.shellContext?.bytes)
+            ios_setContext(self.shellContext?.bytes);
             if (arguments[1] == "readFile") {
                 do {
                     completionHandler(try String(contentsOf: URL(fileURLWithPath: arguments[2]), encoding: .utf8))
@@ -7156,9 +7342,7 @@ extension SceneDelegate: WKUIDelegate {
               decisionHandler: @escaping (WKNavigationActionPolicy, WKWebpagePreferences) -> Void) {
         // NSLog("decidePolicyFor WKNavigationAction, navigationType= \(navigationAction.navigationType)")
         navigationType = navigationAction.navigationType
-        if #available(iOS 14.0, *) {
-            preferences.allowsContentJavaScript = true // The default value is true, but let's make sure.
-        }
+        preferences.allowsContentJavaScript = true // The default value is true, but let's make sure.
         // NSLog("decidePolicyFor webView.url?.path: \(webView.url?.path)")
         decisionHandler(.allow, preferences)
     }
