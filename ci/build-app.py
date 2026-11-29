@@ -618,6 +618,11 @@ def build(
         )
         app = derived / "Build/Products" / f"Debug-{sdk}" / f"{scheme}.app"
         verify_archs(app / scheme, archs)
+        if scheme == "a-Shell":
+            subprocess.run(
+                ["sh", root / "scripts/matplotlib-tests.sh", "--check", app],
+                check=True,
+            )
         if scheme in {"a-Shell", "a-Shell-mini"}:
             subprocess.run(
                 ["sh", root / "scripts/python-stdlib-tests.sh", "--check", app],

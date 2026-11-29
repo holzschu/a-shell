@@ -4703,6 +4703,7 @@
 				22984EE622C93DBC00069497 /* Sources */,
 				22984EE722C93DBC00069497 /* Frameworks */,
 				22984EE822C93DBC00069497 /* Resources */,
+				F4A2D63EB5F44C25000A2100 /* Remove Matplotlib test package */,
 				F4A2D63EB5F44C25000A3100 /* Remove bundled Python bytecode */,
 				F4A2D63EB5F44C25000A1100 /* Remove CPython test packages */,
 				22B1B81522CB9D6500F7C452 /* Embed Frameworks */,
@@ -5477,6 +5478,17 @@
 			shellPath = /bin/bash;
 			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
 		};
+		F4A2D63EB5F44C25000A2100 /* Remove Matplotlib test package */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Remove Matplotlib test package";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/matplotlib-tests.sh\" --remove \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
+    };
 		F4A2D63EB5F44C25000A3100 /* Remove bundled Python bytecode */ = {
 			isa = PBXShellScriptBuildPhase;
 			alwaysOutOfDate = 1;
@@ -5484,7 +5496,7 @@
 			files = (
 			);
       name = "Remove bundled Python bytecode";
-			runOnlyForDeploymentPostprocessing = 0;
+      runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/scripts/python-bytecode.sh\" --remove \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
 		};
