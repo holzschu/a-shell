@@ -55,6 +55,8 @@ static _Atomic(pane_job *) foreground_pane;
 static _Atomic int foreground_command_pid;
 
 __attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!job || ios_getContext() != job->key) return 0;
     return atomic_exchange(&foreground_command_pid, pid);
 }
 
@@ -196,8 +198,18 @@ static void *relay_input(void *cookie) {
         if (relay->command && (relay->command_eof || relay->input_eof) &&
             !relay->command_queue.length)
             close_input_writer(&relay->command->writer);
-        if (relay->input_eof && !relay->editor_queue.length)
-            close_input_writer(&relay->editor_writer);
+        // A command lease can return typeahead, including bytes already in the
+        // editor pipe. Deliver EOF only after both places have drained.
+        int drain_editor = 0;
+        if (relay->input_eof && !relay->command && !relay->editor_queue.length &&
+            relay->editor_writer >= 0) {
+            struct pollfd pending = {.fd = relay->editor_reader, .events = POLLIN};
+            int available = poll(&pending, 1, 0);
+            if (available < 0 && errno != EINTR) { relay->error = errno; break; }
+            if (pending.revents & (POLLERR | POLLNVAL)) { relay->error = EIO; break; }
+            if (!available) close_input_writer(&relay->editor_writer);
+            else drain_editor = 1;
+        }
         // Backpressure bounds queued input. Each pipe also has its kernel
         // buffer; transition queues have room to drain that existing typeahead.
         int can_read = !relay->input_eof && relay->editor_queue.length < 61440 &&
@@ -210,7 +222,8 @@ static void *relay_input(void *cookie) {
              .events = POLLOUT}
         };
         pthread_mutex_unlock(&relay->mutex);
-        int result = poll(fds, 4, -1);
+        // Pipe readers do not wake this relay when they drain its final bytes.
+        int result = poll(fds, 4, drain_editor ? 100 : -1);
         int poll_error = errno;
         pthread_mutex_lock(&relay->mutex);
         if (result < 0) {
@@ -632,7 +645,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         job->refs = 1;
         job->cols = cols;
         job->rows = rows;
-        snprintf(job->key, sizeof(job->key), "shell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
+        snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
         job->command = strdup(command);
         job->cwd = strdup(cwd);
         job->previous_cwd = getcwd(NULL, 0);

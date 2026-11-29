@@ -1,4 +1,5 @@
 #import "PaneWire.h"
+#import <ios_system/ios_system.h>
 #import "HostPane.h"
 #include "NativePane.h"
 #include <errno.h>
@@ -9,7 +10,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 
-extern void ashell_extension_connect(void (^)(NSXPCConnection *, NSError *));
+extern void ashell_extension_connect(const char *, void (^)(NSXPCConnection *, NSError *));
 extern void ashell_extension_disconnect(NSXPCConnection *);
 extern void ashell_extension_observe(NSXPCConnection *, pid_t);
 extern int ashell_extension_capacity(void);
@@ -63,6 +64,7 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
 @end
 @implementation SpawnBroker
+- (void)bookmarkedDirectory:(NSString *)path reply:(void (^)(NSString *))reply { reply(@(ios_getBookmarkedVersion(path.UTF8String))); }
 - (instancetype)init {
     if ((self = [super init])) _children = [NSMutableDictionary new];
     return self;
@@ -183,7 +185,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         }
         // A real create/read/unlink in this host-owned disposable directory proves
         // the worker capability; bookmark resolution or access(W_OK) alone does not.
-        NSString *template = [documentsURL.path stringByAppendingPathComponent:@".ashell-worker-access.XXXXXX"];
+        NSString *template = [documentsURL.path stringByAppendingPathComponent:@".ashell-pane-access.XXXXXX"];
         char *probe = strdup(template.fileSystemRepresentation);
         if (!probe) return ENOMEM;
         if (!mkdtemp(probe)) { int code = errno; free(probe); return code; }
@@ -192,7 +194,10 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
         __block int error = 0;
-        ashell_extension_connect(^(NSXPCConnection *connection, NSError *failure) {
+        const char *requiredGroup = NULL;
+        for (size_t i = 0; envp && envp[i]; i++)
+            if (!strncmp(envp[i], "ASHELL_REQUIRED_APP_GROUP=", 26)) requiredGroup = envp[i] + 26;
+        ashell_extension_connect(requiredGroup, ^(NSXPCConnection *connection, NSError *failure) {
             pane.connection = connection;
             // ExtensionFoundation and Cocoa error numbers are not POSIX errno.
             // In particular, framework code 1 must not masquerade as EPERM.
@@ -204,7 +209,12 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         if (error) return error;
         __weak RemotePane *weak = pane;
         pane.connection.interruptionHandler = ^{ weak.interrupted = YES; };
-        pane.connection.invalidationHandler = ^{ weak.interrupted = YES; };
+        NSXPCConnection *connection = pane.connection;
+        connection.invalidationHandler = ^{
+            weak.interrupted = YES;
+            // Invalidation clears this handler, but retains exportedObject.
+            connection.exportedObject = nil;
+        };
         pane.connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
         [pane.connection resume];
         pane.proxy = [pane.connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) { error = EPIPE; }];
@@ -267,7 +277,7 @@ int ashell_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out,
     __block int result = -EPIPE;
     [pane.proxy pollUsage:^(int value, int status, NSData *usage) {
         result = value;
-        *status_out = status;
+        if (value == 1) *status_out = status;
         if (value == 1 && usage.length == sizeof(struct rusage)) {
             if (usage_out) memcpy(usage_out, usage.bytes, sizeof(struct rusage));
             if (usage_available) *usage_available = 1;
