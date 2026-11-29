@@ -1,8 +1,8 @@
 #!/bin/bash
 # Exercise an installed disposable Simulator app through its public terminal UI.
 set -euo pipefail
-if [ "$#" -ne 3 ]; then
-	echo "usage: $0 SIMULATOR_UDID APP_BUNDLE_ID URL_SCHEME" >&2
+if [[ $# -lt 3 || $# -gt 4 || ( $# -eq 4 && ( $3 != ashellmini || $4 != --confirm-open ) ) ]]; then
+	echo "usage: $0 SIMULATOR_UDID APP_BUNDLE_ID URL_SCHEME [--confirm-open (ashellmini only)]" >&2
 	exit 2
 fi
 sim=$1
@@ -36,6 +36,11 @@ wait_output() {
 	return 1
 }
 
+# Confirm the URL route before sending any Herdr input into a fresh Mini.
+if [[ ${4:-} == --confirm-open ]]; then
+	root=$(cd "$(dirname "$0")/../.." && pwd)
+	sh "$root/tests/url-logging/check.sh" "$sim" "$bundle" --confirm-open
+fi
 # Start at a fresh shell, with default Herdr keybindings and tab-name prompts.
 xcrun simctl launch "$sim" "$bundle" >/dev/null
 xcrun simctl openurl "$sim" "$scheme:herdr"
