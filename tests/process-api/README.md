@@ -18,3 +18,16 @@ dash check.sh
 The script saves stdout, stderr and exit status for each invocation. The plain WASI controls check stdout first and explicit exit 3 without a diagnostic last. The spawn fixture checks the encoded status of a Dash child that exits 7. GNU `env` must set a variable in another Dash child and return that child's exit 7. Both checks require exactly `process-worker-ok` on stdout and empty stderr. The script writes `0` to `result` only after all checks pass. On a shared Mac, verify that the app's `WasmServerPort` is free before launching it.
 
 To exercise the browser scripts off-device with a simulated host reply, run `node tests/process-api/webview-mailbox.cjs APP_BUNDLE spawn-wait.wasm`. The unpacked app supplies the Wasmer dependencies. This test checks that a late legacy reply cannot complete a process request and that a prompt error wakes the worker with an empty reply. It does not exercise the WebKit delegate or launch a worker.
+
+## Pipe and popen regression
+
+Compile `pipe-spawn.wat` and `pipe-io.wat` with `wasm-tools parse`. The first fixture aliases a pipe writer, redirects a Dash worker's stdout through it, and verifies the byte, EOF and encoded child exit status. The second checks binary I/O and `EPIPE` when the read end is closed. Run `dash pipe-check.sh` in a fresh Mini Documents subdirectory with `control.wasm`, `pipe-spawn.wasm`, `pipe-io.wasm` and `popen.wasm`. The pipe output pointer follows the C ABI: zero is `NULL` and returns `EFAULT`. Closing a child stdio slot without replacing it in the spawn actions returns `ENOTSUP`. If the guest already closed a stdio slot and the actions do not replace it, spawn returns `EBADF`.
+
+To build `popen.wasm`, use WASI SDK 34 and the [a-Shell process overlay at `fe39003b`](https://github.com/demrom/a-shell/tree/fe39003b48c2b9deac0048326d0be76a4e957c03/wasm-process). The overlay is not part of this change. Set `OVERLAY` to that checkout's `wasm-process` directory:
+
+```sh
+"$WASI_SDK_PATH/bin/clang" -O2 -std=c17 -Wall -Wextra -Werror \
+    -I "$OVERLAY/include" tests/process-api/popen.c "$OVERLAY/process.c" -o popen.wasm
+```
+
+The shell script verifies the direct ABI and overlay paths separately. To check the descriptor and spawn action requests with simulated WebKit replies, run `node tests/process-api/webview-mailbox.cjs --pipe APP_BUNDLE pipe-spawn.wasm`, replacing `APP_BUNDLE` with the path to a Mini app bundle.

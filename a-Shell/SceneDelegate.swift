@@ -899,6 +899,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var stdinString: String = ""
     var commandsStack: [javascriptCommand?] = []
     private var webAssemblyChildren: Set<pid_t> = []
+    private var webAssemblyPipeHandles: [Int32: Int32] = [:]
+    private var webAssemblyNextPipeHandle: Int32 = 3
+    private var webAssemblyPipeReply: ((String?) -> Void)?
+    private static let webAssemblyPipeLimit = 128
+    private static let webAssemblyPipeIOSize = 4096
     private var webAssemblyProcessDirectory: String?
     private var webAssemblyProcessGeneration: UInt64 = 0
     var resultStack: [Int32?] = []
@@ -6519,6 +6524,10 @@ extension SceneDelegate: WKUIDelegate {
         let env: [String]?
         let searchPath: Bool?
         let child: pid_t?
+        let streams: [Int32]?
+        let fd: Int32?
+        let length: Int?
+        let data: String?
     }
 
     private func webAssemblyProcessError(_ error: Int32) -> String {
@@ -6556,6 +6565,11 @@ extension SceneDelegate: WKUIDelegate {
     private func discardWebAssemblyChildren() {
         webAssemblyProcessGeneration &+= 1
         webAssemblyProcessDirectory = nil
+        for fd in webAssemblyPipeHandles.values { _ = close(fd) }
+        webAssemblyPipeHandles.removeAll()
+        let pipeReply = webAssemblyPipeReply
+        webAssemblyPipeReply = nil
+        pipeReply?(webAssemblyProcessError(EINTR))
         let children = webAssemblyChildren
         webAssemblyChildren.removeAll()
         retireWebAssemblyChildren(children)
@@ -6576,6 +6590,63 @@ extension SceneDelegate: WKUIDelegate {
         }
     }
 
+    private func keepWebAssemblyPipeHandle(_ fd: Int32) -> Int32 {
+        let handle = webAssemblyNextPipeHandle
+        webAssemblyNextPipeHandle += 1
+        webAssemblyPipeHandles[handle] = fd
+        return handle
+    }
+
+    private func webAssemblyPipeIO(_ request: WebAssemblyProcessRequest, reply: @escaping (String?) -> Void) {
+        guard webAssemblyPipeReply == nil else { return reply(webAssemblyProcessError(EAGAIN)) }
+        guard let handle = request.fd, let source = webAssemblyPipeHandles[handle] else {
+            return reply(webAssemblyProcessError(EBADF))
+        }
+        let length: Int
+        let bytes: Data?
+        if request.op == "write" {
+            guard let encoded = request.data,
+                  encoded.utf8.count <= ((Self.webAssemblyPipeIOSize + 2) / 3) * 4,
+                  let decoded = Data(base64Encoded: encoded), decoded.count <= Self.webAssemblyPipeIOSize else {
+                return reply(webAssemblyProcessError(EINVAL))
+            }
+            bytes = decoded
+            length = decoded.count
+        } else {
+            guard let count = request.length, (0...Self.webAssemblyPipeIOSize).contains(count) else {
+                return reply(webAssemblyProcessError(EINVAL))
+            }
+            bytes = nil
+            length = count
+        }
+        guard length > 0 else { return reply("0 0") }
+        let fd = fcntl(source, F_DUPFD_CLOEXEC, 0)
+        guard fd >= 0 else { return reply(webAssemblyProcessError(errno)) }
+        let generation = webAssemblyProcessGeneration
+        webAssemblyPipeReply = reply
+        // The syscall owns this duplicate. Teardown closes the other endpoints
+        // and retires child workers. Blocked I/O ends when its peers close.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result: Int
+            var output = Data()
+            if let bytes {
+                result = bytes.withUnsafeBytes { write(fd, $0.baseAddress, length) }
+            } else {
+                output = Data(count: length)
+                result = output.withUnsafeMutableBytes { read(fd, $0.baseAddress, length) }
+            }
+            let error = errno
+            _ = close(fd)
+            let encoded = bytes == nil && result > 0 ? output.prefix(result).base64EncodedString() : nil
+            DispatchQueue.main.async {
+                guard generation == self.webAssemblyProcessGeneration, let reply = self.webAssemblyPipeReply else { return }
+                self.webAssemblyPipeReply = nil
+                guard result >= 0 else { return reply(self.webAssemblyProcessError(error)) }
+                reply("0 \(result)" + (encoded.map { " \($0)" } ?? ""))
+            }
+        }
+    }
+
     private func webAssemblyProcess(_ payload: Substring, reply: @escaping (String?) -> Void) {
         guard executeWebAssemblyCommandsRunning, webAssemblyTimer.isValid,
               let directory = webAssemblyProcessDirectory else {
@@ -6584,6 +6655,38 @@ extension SceneDelegate: WKUIDelegate {
         guard payload.utf8.count <= 256 * 1024 else { return reply(webAssemblyProcessError(E2BIG)) }
         guard let request = try? JSONDecoder().decode(WebAssemblyProcessRequest.self, from: Data(payload.utf8)) else {
             return reply(webAssemblyProcessError(EINVAL))
+        }
+        switch request.op {
+        case "pipe":
+            guard webAssemblyPipeHandles.count <= Self.webAssemblyPipeLimit - 2,
+                  webAssemblyNextPipeHandle <= Int32.max - 2 else { return reply(webAssemblyProcessError(EMFILE)) }
+            var fds: [Int32] = [-1, -1]
+            guard pipe(&fds) == 0 else { return reply(webAssemblyProcessError(errno)) }
+            guard fds.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }), fcntl(fds[1], F_SETNOSIGPIPE, 1) == 0 else {
+                let error = errno
+                fds.forEach { _ = close($0) }
+                return reply(webAssemblyProcessError(error))
+            }
+            let reader = keepWebAssemblyPipeHandle(fds[0])
+            let writer = keepWebAssemblyPipeHandle(fds[1])
+            return reply("0 \(reader) \(writer)")
+        case "dup":
+            guard let handle = request.fd, let source = webAssemblyPipeHandles[handle] else {
+                return reply(webAssemblyProcessError(EBADF))
+            }
+            guard webAssemblyPipeHandles.count < Self.webAssemblyPipeLimit,
+                  webAssemblyNextPipeHandle < Int32.max else { return reply(webAssemblyProcessError(EMFILE)) }
+            let fd = fcntl(source, F_DUPFD_CLOEXEC, 0)
+            guard fd >= 0 else { return reply(webAssemblyProcessError(errno)) }
+            return reply("0 \(keepWebAssemblyPipeHandle(fd))")
+        case "close":
+            guard let handle = request.fd, let fd = webAssemblyPipeHandles.removeValue(forKey: handle) else {
+                return reply(webAssemblyProcessError(EBADF))
+            }
+            return reply(close(fd) == 0 ? "0 0" : webAssemblyProcessError(errno))
+        case "read", "write":
+            return webAssemblyPipeIO(request, reply: reply)
+        default: break
         }
         if request.op == "wait" {
             guard let child = request.child, child == -1 || webAssemblyChildren.contains(child) else {
@@ -6625,9 +6728,13 @@ extension SceneDelegate: WKUIDelegate {
         guard let input = thread_stdin_copy, let output = thread_stdout_copy, let error = thread_stderr_copy else {
             return reply(webAssemblyProcessError(EBADF))
         }
+        let inherited = [fileno(input), fileno(output), fileno(error)]
+        let streams = request.streams ?? [0, 1, 2]
+        guard streams.count == 3 else { return reply(webAssemblyProcessError(EINVAL)) }
         var descriptors: [Int32] = []
-        for stream in [input, output, error] {
-            let fd = fcntl(fileno(stream), F_DUPFD_CLOEXEC, 0)
+        for handle in streams {
+            let source = (0...2).contains(handle) ? inherited[Int(handle)] : webAssemblyPipeHandles[handle] ?? -1
+            let fd = fcntl(source, F_DUPFD_CLOEXEC, 0)
             if fd < 0 {
                 let error = errno
                 descriptors.forEach { _ = close($0) }
