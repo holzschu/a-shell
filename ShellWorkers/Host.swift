@@ -49,11 +49,16 @@ final class ShellWorkerPool {
     }
     private var slots: [String: Slot] = [:]
 
-    func connect() async throws -> NSXPCConnection {
+    func connect(requiredGroup: String?) async throws -> NSXPCConnection {
         guard Bundle.main.object(forInfoDictionaryKey: "ShellWorkerCount") != nil else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTSUP))
         }
         let monitor = try await AppExtensionPoint.Monitor(appExtensionPoint: .shellWorker)
+        if let requiredGroup {
+            guard requiredGroup == Bundle.main.object(forInfoDictionaryKey: "AppGroupIdentifier") as? String else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(EACCES))
+            }
+        }
         for _ in 0..<100 {
             let capacity = ShellWorkerCapacity.current
             if capacity > 0 && slots.count >= capacity {
@@ -93,7 +98,7 @@ final class ShellWorkerPool {
             }
             try await Task.sleep(for: .milliseconds(100))
         }
-        throw NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT), userInfo: [NSLocalizedDescriptionKey: "shell worker discovery timed out"])
+        throw NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT), userInfo: [NSLocalizedDescriptionKey: "Shell worker discovery timed out"])
     }
 
     func observe(_ connection: NSXPCConnection, pid: pid_t, registered: @escaping () -> Void) {
@@ -160,19 +165,15 @@ func shellExtensionObserve(_ connection: NSXPCConnection, _ pid: pid_t) {
 
 @_cdecl("ashell_extension_disconnect")
 func shellExtensionDisconnect(_ connection: NSXPCConnection) {
-    if #available(iOS 26.0, *) {
-        Task { @MainActor in ShellWorkerPool.shared.disconnect(connection) }
-    }
+    if #available(iOS 26.0, *) { Task { @MainActor in ShellWorkerPool.shared.disconnect(connection) } }
 }
 
 @_cdecl("ashell_extension_connect")
-func shellExtensionConnect(_ callback: @escaping @convention(block) (NSXPCConnection?, NSError?) -> Void) {
-    guard #available(iOS 26.0, *) else {
-        callback(nil, NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTSUP)))
-        return
-    }
+func shellExtensionConnect(_ requiredGroup: UnsafePointer<CChar>?, _ callback: @escaping @convention(block) (NSXPCConnection?, NSError?) -> Void) {
+    guard #available(iOS 26.0, *) else { callback(nil, NSError(domain: NSPOSIXErrorDomain, code: Int(ENOTSUP))); return }
+    let group = requiredGroup.map { String(cString: $0) }
     Task { @MainActor in
-        do { callback(try await ShellWorkerPool.shared.connect(), nil) }
+        do { callback(try await ShellWorkerPool.shared.connect(requiredGroup: group), nil) }
         catch { callback(nil, error as NSError) }
     }
 }
