@@ -9,8 +9,8 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 export IPHONEOS_DEPLOYMENT_TARGET=26.2
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
-cargo=${CODEX_CARGO:-cargo}
 rustup=${CODEX_RUSTUP:-rustup}
+toolchain=1.96.1
 
 fetch() {
   local name=$1 url=$2 checksum=$3
@@ -86,10 +86,16 @@ rust_build() {
     return 1
   }
   prepare
-  "$rustup" target add --toolchain 1.96.1 "$target"
+  "$rustup" target add --toolchain "$toolchain" "$target"
+  local cargo rustc rustdoc
+  cargo=${CODEX_CARGO:-$("$rustup" which --toolchain "$toolchain" cargo)}
+  rustc=$("$rustup" which --toolchain "$toolchain" rustc)
+  rustdoc=$("$rustup" which --toolchain "$toolchain" rustdoc)
   echo "Build Codex 0.160.0 for $target with $CARGO_BUILD_JOBS jobs"
-  # Stream progress before cancellation as well as keeping the full local log.
-  (cd "$source/codex-rs" && "$cargo" +1.96.1 build --locked --release --target "$target" -p codex-ios-embedded) 2>&1 | tee "$cache/build-$target.log"
+  # An explicit Cargo launcher may be a rustup proxy or a direct executable.
+  # Pin its compiler independently of PATH and stream progress to the build log.
+  (cd "$source/codex-rs" && RUSTUP_TOOLCHAIN="$toolchain" RUSTC="$rustc" RUSTDOC="$rustdoc" \
+    "$cargo" build --locked --release --target "$target" -p codex-ios-embedded) 2>&1 | tee "$cache/build-$target.log"
 }
 
 framework() {
