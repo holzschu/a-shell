@@ -1,6 +1,6 @@
 # App build matrix
 
-`.github/workflows/app-build.yml` builds the existing `a-Shell-noPython`, `a-Shell-mini` and `a-Shell` targets for generic iOS and iOS Simulator. All device builds use arm64. The noPython and mini Simulator builds use arm64 and x86_64 in the same app. The full Simulator build uses arm64 only because the pinned Node framework has no x86_64 Simulator slice. These are unsigned compile, link and architecture checks, not signing, installation or runtime tests. Use a `ci/app-build-*` branch for a fork run without updating its default branch. CI defaults to `macos-26-intel`; a manual dispatch can set `runner` to `macos-26` to use an Arm64 host instead. This does not change the app architectures.
+`.github/workflows/app-build.yml` builds the existing `a-Shell-noPython`, `a-Shell-mini` and `a-Shell` targets for generic iOS and iOS Simulator. All device builds use arm64. The noPython and mini Simulator builds use arm64 and x86_64 in the same app. The full Simulator build uses arm64 only because the pinned Node framework has no x86_64 Simulator slice. The build step checks compile, link and architecture without signing, installing or running the app. Use a `ci/app-build-*` branch for a fork run without updating its default branch. CI defaults to `macos-26-intel`; a manual dispatch can set `runner` to `macos-26` to use an Arm64 host instead. This does not change the app architectures.
 
 Use Xcode 26.6 and uv from a clean, dedicated checkout:
 
@@ -15,6 +15,16 @@ uv run ci/build-app.py build a-Shell simulator
 
 Use `prepare` instead of `build` to verify and install the inputs without compiling. Add `--dry-run` to list the selected installation paths without downloading or replacing files. Repeated runs verify cached archives and replace only outputs the script previously installed. If preparation stops partway through, fix the error and rerun the same command. Run only one build or prepare at a time in each checkout. Do not use a checkout populated by `downloadFrameworks.sh` or another framework installation. The script leaves `project.pbxproj` unchanged. The build produces apps under `.build/app/`, and the job summary lists each unavailable framework path, including inputs of dependent targets. The workflow also attaches the same summary as a text artifact.
 
+## Download a Simulator app
+
+On an Apple silicon Mac, download a `*-simulator.zip` from the pull request's App build run and unzip it. Boot an iOS simulator, then install the extracted `.app`:
+
+```sh
+xcrun simctl install booted "/path/to/a-Shell-mini.app"
+```
+
+Use the simulator's UDID instead of `booted` if multiple simulators are running. The downloads are available for 3 days. CI signs and packages an arm64-only copy; the universal noPython and mini build checks still run as before. The ZIPs are for Simulator, not physical iOS devices.
+
 ## Update an input
 
 `xcfs/frameworks.json` owns the pins. `releases` contains the published SwiftPM ZIPs and their SHA-256 digests. `artifacts` groups exact `.xcframework.zip` members by fork Actions archive; each record pins the archive URL, SHA-256, producer run attempt and source revision. A release is preferred if it contains the required architecture set. Simulator inputs must still be universal except for Node in the full app. The resolver tries the pinned fork artifact if the release lacks a compatible slice; a checksum failure never falls back. Compatibility is checked against both the xcframework's `Info.plist` and its Mach-O architectures. For the app's second Python interpreter, the build driver stages `pythonA.framework` and the `PythonA*` extensions from the same pinned inputs, with separate bundle and Mach-O identities.
@@ -28,4 +38,6 @@ uv run ci/build-app.py package > xcfs/Package.swift
 uv run ci/build-app.py package --check
 ```
 
-Run `bash tests/app-frameworks.sh` to check the staging CLI's missing-input summary, universal Simulator fallback, rerun, checksum failure and second-interpreter packaging without network downloads.
+Each archive download has one retry window shared by all dependent paths. The summary names the archive and lists those paths together. If the pinned nightly.link route is slow and you have an authorized GitHub session, download the same archive with `gh api repos/OWNER/REPO/actions/artifacts/ID/zip > archive.zip`, verify its SHA-256 against the manifest, then copy it into `.build/app-frameworks/archives/<sha256>.zip` from the same checkout. Do not seed the cache if the digest does not match.
+
+Run `bash tests/app-frameworks.sh` to check the staging CLI's retry arguments, shared failures, checksum handling, universal Simulator fallback, rerun and second-interpreter packaging without network downloads.
