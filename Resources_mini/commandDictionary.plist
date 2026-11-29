@@ -79,6 +79,13 @@
 		<string>ACEHILNPRVXafghinorstuvwx</string>
 		<string>file</string>
 	</array>
+	<key>codex</key>
+	<array>
+		<string>codex.framework/codex</string>
+		<string>codex_ios_main</string>
+		<string></string>
+		<string>file</string>
+	</array>
 	<key>compress</key>
 	<array>
 		<string>files.framework/files</string>
@@ -140,7 +147,7 @@
 		<string>shell.framework/shell</string>
 		<string>dirname_main</string>
 		<string></string>
-		<string>none</string>
+		<string>file</string>
 	</array>
 	<key>du</key>
 	<array>
@@ -667,6 +674,13 @@
 		<string></string>
 		<string>no</string>
 	</array>
+	<key>nvim</key>
+	<array>
+		<string>NvimCommand.framework/NvimCommand</string>
+		<string>nvim_ios_main</string>
+		<string></string>
+		<string></string>
+	</array>
 	<key>vim</key>
 	<array>
 		<string>vim.framework/vim</string>
@@ -950,9 +964,30 @@
 	<key>curl-impersonate</key>
 	<array>
 		<string>curl-impersonate.framework/curl-impersonate</string>
-		<string>main</string>
+		<string>curl_impersonate_main</string>
 		<string>2346aAbBcCdDeEfgGhHiIjJkKlLmMnNoOpPqQrRsStTuUvVwxXYyz#</string>
 		<string>file</string>
+	</array>
+	<key>tmux</key>
+	<array>
+		<string>TmuxHost.framework/TmuxHost</string>
+		<string>tmux_main</string>
+		<string></string>
+		<string>thread</string>
+	</array>
+	<key>tmux-native</key>
+	<array>
+		<string>TmuxNative.framework/TmuxNative</string>
+		<string>tmux_native_main</string>
+		<string></string>
+		<string>thread</string>
+	</array>
+	<key>tmux-acceptance</key>
+	<array>
+		<string>TmuxAcceptance.framework/TmuxAcceptance</string>
+		<string>tmux_acceptance</string>
+		<string></string>
+		<string>thread</string>
 	</array>
 </dict>
 </plist>

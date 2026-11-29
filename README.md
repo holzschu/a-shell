@@ -14,6 +14,8 @@ For help, type `help` in the command line. `help -l` lists all the available com
 
 You can change the appearance of a-Shell using `config`. It lets you change the font, the font size, the background color, the text color and the cursor color and shape. Each window can have its own appearance. `config -p` will make the settings for the current window permanent, that is used for all future windows. With `config -t` you can also configure the toolbar.
 
+Use `ocr [-l ru,en] [--fast] [--] file ...` to recognize text in PNG, JPEG, HEIC, and PDF files on the device. The command processes files and PDF pages in order and writes recognized lines to standard output. English and accurate recognition are the defaults. Available languages depend on iOS and the recognition mode; an unsupported language or unreadable file is reported to standard error and yields a nonzero exit status.
+
 When opening a new window, a-Shell executes the file `.profile` if it exists. You can use this mechanism to customize further, e.g. have custom environment variables or cleanup temporary files.
 
 For more tips on how to use a-Shell, see <a href="https://bianshen00009.gitbook.io/a-guide-to-a-shell/">the document</a>.
@@ -63,11 +65,9 @@ Because Python 3.x uses functions that are only available on the iOS 14 SDK, I'v
 
 ### Continuous integration
 
-The [App build workflow](.github/workflows/app-build.yml) builds `a-Shell-noPython` on every pull request and can also be run manually with `workflow_dispatch`. It builds unsigned Debug apps for generic iOS devices (arm64) and Simulator (x86_64) with Xcode 26.3 on `macos-15`. These are build checks; they do not run the app or its commands.
+The [App build workflow](.github/workflows/app-build.yml) checks `a-Shell-noPython`, `a-Shell-mini`, and `a-Shell` for generic iOS devices (arm64) and Simulator with Xcode 26.6. On Simulator, noPython and mini are universal (arm64 and x86_64); full is arm64-only because of Node. These are unsigned build checks; they do not run the app or its commands.
 
-CI initializes only the SwiftTerm submodule and runs `./downloadFrameworks.sh --jobs 4`; the script passes extra arguments to `swift package`. It uses `swift package resolve` to download the binary targets and verify their checksums against `xcfs/Package.swift`. A failed download or checksum mismatch stops the script, and a failed `xcodebuild` fails the job. Swift package downloads are cached. The workflow token has read-only access to repository contents.
-
-CI preserves the project's iOS 14.0 deployment target with Xcode 26.3. The Python variants remain outside CI because their required Python 3.13 frameworks are not publicly available.
+CI verifies the framework pins in [`xcfs/frameworks.json`](xcfs/frameworks.json) before building. If an input is unavailable, the job fails and lists every unavailable framework in its summary. See [App build matrix](ci/app-build.md) for the local command and instructions for updating pins.
 
 ## Home directory
 
@@ -181,6 +181,22 @@ curl --cacert .relay-cert.pem --resolve "relay.local:8765:PHONE_IP" \
 `POST /run` takes a UTF-8 command line as its body and requires `Content-Length` and `X-Token`. Optional `X-Cwd` selects a directory, relative to Documents unless absolute; percent-encode non-ASCII characters and spaces. Tilde paths are accepted. Success returns HTTP 200 with JSON fields `stdout`, `stderr` and integer `status`, for example `{"stdout":"hello\n","stderr":"","status":0}`. A command's nonzero exit status is still HTTP 200. Output is decoded as UTF-8, replacing invalid sequences. If either stdout or stderr exceeds 8 MiB, relay closes both output pipes, requests thread cancellation, discards both streams and immediately returns HTTP 413 with the message "relay: command output exceeded 8 MiB; redirect output to a file." The app also logs that message. Programs normally exit when their next write fails with EPIPE. A new `/run` request waits up to two seconds for cancellation to finish. A program that ignores write errors and cancellation can keep running; after that wait new requests receive HTTP 503, and requests already queued at the time of overflow receive HTTP 503 immediately. Restart the app to recover from such a program. The limit is checked while the command runs; output is never truncated and returned as a successful result. Commands execute serially, with at most eight outstanding requests. Headers are limited to 16 KiB and the command body to 1 MiB. Incomplete requests are closed after 15 seconds. A wrong or missing token returns HTTP 401; missing or untrusted client certificates fail the TLS handshake when mutual TLS is enabled. Other routes return HTTP 404 after authentication.
 
 There is no execution timeout or client cancellation. A command such as `sleep 100000` that never exceeds the output limit keeps the command queue occupied until it finishes or the app process is restarted. A client disconnect or `relay off` closes the connection and discards queued requests; a command already running continues, subject to the output limit, and keeps its side effects. Avoid interactive or unbounded commands. Stopping and restarting relay does not run two commands concurrently. Relay executes with the app's file and network permissions; it is not a restricted shell.
+## Independent shell workers
+
+On iOS 26 and later, the mini target includes dedicated Generic Non-UI extensions, `ShellWorkerA` onward (ten at present; `ShellWorkerCount` in `a-Shell-mini-Info.plist` is the count, and `ShellWorkers/generate-targets.sh [N]` brings the project targets and the Settings list in line with it, a second run changes nothing). The host runs as many workers at once as the "Shell workers" setting says (`worker_limit` in Settings; Automatic is one per physical core, `hw.physicalcpu`), never more than the bundled count; a request beyond that gets `ENOSPC`. Each worker owns one native command and its ios_system state. The original Intents and IntentsUI targets remain separate. Consumers call `ashell_pane_spawn` from a background thread, read the returned full-duplex descriptor, poll completion and release the opaque handle. The API and stream ownership rules are in `ShellWorkers/NativePane.h`.
+
+The host retains each `AppExtensionProcess` and XPC connection until release or interruption. A full pool returns `ENOSPC`; earlier iOS versions return `ENOTSUP`. Cancel and release terminate the dedicated worker through XPC before freeing its reservation; releasing an ExtensionFoundation assertion alone permits process reuse. Commands that ignore EOF therefore cannot retain a released slot. A lost worker reports status 137 while the host and other workers remain available. Directory access uses security-scoped bookmarks and is checked with actual file operations in the worker.
+
+Workers share the host's command libraries. Build with ios_system changes #179–#184 and dash_iOS#1–#2, including the matched libedit dependency described there. The build derives each worker's catalogue and executable markers from `Resources_mini/commandDictionary.plist`; it generates the ExtensionFoundation binding from `PRODUCT_BUNDLE_PREFIX`. Keep worker versions in `ShellWorkers/Worker.xcconfig` aligned with the containing app. The mini bundle suffixes are `.ShellWorkerA` onward; each requires its own App ID and profile for a device build.
+
+The generated worker catalogue maps `wasm` to the host catalogue's WasmKit definition; `.wasm3` keeps its existing interpreter. The main app retains its WebView route. If an interpreter rejects an unsupported module, run it explicitly with `wasm <file>` in the main terminal; commands are never retried automatically after execution starts. Qualify the shared interpreter frameworks with `tests/worker-wasm.md`, including absolute file creation and directory-descriptor handling, before enabling this route in a build.
+
+`tests/worker-pool.m` is a real app-command consumer for Simulator qualification. Device memory limits, background execution without other host background modes, and App Store acceptance require separate validation. Retaining the process handle provides no promise of unlimited background execution.
+
+## Embedded Herdr
+
+The mini target registers `herdr` as a native embedded command. Build its pinned static archive with `./Herdr/build.sh aarch64-apple-ios-sim` before a Simulator build, or select `aarch64-apple-ios` for a device build. See [Herdr/README.md](Herdr/README.md) for toolchain requirements, supported operations and qualification limits.
+
 ## Terminal color themes
 
 Use `config --theme` to list bundled presets and JSON files in `~/Documents/Themes`. Select a theme with `config --theme dracula`. Add `-g` to update every open window and save the theme in Settings, for example `config --theme catppuccin-latte -g`. Use `-p` to save the current window settings, including font and color overrides. Choosing a theme in Settings or with `config --theme name -g` or `config --theme name -p` clears saved background, foreground and cursor overrides. The presets include all four Catppuccin flavors and Catppuccin OLED, adapted from Mocha with a pure black background and distinct neutral ANSI colors ordered from black through bright white. Catppuccin Latte and Rose Pine Dawn are light presets. Existing font and color options still work. `config --theme default` restores the saved theme and color overrides without changing the font. `config --theme factory` restores system foreground, background and cursor colors and the default ANSI palette; `config -r` also resets the other terminal settings.
@@ -214,3 +230,29 @@ Font files are refreshed when running `config` or returning to the app. Removing
 `bash scripts/build-pico.sh` builds Pico 5.09 from checksum-pinned Alpine 2.26 using Xcode and uv. The output under `.build/pico/dist` includes `pico.xcframework.zip`, checksums and an artifact audit. The framework targets iOS 14 with arm64 device and universal arm64/x86_64 Simulator slices. The framework includes the Apache-2.0 and ios_system BSD-3-Clause licenses and the Alpine and IMAP NOTICE files.
 
 The port uses ios_system streams, terminal geometry and interactive mode. It restores signal handlers on command exit. Job suspension reports an error. The workflow checks 20 edit/save invocations through ios_system, including UTF-8 file contents, reentry and descriptor counts, on an arm64 Simulator.
+
+## Stock OpenSSH clients
+
+The OpenSSH 10.6p1 client recipe comes from [ios_system#203](https://github.com/holzschu/ios_system/pull/203), merged as `854a6134`. For local qualification, use the [recipe at ios_system `f187d273`](https://github.com/holzschu/ios_system/blob/f187d27373865977db4705b38d3a35eec13415ec/ssh-stock/README.md). Use matching `ios_system.framework` and `openssl.framework` inputs for each SDK. The runtime must export `ios_posix_spawn` and `ios_setenv_pid`; the `ios_system` v3.0.5 artifact pinned in `xcfs/Package.swift` lacks `ios_posix_spawn`. A locally built runtime is not a release artifact. A distribution build still needs a compatible published runtime and the four Stock XCFrameworks.
+
+From the pinned ios_system checkout, put the [OpenSSH portable tarball](https://cdn.openbsd.org/pub/OpenBSD/OpenSSH/portable/openssh-10.6p1.tar.gz) in `SSH_INPUTS`. Set `SSH_DEVICE_FRAMEWORKS` and `SSH_SIMULATOR_FRAMEWORKS` to directories containing the respective SDK's two input frameworks, and use fresh output directories. The recipe verifies the source checksum and writes receipts with the unsigned frameworks. No SSH server or security-key provider is needed to build the clients.
+
+```sh
+bash ssh-stock/build.sh iphoneos "$SSH_INPUTS" "$SSH_DEVICE_OUTPUT" "$SSH_DEVICE_FRAMEWORKS"
+bash ssh-stock/build.sh iphonesimulator "$SSH_INPUTS" "$SSH_SIMULATOR_OUTPUT" "$SSH_SIMULATOR_FRAMEWORKS"
+```
+
+Package the resulting frameworks with Apple's `xcodebuild -create-xcframework`. Set `ASHELL_ROOT` to the absolute path of the a-Shell checkout. Use the absolute recipe output directories in `SSH_DEVICE_OUTPUT` and `SSH_SIMULATOR_OUTPUT`:
+
+```sh
+for name in SSHStock SCPStock SFTPStock SSHKeygenStock; do
+    xcodebuild -create-xcframework \
+        -framework "$SSH_DEVICE_OUTPUT/sdk/$name.framework" \
+        -framework "$SSH_SIMULATOR_OUTPUT/sdk/$name.framework" \
+        -output "$ASHELL_ROOT/xcfs/$name.xcframework"
+done
+```
+
+For a Simulator-only build, omit the device framework argument. Use fresh output paths when changing inputs. The mini Embed Frameworks phase signs these XCFrameworks. Stock routing is enabled only in mini on iOS 26 or later, with a positive `ShellWorkerCount` and an `ios_system` build that provides `ios_posix_spawn`. Mini on Mac and other targets keep their legacy clients. After startup installs the Stock catalog and adds the four commands to the existing worker selection, it passes a separate opt-in to workers. A preconfigured worker route on its own does not select Stock. The matching runtime runs each admitted root once and requires a fresh worker for nested client invocations; missing worker APIs or exhausted admission return status 127.
+
+Copy [`phone-client.sh`](https://github.com/holzschu/ios_system/blob/f187d27373865977db4705b38d3a35eec13415ec/ssh-stock/phone-client.sh) into the app's accessible files and run `dash phone-client.sh ABSOLUTE_NEW_CASE_DIRECTORY HOST PORT USER IDENTITY KNOWN_HOSTS` in the app, using a disposable SSH account, throwaway key and known-hosts file for that server. The fixture checks key generation, strict login, scp/sftp byte round trips, a failed SCP source and a following successful login. Use the producer's `home-migration.sh` separately to verify default `.ssh` lookup under `SSH_HOME` (Documents by default) or `HOME` when unset. The catalog, project and activation-wiring checks are host-only; they do not execute the app or prove worker selection. See [worker pool checks](tests/worker-pool.md) for the paired in-app routing cases.
