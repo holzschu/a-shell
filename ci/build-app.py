@@ -17,6 +17,7 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 import typer
 from rich.console import Console
@@ -43,6 +44,10 @@ class InputError(Exception):
 
 
 class IncompatibleSlice(InputError):
+    pass
+
+
+class ArchiveError(InputError):
     pass
 
 
@@ -123,10 +128,14 @@ def fetch(cache, source):
                     "--fail",
                     "--retry",
                     "2",
+                    # curl only checks the retry clock before an attempt; the
+                    # last 90-second attempt can extend the 210-second window.
+                    "--retry-max-time",
+                    "210",
                     "--connect-timeout",
                     "15",
                     "--max-time",
-                    "300",
+                    "90",
                     "--write-out",
                     "%{http_code}",
                     "--output",
@@ -137,15 +146,17 @@ def fetch(cache, source):
                 text=True,
                 check=False,
             )
+            label = Path(urlsplit(url).path).name or sha
             if response.returncode:
-                raise InputError(
-                    f"download failed (curl exit {response.returncode}, HTTP {response.stdout})"
+                raise ArchiveError(
+                    f"Archive {label}: download failed (curl exit {response.returncode}, HTTP {response.stdout})"
                 )
             if digest(incoming) != sha:
-                raise InputError("download SHA-256 mismatch")
+                raise ArchiveError(f"Archive {label}: download SHA-256 mismatch")
             incoming.replace(archive)
     elif digest(archive) != sha:
-        raise InputError(f"cached SHA-256 mismatch: {archive}")
+        label = Path(urlsplit(url).path).name or sha
+        raise ArchiveError(f"Archive {label}: cached SHA-256 mismatch: {archive}")
     return archive
 
 
@@ -442,6 +453,9 @@ def stage(root, manifest, scheme, platform, dry_run):
                 except IncompatibleSlice as error:
                     if attempt == len(choices) - 1:
                         missing[path] = str(error)
+                except ArchiveError as error:
+                    missing[path] = error
+                    break
                 except (
                     InputError,
                     OSError,
@@ -489,9 +503,15 @@ def prepare_inputs(root, manifest, scheme, platform, dry_run=False):
             f"{len(missing)} of {count} required framework inputs unavailable:",
             "",
         ]
-        lines.extend(
-            f"- `{path}`: {reason}" for path, reason in sorted(missing.items())
-        )
+        archives = {}
+        for path, reason in sorted(missing.items()):
+            if isinstance(reason, ArchiveError):
+                # The shared future raises the same exception for every dependent path.
+                archives.setdefault(reason, []).append(path)
+            else:
+                lines.append(f"- `{path}`: {reason}")
+        for error, affected in archives.items():
+            lines.append(f"- {error}; required by " + ", ".join(f"`{path}`" for path in affected))
         report(scheme, platform, "\n".join(lines))
         raise typer.Exit(1)
     if not dry_run:

@@ -145,8 +145,31 @@ printf 'corrupted cache\n' > "$cache/$fork.zip"
 status=0
 prepare || status=$?
 [[ $status == 1 ]]
-grep -Fq -- '- `Vendor/First.xcframework`: cached SHA-256 mismatch' "$fixture/summary"
-grep -Fq -- '- `Vendor/Second.xcframework`: cached SHA-256 mismatch' "$fixture/summary"
+grep -Fq -- 'required by `Vendor/First.xcframework`, `Vendor/Second.xcframework`' "$fixture/summary"
+[[ $(grep -cF 'Archive fork.zip: cached SHA-256 mismatch' "$fixture/summary") == 1 ]]
+
+# One failed request describes every dependent input, with an archive-wide retry bound.
+rm "$cache/$fork.zip"
+cp "$fixture/manifest.json" "$fixture/good-manifest.json"
+jq '.artifacts.fork.url = "https://nightly.link/example/source/actions/artifacts/15063107116.zip"' \
+  "$fixture/good-manifest.json" > "$fixture/manifest.json"
+mkdir "$fixture/bin"
+cat > "$fixture/bin/curl" <<'CURL'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CURL_CALLS"
+printf 200
+exit 28
+CURL
+chmod +x "$fixture/bin/curl"
+status=0
+CURL_CALLS="$fixture/curl.calls" PATH="$fixture/bin:$PATH" prepare > "$fixture/download.log" 2>&1 || status=$?
+[[ $status == 1 ]]
+[[ $(wc -l < "$fixture/curl.calls") -eq 1 ]]
+grep -Fq -- '--retry-max-time 210' "$fixture/curl.calls"
+grep -Fq -- '--max-time 90' "$fixture/curl.calls"
+[[ $(grep -cF 'Archive 15063107116.zip: download failed (curl exit 28, HTTP 200)' "$fixture/summary") == 1 ]]
+grep -Fq -- 'required by `Vendor/First.xcframework`, `Vendor/Second.xcframework`' "$fixture/summary"
+mv "$fixture/good-manifest.json" "$fixture/manifest.json"
 
 # Package the same interpreter and extension under two load identities.
 cat > "$fixture/a-Shell.xcodeproj/project.pbxproj" <<'PROJECT'

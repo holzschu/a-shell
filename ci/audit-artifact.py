@@ -123,6 +123,33 @@ def audit_binary(
     }
 
 
+def audit_bundle_identities(frameworks: list[Path]) -> list[Path]:
+    if not frameworks:
+        return []
+    # Reading the flat plist alone does not prove Foundation can discover it.
+    script = """
+ObjC.import('Foundation');
+function run(paths) {
+    return JSON.stringify(paths.map(path => {
+        const bundle = $.NSBundle.bundleWithPath(path);
+        return [ObjC.unwrap(bundle.bundleIdentifier), ObjC.unwrap(bundle.executablePath)];
+    }));
+}
+"""
+    discovered = json.loads(run("osascript", "-l", "JavaScript", "-e", script, *map(str, frameworks)))
+    executables = []
+    for framework, (identifier, executable) in zip(frameworks, discovered, strict=True):
+        with within(framework, "Info.plist").open("rb") as source:
+            expected = plistlib.load(source)
+        if not identifier or identifier != expected.get("CFBundleIdentifier") or not executable:
+            raise ValueError(f"Foundation bundle identity mismatch: {framework}")
+        binary = within(framework, expected["CFBundleExecutable"])
+        if Path(executable).resolve() != binary:
+            raise ValueError(f"Foundation bundle executable mismatch: {framework}")
+        executables.append(binary)
+    return executables
+
+
 def audit_archive(archive: Path, platform: str, maximum: str) -> dict:
     slices = []
     for arch in run("xcrun", "lipo", "-archs", str(archive)).split():
@@ -200,11 +227,8 @@ def audit_framework(root: Path, maximum: str) -> list[dict]:
         member = within(root, library["LibraryIdentifier"])
         product = within(member, library["LibraryPath"])
         if product.suffix == ".framework":
-            with (product / "Info.plist").open("rb") as source:
-                executable = plistlib.load(source)["CFBundleExecutable"]
-            row = audit_binary(
-                within(product, executable), platform, maximum, signed=False, require_dylib=True
-            )
+            (binary,) = audit_bundle_identities([product])
+            row = audit_binary(binary, platform, maximum, signed=False, require_dylib=True)
         elif product.suffix == ".a":
             row = audit_archive(product, platform, maximum)
         else:
@@ -226,6 +250,11 @@ def audit_framework(root: Path, maximum: str) -> list[dict]:
 
 
 def audit_app(root: Path, maximum: str, platform: str) -> list[dict]:
+    audit_bundle_identities([
+        within(root, str(path.relative_to(root)))
+        for path in sorted(root.rglob("*.framework"))
+        if path.is_dir() and not any(part.endswith(".dSYM") for part in path.relative_to(root).parts)
+    ])
     rows = []
     for candidate in sorted(root.rglob("*")):
         if not candidate.is_file() or ".dSYM" in "".join(
