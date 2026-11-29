@@ -79,6 +79,60 @@ struct RestorationContract {
         publish("\(thread); echo unsafe")
         scene.save(to: file, runningCommand: "codex")
         precondition(InteractiveCommandRestoration.consume(from: file) == nil)
+#if NVIM_EMBEDDED
+        let nestedDirectory = directory.appendingPathComponent("nested folder", isDirectory: true)
+        try! FileManager.default.createDirectory(at: nestedDirectory, withIntermediateDirectories: true)
+        try! Data("wrong file".utf8).write(to: directory.appendingPathComponent("same.txt"))
+        try! Data("original file".utf8).write(to: nestedDirectory.appendingPathComponent("same.txt"))
+        scene.save(to: file, runningCommand: "nvim same.txt", workingDirectory: nestedDirectory.path)
+        guard let editor = InteractiveCommandRestoration.consume(from: file) else {
+            preconditionFailure("Restart on must reopen the editor")
+        }
+        precondition(editor.command == "nvim same.txt")
+        let operand = String(editor.command.split(separator: " ")[1])
+        let restoredDirectory = URL(fileURLWithPath: editor.workingDirectory, isDirectory: true)
+        precondition(try! String(contentsOf: restoredDirectory.appendingPathComponent(operand), encoding: .utf8) == "original file",
+                     "A relative operand must resolve against its original directory")
+        precondition(InteractiveCommandRestoration.consume(from: file) == nil)
+        for command in ["nvim", "nvim sample.lua other.lua", "nvim ~/Documents/sample.lua"] {
+            scene.save(to: file, runningCommand: command, workingDirectory: directory.path)
+            let editor = InteractiveCommandRestoration.consume(from: file)
+            precondition(editor?.command == command && editor?.workingDirectory == directory.path,
+                         "Restart on must reopen Neovim with its original file arguments")
+            precondition(InteractiveCommandRestoration.consume(from: file) == nil)
+        }
+        scene.save(to: file, runningCommand: "nvim sample.lua", workingDirectory: directory.path)
+        setPreferences(restart: false, scrollback: true)
+        precondition(InteractiveCommandRestoration.consume(from: file) == nil,
+                     "Restart off must not replay the invocation")
+        precondition(!FileManager.default.fileExists(atPath: file.path))
+        scene.save(to: file, runningCommand: "nvim sample.lua", workingDirectory: directory.path)
+        precondition(!FileManager.default.fileExists(atPath: file.path), "Restart off must not write a new Neovim checkpoint")
+        setPreferences(restart: true, scrollback: false)
+        for command in ["nvim --headless", "nvim file | other", "nvim file\nother", "nvim -S $(other)", "nvim -S ~/Documents/session.vim", "nvim -S", "nvim file +quit", "nvim file>log"] {
+            scene.save(to: file, runningCommand: command, workingDirectory: directory.path)
+            precondition(InteractiveCommandRestoration.consume(from: file) == nil,
+                         "Non-interactive invocations and shell syntax must not be replayed")
+        }
+#else
+        scene.save(to: file, runningCommand: "nvim sample.lua")
+        precondition(!FileManager.default.fileExists(atPath: file.path), "Full app must not save Neovim checkpoints")
+#endif
+        let session = try! PropertyListEncoder().encode(["command": "nvim", "token": "nvim -S changed.vim", "cwd": directory.path])
+        try! session.write(to: file)
+        precondition(InteractiveCommandRestoration.consume(from: file) == nil,
+                     "A checkpoint from an older build must not source a session on relaunch")
+#if NVIM_EMBEDDED
+        let oldFiles = try! PropertyListEncoder().encode(["command": "nvim", "token": "nvim sample.lua"])
+        try! oldFiles.write(to: file)
+        precondition(InteractiveCommandRestoration.consume(from: file) == nil,
+                     "A checkpoint without a directory must not reopen a relative operand")
+#else
+        let files = try! PropertyListEncoder().encode(["command": "nvim", "token": "nvim sample.lua", "cwd": directory.path])
+        try! files.write(to: file)
+        precondition(InteractiveCommandRestoration.consume(from: file) == nil,
+                     "Full app must not consume Neovim checkpoints")
+#endif
         print("Interactive restoration contract passed")
     }
 

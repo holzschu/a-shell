@@ -7,11 +7,19 @@ Run this regression through the terminal and a normal app relaunch. A displayed 
 Run from the repository root:
 
 ```sh
-swiftc -swift-version 6 a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration
-/tmp/interactive-restoration
+swiftc -swift-version 6 a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration-full
+/tmp/interactive-restoration-full
+swiftc -swift-version 6 -D NVIM_EMBEDDED a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration-mini
+/tmp/interactive-restoration-mini
 ```
 
-This checks that the checkpoint pairs the conversation ID with the original directory, is consumed once, and is removed on normal exit. It also checks the restart preference independently of the scrollback preference. It does not test whether UIKit reconnects the same scene after process death.
+This checks that a Codex conversation ID and, in mini, Neovim file arguments are paired with their original directories. It also checks one-shot consumption, removal on normal Codex exit, and the restart preference independently of scrollback. It does not test whether UIKit reconnects the same scene or whether the terminal can enter the saved directory.
+
+## Neovim on Simulator and iPhone
+
+Put different contents in `sample.lua` in a disposable Documents directory and its subdirectory. With restart on and scrollback off, enter `nvim sample.lua` from the subdirectory. Background the app, terminate that exact host PID, and relaunch normally. After relaunch, enter a Neovim command that writes the absolute buffer path and first line to a receipt. Compare both values to the pre-kill receipt; the new receipt also proves that the relaunched editor accepted input. Repeat with restart off and scrollback on: the shell must accept a command without starting Neovim. Restore and read back the initial restart and scrollback preferences if you changed them. The restore contract reopens operands; it does not save unsaved buffers or replay shell syntax, quoted operands, or editor flags such as `-S`.
+
+On Simulator, repeat with restart on, but move the disposable subdirectory out of the way after termination and before relaunch. The app must return to a working shell instead of opening the other `sample.lua`.
 
 ## Codex on Simulator and iPhone
 

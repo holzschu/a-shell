@@ -6077,7 +6077,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         }
         scene.session.stateRestorationActivity?.userInfo!["currentCommand"] = currentCommand
         if let checkpoint = InteractiveCommandRestoration.checkpointURL(for: scene.session.persistentIdentifier) {
+#if NVIM_EMBEDDED
+            interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand, workingDirectory: currentDirectory)
+#else
             interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand)
+#endif
         }
         // save the environment variables:
         var env = [String]()
