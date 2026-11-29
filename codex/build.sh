@@ -9,8 +9,8 @@ export CARGO_BUILD_JOBS=${CARGO_BUILD_JOBS:-2}
 export IPHONEOS_DEPLOYMENT_TARGET=26.2
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 export CARGO_PROFILE_RELEASE_OPT_LEVEL=z CARGO_PROFILE_RELEASE_DEBUG=0 CARGO_PROFILE_RELEASE_STRIP=symbols
-cargo=${CODEX_CARGO:-cargo}
 rustup=${CODEX_RUSTUP:-rustup}
+toolchain=1.96.1
 
 fetch() {
   local name=$1 url=$2 checksum=$3
@@ -37,13 +37,13 @@ prepare() {
     patch -s -f -V never -F 0 -p1 -d "$stage/ios-crossterm" <"$here/$name.patch"
   done
   cp "$here/ashell-terminal.rs" "$stage/ios-crossterm/src/terminal/sys/ios.rs"
-  for name in codex home auth-refresh cli tui code-mode sandbox shell tool-driver tool-policy tool-search notify mcp-helper stdio snapshot snapshot-capability environment git-info tui-terminal keyboard metrics-reinit terminal-probe colors relocation; do
+  for name in codex home auth-refresh cli tui code-mode sandbox shell tool-driver tool-policy tool-search notify mcp-helper stdio snapshot snapshot-capability environment git-info tui-terminal keyboard metrics-reinit terminal-probe colors relocation writer-lock restoration; do
     patch -s -f -V never -F 0 -p1 -d "$stage/codex-rs" <"$here/$name.patch"
   done
   cp "$here/ios-relocation.rs" "$stage/codex-rs/rollout/src/ios_relocation.rs"
   cp "$here/tests/relocation.rs" "$stage/codex-rs/thread-store/src/local/ios_relocation_tests.rs"
   cp -R "$here/embedded" "$stage/codex-rs/ios-embedded"
-  for name in lock stderr; do
+  for name in lock stderr login-logging; do
     patch -s -f -V never -F 0 -p1 -d "$stage/codex-rs" <"$here/$name.patch"
   done
   mkdir -p "$source"
@@ -65,8 +65,14 @@ apple_target() {
     triple=arm64-apple-ios26.2-simulator
     mach_platform=IOSSIMULATOR
     ;;
+  simulator-x86_64)
+    sdk_name=iphonesimulator
+    target=x86_64-apple-ios
+    triple=x86_64-apple-ios26.2-simulator
+    mach_platform=IOSSIMULATOR
+    ;;
   *)
-    echo 'Expected device or simulator' >&2
+    echo 'Expected device, simulator, or simulator-x86_64' >&2
     return 2
     ;;
   esac
@@ -80,12 +86,16 @@ rust_build() {
     return 1
   }
   prepare
-  "$rustup" target add --toolchain 1.96.1 "$target"
+  "$rustup" target add --toolchain "$toolchain" "$target"
+  local cargo rustc rustdoc
+  cargo=${CODEX_CARGO:-$("$rustup" which --toolchain "$toolchain" cargo)}
+  rustc=$("$rustup" which --toolchain "$toolchain" rustc)
+  rustdoc=$("$rustup" which --toolchain "$toolchain" rustdoc)
   echo "Build Codex 0.160.0 for $target with $CARGO_BUILD_JOBS jobs"
-  (cd "$source/codex-rs" && "$cargo" +1.96.1 build --locked --release --target "$target" -p codex-ios-embedded) >"$cache/build-$target.log" 2>&1 || {
-    tail -n 30 "$cache/build-$target.log" >&2
-    return 1
-  }
+  # An explicit Cargo launcher may be a rustup proxy or a direct executable.
+  # Pin its compiler independently of PATH and stream progress to the build log.
+  (cd "$source/codex-rs" && RUSTUP_TOOLCHAIN="$toolchain" RUSTC="$rustc" RUSTDOC="$rustdoc" \
+    "$cargo" build --locked --release --target "$target" -p codex-ios-embedded) 2>&1 | tee "$cache/build-$target.log"
 }
 
 framework() {
@@ -143,7 +153,7 @@ xcframework)
   rmdir "$staging"
   ;;
 *)
-  echo 'Usage: build.sh prepare | archive device|simulator | framework MATCHING_FRAMEWORKS device|simulator | xcframework DEVICE_FRAMEWORKS SIMULATOR_FRAMEWORKS' >&2
+  echo 'Usage: build.sh prepare | archive PLATFORM | framework MATCHING_FRAMEWORKS PLATFORM | xcframework DEVICE_FRAMEWORKS SIMULATOR_FRAMEWORKS' >&2
   exit 2
   ;;
 esac
