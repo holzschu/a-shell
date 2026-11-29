@@ -35,7 +35,9 @@
  	u_int		 id;
  	int		 references;
  	u_int		 active_point;
-@@ -2308,6 +2310,7 @@
+@@ -1784,0 +1788 @@
++	int		 ios_touch_wheel;
+@@ -2308,6 +2312,7 @@
  #define CLIENT_WRITE_ACK 0x4000000000ULL
  #define CLIENT_NO_DETACH_ON_DESTROY 0x8000000000ULL
  #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
@@ -695,7 +697,17 @@
  server_child_stopped(pid_t pid, int status)
 --- a/server-client.c
 +++ b/server-client.c
-@@ -2710,9 +2710,15 @@
+@@ -2315,0 +2316,9 @@
++	if (c->flags & CLIENT_IOS_TERMINAL) {
++		int enabled = options_get_number(oo, "mouse") != 0;
++
++		/* a-Shell must distinguish our mouse option from a pane's mode. */
++		if (tty->ios_touch_wheel != enabled) {
++			tty_puts(tty, enabled ? "\033]9001;1\007" : "\033]9001;0\007");
++			tty->ios_touch_wheel = enabled;
++		}
++	}
+@@ -2710,9 +2719,15 @@
  		if (server_client_dispatch_command(c, imsg) != 0)
  			goto bad;
  		break;

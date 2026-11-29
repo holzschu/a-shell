@@ -958,7 +958,18 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var closeAfterCommandTerminates = false
     var resetDirectoryAfterCommandTerminates = ""
     private var intentSessionsSeen = (generation: 0, active: false) // only used on commandQueue
-    var currentCommand = ""
+    var currentCommand = "" {
+        didSet {
+            guard currentCommand != oldValue else { return }
+            let isTmux = currentCommand == "tmux" || currentCommand.hasPrefix("tmux ")
+            // Command lifecycle changes can arrive from commandQueue. Keep gesture state on main.
+            let resetWheel = { [weak self] in
+                self?.tmuxTouchWheelCommand = isTmux
+                self?.tmuxTouchWheel = false
+            }
+            if Thread.isMainThread { resetWheel() } else { DispatchQueue.main.async(execute: resetWheel) }
+        }
+    }
     private let interactiveCommandRestoration = InteractiveCommandRestoration()
     var interactiveCommandRunning = true
     //
@@ -2300,9 +2311,62 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         if showToolbar { showEditorToolbar() } else { hideToolbar() }
     }
 
+    private var tmuxTouchWheelCommand = false
+    private var tmuxTouchWheel = false
+    private lazy var tmuxWheelGesture: UIPanGestureRecognizer = {
+        let gesture = UIPanGestureRecognizer(target: self, action: #selector(sendTmuxWheel(_:)))
+        gesture.maximumNumberOfTouches = 1
+        gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        gesture.delegate = self
+        return gesture
+    }()
+
+    private var canSendTmuxWheel: Bool {
+        guard tmuxTouchWheel, let view = terminalView, view.allowMouseReporting, !view.hasActiveSelection else { return false }
+        return view.getTerminal().mouseMode != .off
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tmuxWheelGesture { return canSendTmuxWheel }
         if gestureRecognizer.name == "toolbar-hide", editorToolbar.containsKeyboardGap(touch.location(in: editorToolbar)) { return false }
         return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === tmuxWheelGesture else { return true }
+        let velocity = tmuxWheelGesture.velocity(in: terminalView)
+        return canSendTmuxWheel && abs(velocity.y) > abs(velocity.x)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        // Give the vertical swipe priority over SwiftTerm's drag only in tmux mouse mode.
+        guard gestureRecognizer === tmuxWheelGesture, canSendTmuxWheel,
+              other.view === terminalView, let pan = other as? UIPanGestureRecognizer else { return false }
+        return pan.minimumNumberOfTouches == 1
+    }
+
+    @objc private func sendTmuxWheel(_ gesture: UIPanGestureRecognizer) {
+        guard gesture.state == .began || gesture.state == .changed,
+              canSendTmuxWheel, let view = terminalView else { return }
+        let terminal = view.getTerminal()
+        let size = view.getOptimalFrameSize().size
+        guard terminal.cols > 0, terminal.rows > 0, size.width > 0, size.height > 0 else { return }
+        let cellWidth = size.width / CGFloat(terminal.cols)
+        let cellHeight = size.height / CGFloat(terminal.rows)
+        var translation = gesture.translation(in: view)
+        let steps = Int(translation.y / cellHeight)
+        guard steps != 0 else { return }
+        translation.y -= CGFloat(steps) * cellHeight
+        gesture.setTranslation(translation, in: view)
+        let point = gesture.location(in: view)
+        let x = max(0, point.x - view.bounds.minX)
+        let y = max(0, point.y - view.bounds.minY)
+        let column = min(terminal.cols - 1, Int(x / cellWidth))
+        let row = min(terminal.rows - 1, Int(y / cellHeight))
+        let button = terminal.encodeButton(button: steps > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
+        for _ in 0..<abs(steps) {
+            terminal.sendEvent(buttonFlags: button, x: column, y: row, pixelX: Int(x), pixelY: Int(y))
+        }
     }
 
     private var precisionArrowOrigin = CGPoint.zero
@@ -5156,6 +5220,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             ios_switchSession(self.shellContext?.bytes)
             ios_setContext(self.shellContext?.bytes);
             terminalView = contentView?.terminalview.view
+            // The bundled tmux client reports its option independently of mouse modes requested by pane programs.
+            terminalView?.getTerminal().registerOscHandler(code: 9001) { [weak self] value in
+                guard let self, self.tmuxTouchWheelCommand else { return }
+                self.tmuxTouchWheel = value.elementsEqual([0x31])
+            }
             if let terminalFont = terminalView?.font {
                 basicCharWidth = NSAttributedString(string: "m", attributes: [.font: terminalFont]).size().width
             }
@@ -5952,6 +6021,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         scrollGesture.minimumNumberOfTouches = 2
         scrollGesture.maximumNumberOfTouches = 2
         terminalView?.addGestureRecognizer(scrollGesture)
+        terminalView?.addGestureRecognizer(tmuxWheelGesture)
         activateVoiceOver(value: UIAccessibility.isVoiceOverRunning)
     }
     
