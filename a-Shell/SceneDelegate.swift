@@ -965,7 +965,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             // Command lifecycle changes can arrive from commandQueue. Keep gesture state on main.
             let resetWheel = { [weak self] in
                 self?.tmuxTouchWheelCommand = isTmux
-                self?.tmuxTouchWheel = false
+                self?.tmuxTouchWheelMode = .off
             }
             if Thread.isMainThread { resetWheel() } else { DispatchQueue.main.async(execute: resetWheel) }
         }
@@ -2311,8 +2311,12 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         if showToolbar { showEditorToolbar() } else { hideToolbar() }
     }
 
+    private enum TmuxTouchWheelMode: UInt8 {
+        case off = 0x30, wheel = 0x31, copy = 0x32
+    }
+
     private var tmuxTouchWheelCommand = false
-    private var tmuxTouchWheel = false
+    private var tmuxTouchWheelMode = TmuxTouchWheelMode.off
     private lazy var tmuxWheelGesture: UIPanGestureRecognizer = {
         let gesture = UIPanGestureRecognizer(target: self, action: #selector(sendTmuxWheel(_:)))
         gesture.maximumNumberOfTouches = 1
@@ -2322,12 +2326,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }()
 
     private var canSendTmuxWheel: Bool {
-        guard tmuxTouchWheel, let view = terminalView, view.allowMouseReporting, !view.hasActiveSelection else { return false }
+        guard tmuxTouchWheelMode != .off, let view = terminalView, view.allowMouseReporting, !view.hasActiveSelection else { return false }
         return view.getTerminal().mouseMode != .off
     }
 
+    private var canStartTmuxWheel: Bool { tmuxTouchWheelMode == .wheel && canSendTmuxWheel }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === tmuxWheelGesture { return canSendTmuxWheel }
+        if gestureRecognizer === tmuxWheelGesture { return canStartTmuxWheel }
         if gestureRecognizer.name == "toolbar-hide", editorToolbar.containsKeyboardGap(touch.location(in: editorToolbar)) { return false }
         return true
     }
@@ -2335,17 +2341,18 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === tmuxWheelGesture else { return true }
         let velocity = tmuxWheelGesture.velocity(in: terminalView)
-        return canSendTmuxWheel && abs(velocity.y) > abs(velocity.x)
+        return canStartTmuxWheel && abs(velocity.y) > abs(velocity.x)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         // Give the vertical swipe priority over SwiftTerm's drag only in tmux mouse mode.
-        guard gestureRecognizer === tmuxWheelGesture, canSendTmuxWheel,
+        guard gestureRecognizer === tmuxWheelGesture, canStartTmuxWheel,
               other.view === terminalView, let pan = other as? UIPanGestureRecognizer else { return false }
         return pan.minimumNumberOfTouches == 1
     }
 
     @objc private func sendTmuxWheel(_ gesture: UIPanGestureRecognizer) {
+        // The first wheel event may enter copy mode. Finish this swipe, but leave the next drag to tmux.
         guard gesture.state == .began || gesture.state == .changed,
               canSendTmuxWheel, let view = terminalView else { return }
         let terminal = view.getTerminal()
@@ -5222,8 +5229,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             terminalView = contentView?.terminalview.view
             // The bundled tmux client reports its option independently of mouse modes requested by pane programs.
             terminalView?.getTerminal().registerOscHandler(code: 9001) { [weak self] value in
-                guard let self, self.tmuxTouchWheelCommand else { return }
-                self.tmuxTouchWheel = value.elementsEqual([0x31])
+                guard let self, self.tmuxTouchWheelCommand, value.count == 1,
+                      let byte = value.first, let mode = TmuxTouchWheelMode(rawValue: byte) else { return }
+                self.tmuxTouchWheelMode = mode
             }
             if let terminalFont = terminalView?.font {
                 basicCharWidth = NSAttributedString(string: "m", attributes: [.font: terminalFont]).size().width
