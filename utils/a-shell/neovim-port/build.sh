@@ -3,6 +3,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 cache=${NVIM_IOS_CACHE:-$HOME/.cache/a-shell-ports/nvim12}
+# CMake compiles dependencies from their own build directories.
+[[ $cache = /* ]] || cache=$PWD/$cache
 export CCACHE_DIR="$cache/ccache"
 sdk_name=${NVIM_IOS_SDK:-iphonesimulator}
 arch=${NVIM_IOS_ARCH:-arm64}
@@ -36,7 +38,10 @@ fetch() {
 apply_patch() {
   local root=$1 name=$2
   if patch -s -f -F0 -R --dry-run -p1 -d "$root" <"$here/$name" >/dev/null 2>&1; then return; fi
-  patch -s -f -F0 --dry-run -p1 -d "$root" <"$here/$name" >/dev/null
+  if ! patch -s -f -F0 --dry-run -p1 -d "$root" <"$here/$name" >&2; then
+    echo "Cannot apply $name to $root" >&2
+    return 1
+  fi
   echo "Apply $name"
   patch --no-backup-if-mismatch -s -f -F0 -p1 -d "$root" <"$here/$name"
 }
@@ -44,6 +49,7 @@ apply_patch() {
 native() {
   local tool ios_frameworks
   ios_frameworks=${NVIM_IOS_FRAMEWORKS:?Set NVIM_IOS_FRAMEWORKS to the worker-capable ios_system framework directory}
+  [[ $ios_frameworks = /* ]] || ios_frameworks=$PWD/$ios_frameworks
   # The bundled Make/CMake compiler flag variables are shell word lists.
   if [[ $here = *[[:space:]]* || $cache = *[[:space:]]* || $ios_frameworks = *[[:space:]]* || $sdk = *[[:space:]]* ]]; then
     echo 'The recipe, cache, ios_system framework and SDK paths must not contain whitespace' >&2

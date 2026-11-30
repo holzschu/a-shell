@@ -34,7 +34,7 @@ RSS includes shared pages. Do not add the two processes or use these readings as
 
 ## Build and package
 
-Requirements: Xcode, CMake, Ninja, host LuaJIT, Perl, curl, rsync, patch and shasum. Ensure CMake, Ninja and LuaJIT are on `PATH`, including when starting with `env -i`. Download and verify the `ios_system` release pinned in [`xcfs/frameworks.json`](../../../xcfs/frameworks.json), then unpack it. Set `NVIM_IOS_FRAMEWORKS` to the directory containing `ios_system.framework` (`ios-arm64` for device, `ios-arm64_x86_64-simulator` for either Simulator architecture), not to the `.xcframework` or `.framework` itself. The framework must include `Headers/ios_spawn.h` and the app must ship a runtime that exports the corresponding spawn ABI. Use absolute paths without whitespace for the cache and framework slice. The recipe and Xcode SDK paths must also be free of whitespace: the dependency builds pass these paths through shell word lists. Use a separate build cache for each SDK and architecture. The recipe verifies upstream source digests and uses the pinned Neovim dependency superbuild.
+Requirements: Xcode, CMake, Ninja, host LuaJIT, Perl, curl, rsync, patch and shasum. Ensure CMake, Ninja and LuaJIT are on `PATH`, including when starting with `env -i`. Download and verify the `ios_system` release pinned in [`xcfs/frameworks.json`](../../../xcfs/frameworks.json), then unpack it. Set `NVIM_IOS_FRAMEWORKS` to the directory containing `ios_system.framework` (`ios-arm64` for device, `ios-arm64_x86_64-simulator` for either Simulator architecture), not to the `.xcframework` or `.framework` itself. The framework must include `Headers/ios_spawn.h` and the app must ship a runtime that exports the corresponding spawn ABI. The cache and framework slice paths may be absolute or relative to the directory where you run the script; neither may contain whitespace. The recipe and Xcode SDK paths must also be free of whitespace: the dependency builds pass these paths through shell word lists. Use a separate build cache for each SDK and architecture. The recipe verifies upstream source digests and uses the pinned Neovim dependency superbuild.
 
 ```sh
 port=utils/a-shell/neovim-port
@@ -58,7 +58,7 @@ The app build pipeline in [a-Shell #1201](https://github.com/holzschu/a-shell/pu
 
 ## Verify
 
-Run `bash tests/neovim-build-cache.sh` from the repository root to check the missing-tool and incomplete-cache errors without building Neovim. This check requires Xcode with the iPhoneOS SDK.
+Run `bash tests/neovim-build-cache.sh` from the repository root to check missing-tool, incomplete-cache and incompatible-patch errors without building Neovim. This check requires Xcode with the iPhoneOS SDK.
 
 Use an owned Simulator and an already built mini app. Install AXe, `jq` and `rg` before running the UI driver. `isolation.sh` compiles the retained overlap fixture against the exact SDK headers, then exercises the production command entry point. Run it against a disposable copy of the app; the script temporarily places a standalone probe next to the app binary.
 

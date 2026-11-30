@@ -44,3 +44,25 @@ if [[ $status != 1 || -e $fixture/native-cache ]] ||
   cat "$fixture/log" >&2
   exit 1
 fi
+
+# Use real patch against incompatible extracted sources, without downloading archives.
+mkdir -p "$fixture/tools" "$fixture/patch-cache/neovim-0.12.6" \
+  "$fixture/patch-cache/luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac"
+touch "$fixture/patch-cache/source.tar.gz" "$fixture/patch-cache/luajit.tar.gz"
+for tool in cmake ninja luajit; do
+  ln -s /usr/bin/false "$fixture/tools/$tool"
+done
+printf '#!/bin/bash\n/bin/cat >/dev/null\n' >"$fixture/tools/shasum"
+chmod +x "$fixture/tools/shasum"
+status=0
+/usr/bin/env -i HOME="$fixture" PATH="$fixture/tools:/usr/bin:/bin:/usr/sbin:/sbin" \
+  NVIM_IOS_CACHE="$fixture/patch-cache" NVIM_IOS_SDK=iphoneos NVIM_IOS_ARCH=arm64 \
+  NVIM_IOS_FRAMEWORKS="$fixture/sdk" \
+  /bin/bash "$repo/utils/a-shell/neovim-port/build.sh" native \
+  >"$fixture/log" 2>&1 || status=$?
+if [[ $status != 1 || -e $fixture/patch-cache/Nvim.framework ]] ||
+  ! grep -Fq 'Cannot apply luajit.patch to ' "$fixture/log"; then
+  printf 'Expected native to name the incompatible LuaJIT patch (exit %s).\n' "$status" >&2
+  cat "$fixture/log" >&2
+  exit 1
+fi
