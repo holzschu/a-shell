@@ -963,11 +963,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             guard currentCommand != oldValue else { return }
             let isTmux = currentCommand == "tmux" || currentCommand.hasPrefix("tmux ")
             // Command lifecycle changes can arrive from commandQueue. Keep gesture state on main.
-            let resetWheel = { [weak self] in
+            DispatchQueue.main.async { [weak self] in
                 self?.tmuxTouchWheelCommand = isTmux
                 self?.tmuxTouchWheelMode = .off
             }
-            if Thread.isMainThread { resetWheel() } else { DispatchQueue.main.async(execute: resetWheel) }
         }
     }
     private let interactiveCommandRestoration = InteractiveCommandRestoration()
@@ -2317,6 +2316,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
 
     private var tmuxTouchWheelCommand = false
     private var tmuxTouchWheelMode = TmuxTouchWheelMode.off
+    private var tmuxWheelOrigin = CGPoint.zero
     private lazy var tmuxWheelGesture: UIPanGestureRecognizer = {
         let gesture = UIPanGestureRecognizer(target: self, action: #selector(sendTmuxWheel(_:)))
         gesture.maximumNumberOfTouches = 1
@@ -2355,19 +2355,23 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // The first wheel event may enter copy mode. Finish this swipe, but leave the next drag to tmux.
         guard gesture.state == .began || gesture.state == .changed,
               canSendTmuxWheel, let view = terminalView else { return }
+        var translation = gesture.translation(in: view)
+        if gesture.state == .began {
+            let point = gesture.location(in: view)
+            tmuxWheelOrigin = CGPoint(x: point.x - translation.x, y: point.y - translation.y)
+        }
         let terminal = view.getTerminal()
         let size = view.getOptimalFrameSize().size
         guard terminal.cols > 0, terminal.rows > 0, size.width > 0, size.height > 0 else { return }
         let cellWidth = size.width / CGFloat(terminal.cols)
         let cellHeight = size.height / CGFloat(terminal.rows)
-        var translation = gesture.translation(in: view)
         let steps = Int(translation.y / cellHeight)
         guard steps != 0 else { return }
         translation.y -= CGFloat(steps) * cellHeight
         gesture.setTranslation(translation, in: view)
-        let point = gesture.location(in: view)
-        let x = max(0, point.x - view.bounds.minX)
-        let y = max(0, point.y - view.bounds.minY)
+        // Keep the wheel target in the starting cell, even if the finger crosses a pane border.
+        let x = max(0, tmuxWheelOrigin.x - view.bounds.minX)
+        let y = max(0, tmuxWheelOrigin.y - view.bounds.minY)
         let column = min(terminal.cols - 1, Int(x / cellWidth))
         let row = min(terminal.rows - 1, Int(y / cellHeight))
         let button = terminal.encodeButton(button: steps > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
