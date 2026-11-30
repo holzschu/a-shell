@@ -53,7 +53,8 @@ for tool in cmake ninja luajit; do
   ln -s /usr/bin/false "$fixture/tools/$tool"
 done
 printf '#!/bin/bash\n/bin/cat >/dev/null\n' >"$fixture/tools/shasum"
-chmod +x "$fixture/tools/shasum"
+printf '#!/bin/bash\n/bin/echo "fixture 99999999 0 99999999"\n' >"$fixture/tools/df"
+chmod +x "$fixture/tools/shasum" "$fixture/tools/df"
 status=0
 /usr/bin/env -i HOME="$fixture" PATH="$fixture/tools:/usr/bin:/bin:/usr/sbin:/sbin" \
   NVIM_IOS_CACHE="$fixture/patch-cache" NVIM_IOS_SDK=iphoneos NVIM_IOS_ARCH=arm64 \
