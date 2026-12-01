@@ -105,6 +105,7 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 @property(nonatomic) BOOL invalidCompletion;
 @property(nonatomic) BOOL wrongPeerPID;
 @property(nonatomic) BOOL simulateExecutorDeath;
+@property(nonatomic) BOOL deferExecutorStatus;
 @property(nonatomic) int executorStatus;
 @end
 @implementation DropCommitReply
@@ -150,7 +151,7 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
             // The co-process fixture cannot kill just the worker. This does
             // not exercise the kqueue source in the host pool.
             assert(executorExit);
-            executorExit(self.executorStatus);
+            if (!self.deferExecutorStatus) executorExit(self.executorStatus);
             [connection invalidate];
             return;
         }
@@ -180,7 +181,8 @@ int main(int argc, char **argv) {
         bool invalidCompletion = argc == 3 && strcmp(argv[2], "invalid-completion") == 0;
         bool wrongPeerPID = argc == 3 && strcmp(argv[2], "wrong-peer-pid") == 0;
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
-        bool simulateExecutorDeath = missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
+        bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
+        bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         assert(argc == 2 || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
@@ -199,6 +201,7 @@ int main(int argc, char **argv) {
             fault.invalidCompletion = invalidCompletion;
             fault.wrongPeerPID = wrongPeerPID;
             fault.simulateExecutorDeath = simulateExecutorDeath;
+            fault.deferExecutorStatus = lateDeathStatus;
             fault.executorStatus = missingDeathStatus ? -1 : SIGKILL;
             workerService = fault;
         }
@@ -256,7 +259,7 @@ int main(int argc, char **argv) {
         }];
         if (wrongPeerPID) {
             assert(code == EPROTO && !output && !errors);
-            assert(atomic_load(&workerObservations) == 0 && atomic_load(&workerDisconnects) == 1);
+            assert(atomic_load(&workerObservations) == 0 && atomic_load(&workerDisconnects) >= 1);
             [initial commitChildV1:request reply:^(int result) { code = result; }];
             assert(code == EPROTO);
             assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
@@ -286,7 +289,7 @@ int main(int argc, char **argv) {
         if (dropBeforeClaim || invalidCompletion) {
             int refusal = invalidCompletion ? EPROTO : EPIPE;
             [initial commitChildV1:request reply:^(int result) { code = result; }];
-            assert(code == refusal && atomic_load(&workerDisconnects) == 1);
+            assert(code == refusal && atomic_load(&workerDisconnects) >= 1);
             [first invalidate];
             NSXPCConnection *second = connect_broker(listener);
             id<AShellSpawnBrokerWire> recovered = broker_proxy(second);
@@ -305,11 +308,10 @@ int main(int argc, char **argv) {
             assert(code == 0);
             [initial childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
             assert(code == 0 && decision == AShellChildCommitted);
-            for (unsigned i = 0; i < 100; i++) {
-                [initial reapChildV1:request reply:^(int result, int value) { code = result; assert(result != 1); }];
-                if (code != 0) break;
-                usleep(10000);
-            }
+            // The fixture supplies the observer's unreported-retirement result.
+            assert(executorExit);
+            executorExit(-1);
+            [initial reapChildV1:request reply:^(int result, int value) { code = result; }];
             fprintf(stderr, "claim-without-start wait: %d\n", code);
             assert(code == -EPIPE);
             [initial commitChildV1:request reply:^(int result) { code = result; }];
@@ -331,6 +333,13 @@ int main(int argc, char **argv) {
             assert(code == 0);
             struct pollfd pending = { .fd = fd, .events = POLLIN };
             assert(poll(&pending, 1, 0) == 0); // The extra writer still suppresses EOF.
+            if (lateDeathStatus) {
+                for (unsigned i = 0; i < 100 && !atomic_load(&workerDisconnects); i++) usleep(10000);
+                assert(atomic_load(&workerDisconnects) > 0);
+                [recovered reapChildV1:request reply:^(int result, int status) { code = result; }];
+                assert(code == 0);
+                executorExit(SIGKILL);
+            }
             [recovered reapChildV1:request reply:^(int result, int status) {
                 code = result;
                 if (result == 1) assert(status == (simulateExecutorDeath ? SIGKILL : W_EXITCODE(3, 0)));
@@ -339,7 +348,8 @@ int main(int argc, char **argv) {
             [recovered reapChildV1:request reply:^(int result, int status) { code = result; }];
             assert(code == (missingDeathStatus ? -EPIPE : -ECHILD));
             assert([[NSData dataWithContentsOfFile:marker] isEqualToData:[NSData dataWithBytes:"B" length:1]]);
-            const char *line = simulateExecutorDeath ? "process-broker-executor-death-ok\n" : "process-broker-final-hop-status-ok\n";
+            const char *line = lateDeathStatus ? "process-broker-late-status-ok\n" :
+                simulateExecutorDeath ? "process-broker-executor-death-ok\n" : "process-broker-final-hop-status-ok\n";
             assert(write(STDOUT_FILENO, line, strlen(line)) == (ssize_t)strlen(line));
             _Exit(0);
         }

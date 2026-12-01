@@ -49,4 +49,5 @@ run_row "$proof/green" drop-after-claim 0 process-broker-claim-without-start-ok 
 run_row "$proof/green" invalid-completion 0 process-broker-preclaim-release-ok invalid-completion
 run_row "$proof/green" wrong-peer-pid 0 process-broker-peer-refusal-ok wrong-peer-pid
 run_row "$proof/green" executor-death 0 process-broker-executor-death-ok executor-death
+run_row "$proof/green" death-late-status 0 process-broker-late-status-ok death-late-status
 run_row "$proof/green" death-unobserved-status 0 process-broker-executor-death-ok death-unobserved-status

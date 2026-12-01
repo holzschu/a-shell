@@ -76,8 +76,8 @@ final class ShellWorkerPool {
     static let shared = ShellWorkerPool()
     private enum Slot {
         case launching(UUID)
-        case connected(UUID, AppExtensionProcess, NSXPCConnection, (() -> Void)?)
-        case retiring(UUID, (() -> Void)?)
+        case connected(UUID, AppExtensionProcess, NSXPCConnection, ((Bool) -> Void)?)
+        case retiring(UUID, ((Bool) -> Void)?)
 
         var generation: UUID {
             switch self {
@@ -145,12 +145,12 @@ final class ShellWorkerPool {
             let finish: (Int32?) -> Void = { [weak self] status in
                 Task { @MainActor in
                     guard let self, let current = self.slots[key], current.generation == generation else { return }
-                    let cancel: (() -> Void)?
+                    let cancel: ((Bool) -> Void)?
                     switch current {
                     case .connected(_, _, _, let value), .retiring(_, let value): cancel = value
                     case .launching: return
                     }
-                    cancel?()
+                    cancel?(false)
                     onExit?(status ?? -1)
                     connection.invalidate()
                     process.invalidate()
@@ -160,14 +160,17 @@ final class ShellWorkerPool {
             if onExit == nil {
                 // Immediate launches still use their original liveness-only source.
                 let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-                slots[key] = .connected(generation, process, connection, { exit.cancel() })
+                slots[key] = .connected(generation, process, connection, { _ in exit.cancel() })
                 exit.setEventHandler { finish(nil) }
                 exit.setRegistrationHandler { registered(0) }
                 exit.activate()
             } else {
                 do {
                     let exit = try ExecutorExitWatch(pid: pid, onExit: finish)
-                    slots[key] = .connected(generation, process, connection, { exit.cancel() })
+                    slots[key] = .connected(generation, process, connection, { expired in
+                        exit.cancel()
+                        if expired { onExit?(-1) }
+                    })
                     exit.start()
                     registered(0)
                 } catch { registered(Int32((error as NSError).code)) }
@@ -191,7 +194,7 @@ final class ShellWorkerPool {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
                 guard case .retiring(let current, let source) = self.slots[key], current == generation else { return }
-                source?()
+                source?(true)
                 connection.invalidate()
                 process.invalidate()
                 self.slots.removeValue(forKey: key)

@@ -392,11 +392,17 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
         if (error) return error;
         __weak RemotePane *weak = pane;
-        pane.connection.interruptionHandler = ^{ weak.interrupted = YES; };
         NSXPCConnection *connection = pane.connection;
         __weak NSXPCConnection *peer = connection;
+        void (^controlLost)(void) = ^{
+            RemotePane *lost = weak;
+            lost.interrupted = YES;
+            // Start retirement so the observer resolves even if the peer stays alive.
+            if (lost.request) ashell_extension_disconnect(lost.connection);
+        };
+        connection.interruptionHandler = controlLost;
         connection.invalidationHandler = ^{
-            weak.interrupted = YES;
+            controlLost();
             // Drop descendant leases when this connection is invalidated.
             peer.exportedObject = nil;
         };
@@ -504,7 +510,7 @@ static int remote_pane_poll_usage(void *job, int *status_out, struct rusage *usa
         int observed = pane.executorExit;
         int reported = read_completion(pane, status_out, usage_out, usage_available);
         if (reported) {
-            if (reported == 1 && wait_status) *wait_status = W_EXITCODE(*status_out, 0);
+            if (reported == 1 && wait_status) *wait_status = W_EXITCODE(*status_out & 0xff, 0);
             return reported;
         }
         if (observed > 0) {
@@ -516,31 +522,39 @@ static int remote_pane_poll_usage(void *job, int *status_out, struct rusage *usa
             return 1;
         }
         if (observed < 0) return -EPIPE;
-    } else if (pane.cancelled) { *status_out = 137; return 1; }
-    if (pane.interrupted) return -EPIPE;
+        // Connection loss may arrive before the armed exit observer runs.
+        if (pane.interrupted) return 0;
+    } else {
+        if (pane.cancelled) { *status_out = 137; return 1; }
+        if (pane.interrupted) return -EPIPE;
+    }
     // The worker closes its socket streams before publishing completion. A
     // hangup is observable even with unread output; keep polling local until
     // then instead of waking the worker with an XPC request on every poll.
-    if (!pane.request) {
-        struct pollfd output = {.fd = pane.output.fileDescriptor, .events = POLLIN};
-        int ready = poll(&output, 1, 0);
-        if (ready < 0) return errno == EINTR ? 0 : -errno;
-        if (output.revents & POLLNVAL) return -EBADF;
-        if (!(output.revents & (POLLHUP | POLLERR))) return 0;
-    }
+    struct pollfd output = {.fd = pane.output.fileDescriptor, .events = POLLIN};
+    int ready = poll(&output, 1, 0);
+    if (ready < 0) return errno == EINTR ? 0 : -errno;
+    if (output.revents & POLLNVAL) return -EBADF;
+    if (!(output.revents & (POLLHUP | POLLERR))) return 0;
     __block int result = -EPIPE;
     [pane.proxy pollUsage:^(int value, int status, NSData *usage) {
         result = value;
         if (value == 1) {
             *status_out = status;
-            if (wait_status) *wait_status = W_EXITCODE(status, 0);
+            if (wait_status) *wait_status = W_EXITCODE(status & 0xff, 0);
         }
         if (value == 1 && usage.length == sizeof(struct rusage)) {
             if (usage_out) memcpy(usage_out, usage.bytes, sizeof(struct rusage));
             if (usage_available) *usage_available = 1;
         }
     }];
-    if (result == -EPIPE) pane.interrupted = YES;
+    if (result == -EPIPE) {
+        pane.interrupted = YES;
+        if (pane.request) {
+            ashell_extension_disconnect(pane.connection);
+            return 0;
+        }
+    }
     return result;
 }
 int ashell_pane_resize(void *job, unsigned cols, unsigned rows) {
