@@ -385,6 +385,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL hostAOT = argc == 3 && strcmp(argv[2], "aot-host") == 0;
         BOOL indexedSender = argc == 3 && strcmp(argv[2], "indexed-sender") == 0;
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
@@ -402,20 +403,25 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || indexedSender || indexedCommit || indexedRelease || aot || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || hostAOT || indexedSender || indexedCommit || indexedRelease || aot || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
         NSString *home = @(argv[1]);
         NSString *cwd = [home stringByAppendingPathComponent:@"Documents"];
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
-        NSObject<AShellPaneWire> *service = ashell_worker_service();
+        // Do not expose worker entry points to the host's RTLD_DEFAULT lookup.
+        void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
+        assert(workerImage);
+        NSObject<AShellPaneWire> *(*workerServiceEntry)(void) = dlsym(workerImage, "ashell_worker_service");
+        assert(workerServiceEntry);
+        NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
-        if (indexedSender || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (hostAOT || indexedSender || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             DropCommitReply *fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = indexedSender || indexedCommit || indexedRelease || aot;
+            fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -428,6 +434,32 @@ int main(int argc, char **argv) {
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
+        if (hostAOT) {
+            assert(chdir(cwd.fileSystemRepresentation) == 0);
+            assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+            char session[] = "host-aot";
+            FILE *output = tmpfile(), *errors = tmpfile();
+            assert(output && errors);
+            ios_switchSession(session);
+            ios_setStreams(stdin, output, errors);
+            int pid = ios_fork();
+            ios_setenv("HOME", home.fileSystemRepresentation, 1);
+            ios_system("wasm-aot -c '(printf P; exit 37); [ \"$?\" = 37 ]'");
+            ios_waitpid(pid);
+            int status = ios_getCommandStatus();
+            ios_releaseThreadId(pid);
+            rewind(output);
+            rewind(errors);
+            if (status) {
+                for (int c; (c = fgetc(errors)) != EOF;) fputc(c, stderr);
+                return status;
+            }
+            assert(fgetc(output) == 'P' && fgetc(output) == EOF && fgetc(errors) == EOF);
+            fclose(output);
+            fclose(errors);
+            puts("process-host-aot-fork-ok");
+            return 0;
+        }
         EndpointDelegate *owned __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         EndpointDelegate *foreign __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSObject<AShellSpawnBrokerWire> *broker = ashell_spawn_broker();

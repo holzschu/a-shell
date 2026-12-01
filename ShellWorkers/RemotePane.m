@@ -13,6 +13,27 @@
 #include <sys/socket.h>
 #include <sys/wait.h>
 
+// The Simulator loads both the host and the worker into one process. Give
+// their private receipt classes different Objective-C runtime names.
+#define BrokerRemoteChild HostIndexedChild
+#include "IndexedForkSender.h"
+#undef BrokerRemoteChild
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, int continuation, void **job, int *pid) {
+    return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
+    return reap_indexed_fork(job, status);
+}
+
+__attribute__((used, visibility("default"))) void ashell_worker_release_indexed_fork(void *job) {
+    release_indexed_fork(job);
+}
+
 extern void ashell_extension_connect(const char *, void (^)(NSXPCConnection *, NSError *));
 extern void ashell_extension_disconnect(NSXPCConnection *);
 extern int ashell_extension_observe(NSXPCConnection *, pid_t, void (^)(int));

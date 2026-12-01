@@ -148,94 +148,21 @@ __attribute__((used, visibility("default"))) char *ashell_bookmarked_directory(c
     [spawnBroker bookmarkedDirectory:@(path) reply:^(NSString *value) { display = value; }];
     return display ? strdup(display.UTF8String) : NULL;
 }
-@interface BrokerRemoteChild : NSObject
-@property(nonatomic, strong) id<AShellSpawnBrokerWire> broker;
-@property(nonatomic, copy) NSString *token;
-@property(nonatomic, strong) NSFileHandle *output;
-@property(nonatomic, strong) NSFileHandle *errors;
-@end
-@implementation BrokerRemoteChild
-- (void)dealloc { if (_token) [_broker releaseChild:_token]; }
-@end
+#include "IndexedForkSender.h"
 
 __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
-    if (job) *job = NULL;
-    if (pid) *pid = 0;
-    if (!job || !pid || !argv || !argv[0] || !argv[1] || !cwd || cwd[0] != '/') return EINVAL;
-    @autoreleasepool {
-        id<AShellSpawnBrokerWire> broker = spawnBroker;
-        if (!broker) return ENOTSUP;
-        NSMutableArray<NSString *> *arguments = [NSMutableArray new];
-        NSMutableArray<NSString *> *environment = [NSMutableArray new];
-        for (size_t i = 0; argv[i]; i++) {
-            if (i == 256) return E2BIG;
-            NSString *value = [NSString stringWithUTF8String:argv[i]];
-            if (!value) return EILSEQ;
-            [arguments addObject:value];
-        }
-        for (size_t i = 0; envp && envp[i]; i++) {
-            if (i == 256) return E2BIG;
-            NSString *value = [NSString stringWithUTF8String:envp[i]];
-            if (!value) return EILSEQ;
-            [environment addObject:value];
-        }
-        NSString *path = [NSString stringWithUTF8String:cwd];
-        if (!path) return EILSEQ;
-        if (fcntl(image, F_GETFD) < 0 || fcntl(continuation, F_GETFD) < 0) return errno;
-        NSData *metadata = nil;
-        NSArray<NSFileHandle *> *handles = nil;
-        int error = ashell_encode_exact_process_grant(slots, count, directory, &metadata, &handles);
-        if (error) return error;
-        NSFileHandle *heldImage = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
-        NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
-        NSUUID *request = NSUUID.UUID;
-        BrokerRemoteChild *child = [BrokerRemoteChild new];
-        child.broker = broker;
-        child.token = request.UUIDString;
-        __block int result = EPIPE;
-        [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                          continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO
-                                 reply:^(int code, NSFileHandle *output, NSFileHandle *errors) {
-            result = code ?: (output ? 0 : EPROTO);
-            child.output = output;
-            child.errors = errors;
-        }];
-        // Release sender duplicates before commit, so they cannot keep a pipe alive.
-        for (NSFileHandle *handle in handles) [handle closeFile];
-        if (result) return result;
-        result = EPIPE;
-        [broker commitChildV1:request reply:^(int code) { result = code; }];
-        if (result) {
-            [broker childAdmissionV1:request reply:^(int code, int decision) {
-                if (!code && decision == AShellChildCommitted) result = 0;
-            }];
-        }
-        if (result) return result;
-        __block int childPID = 0;
-        [broker childProcessIDV1:request reply:^(int value) { childPID = value; }];
-        if (childPID <= 0) return childPID < 0 ? -childPID : EPIPE;
-        *pid = childPID;
-        *job = (__bridge_retained void *)child;
-        return 0;
-    }
+    return submit_indexed_fork(spawnBroker, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
-    if (!job || !status) return -EINVAL;
-    BrokerRemoteChild *child = (__bridge BrokerRemoteChild *)job;
-    __block int result = -EPIPE;
-    [child.broker reapChildV1:[[NSUUID alloc] initWithUUIDString:child.token] reply:^(int code, int waitStatus) {
-        result = code;
-        if (code == 1) *status = waitStatus;
-    }];
-    return result;
+    return reap_indexed_fork(job, status);
 }
 
 __attribute__((used, visibility("default"))) void ashell_worker_release_indexed_fork(void *job) {
-    if (job) CFRelease(job);
+    release_indexed_fork(job);
 }
 
 static int broker_spawn(BOOL host, const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
@@ -454,11 +381,15 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     // The host's directory bookmark does not grant its tmp directory. Keep the
     // extension's stock Foundation/libc temp domain in both environment views.
     NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithCapacity:env.count + 6];
-    for (NSString *value in env)
+    for (NSString *value in env) {
+        // ios_system synthesizes these from the new pane's session. A
+        // forwarded copy would duplicate the keys in environmentAsArray().
+        if (indexed && ([value hasPrefix:@"ROWS="] || [value hasPrefix:@"PWD="])) continue;
         if (![value hasPrefix:@"ASHELL_REQUIRED_APP_GROUP="] && ![value hasPrefix:@"TMPDIR="] && ![value hasPrefix:@"HOME="] &&
             ![value hasPrefix:@"ASHELL_WORKER_PID="] && ![value hasPrefix:@"ASHELL_WORKER_ROOT_PID="] &&
             ![value hasPrefix:@"ASHELL_IOS_PTY="] && ![value hasPrefix:@"LC_CTYPE="] &&
             ![value hasPrefix:@"ASHELL_IOS_SOCKET_INPUT="]) [environment addObject:value];
+    }
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
     // A home-root bookmark can resolve relative to the extension's own home.
     // Documents retains the host path; nested spawns need that same host HOME.

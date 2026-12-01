@@ -1,11 +1,13 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) && ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--indexed|--indexed-sender|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
+      ( $# != 8 || ${7-} != --aot-host ) &&
+      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --aot-indexed ) ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --aot-host COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
-sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
+sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
 mkdir -p "$receipts"
 proof=$(mktemp -d "$receipts/replay.XXXXXXXX")
 trap 'printf "Receipts: %s\n" "$proof"' EXIT
@@ -17,9 +19,12 @@ build_row() {
     ditto "$product/ios_system.framework" "$out/Frameworks/ios_system.framework"
     local flags=(-target arm64-apple-ios15.0-simulator -fobjc-arc -Wall -Wextra -Werror -Wno-nullability-completeness -Wno-unused-parameter -Wno-error=arc-retain-cycles -I "$headers" -I "$headers/ios_system" -F "$out/Frameworks" -framework ios_system -framework Foundation -framework UIKit)
     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-install_name,@rpath/libPreparedWorker.dylib -Wl,-undefined,dynamic_lookup -dynamiclib -I "$source/ShellWorkers" "$source/ShellWorkers/Worker.m" "$source/ShellWorkers/NativePane.m" -o "$out/Frameworks/libPreparedWorker.dylib"
-    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" "$out/Frameworks/libPreparedWorker.dylib" -o "$out/check"
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" -o "$out/check"
     plutil -create xml1 "$out/commandDictionary.plist"
     plutil -insert broker-admission-fixture -json '["MAIN","broker_admission_fixture","","no"]' "$out/commandDictionary.plist"
+    if [[ $mode_arg == --aot-host ]]; then
+        plutil -insert wasm-aot -json '["WasmKitCommand.framework/WasmKitCommand","ashell_wasm_aot","wasmkit","","file"]' "$out/commandDictionary.plist"
+    fi
     cmp "$product/ios_system.framework/ios_system" "$out/Frameworks/ios_system.framework/ios_system"
 }
 run_row() {
@@ -49,6 +54,14 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --aot-host ]]; then
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" aot-host 2 'wasm-aot: 1: Cannot fork' aot-host
+    run_row "$proof/green" aot-host 0 process-host-aot-fork-ok aot-host
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
+    exit 0
+fi
 if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --aot-indexed ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     for row in red green; do
