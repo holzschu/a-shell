@@ -31,3 +31,14 @@ To build `popen.wasm`, use WASI SDK 34 and the [a-Shell process overlay at `fe39
 ```
 
 The shell script verifies the direct ABI and overlay paths separately. To check the descriptor and spawn action requests with simulated WebKit replies, run `node tests/process-api/webview-mailbox.cjs --pipe APP_BUNDLE pipe-spawn.wasm`, replacing `APP_BUNDLE` with the path to a Mini app bundle.
+
+## Tracked worker admission
+
+On a disposable booted arm64 iOS Simulator, run the broker fixture against one built PID-safe `ios_system.framework`. The headers directory must contain `ios_spawn.h` and `ios_system/ios_system.h`. The product directory contains the Simulator framework. Pass an unmodified immediate-spawn checkout as `BASE` and this checkout as `CANDIDATE`.
+
+```sh
+bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_HEADERS" \
+    "$IOS_SYSTEM_PRODUCT_DIR" "$BASE" "$CANDIDATE" "$RECEIPTS"
+```
+
+The fixture drives the broker and worker over real Foundation XPC, using the real pane runner and duplicate output streams. It substitutes worker allocation, retirement, and death notification so that failure cases are reproducible in one process. Both revisions must run the legacy command. The baseline lacks tracked admission; the candidate must admit a request once, retain the real completion after a dropped final reply, refuse invalid descriptors or a mismatched peer, and never synthesize a wait status for liveness-only events. This fixture does not start a bundled worker extension or exercise kernel exit observation.

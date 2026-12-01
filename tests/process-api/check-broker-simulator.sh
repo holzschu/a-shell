@@ -1,0 +1,51 @@
+#!/bin/bash
+# Compare two source directories with the same real ios_system Simulator runtime.
+set -euo pipefail
+if [[ $# != 6 ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR\n' "$0" >&2
+    exit 2
+fi
+sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
+mkdir -p "$receipts"
+proof=$(mktemp -d "$receipts/replay.XXXXXXXX")
+trap 'printf "Receipts: %s\n" "$proof"' EXIT
+fixture="$green/tests/process-api/broker-admission.m"
+build_row() {
+    local source=$1 out=$2
+    shift 2
+    mkdir -p "$out/Frameworks"
+    ditto "$product/ios_system.framework" "$out/Frameworks/ios_system.framework"
+    local flags=(-target arm64-apple-ios15.0-simulator -fobjc-arc -Wall -Wextra -Werror -Wno-nullability-completeness -Wno-unused-parameter -Wno-error=arc-retain-cycles -I "$headers" -I "$headers/ios_system" -F "$out/Frameworks" -framework ios_system -framework Foundation -framework UIKit)
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-install_name,@rpath/libPreparedWorker.dylib -Wl,-undefined,dynamic_lookup -dynamiclib -I "$source/ShellWorkers" "$source/ShellWorkers/Worker.m" "$source/ShellWorkers/NativePane.m" -o "$out/Frameworks/libPreparedWorker.dylib"
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" "$out/Frameworks/libPreparedWorker.dylib" -o "$out/check"
+    plutil -create xml1 "$out/commandDictionary.plist"
+    plutil -insert broker-admission-fixture -json '["MAIN","broker_admission_fixture","","no"]' "$out/commandDictionary.plist"
+    cmp "$product/ios_system.framework/ios_system" "$out/Frameworks/ios_system.framework/ios_system"
+}
+run_row() {
+    local row=$1 mode=$2 expected=$3 line=$4 status=0 home
+    shift 4
+    home=$(mktemp -d "$row/home.XXXXXXXX")
+    mkdir "$home/Documents"
+    xcrun simctl spawn "$sim" "$row/check" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
+    printf '%s\n' "$status" > "$row/$mode.status"
+    printf '%s/%s=%s\n' "${row##*/}" "$mode" "$status"
+    if [[ "$status" != "$expected" ]] || ! grep -Fx "$line" "$row/$mode.log"; then
+        tail -30 "$row/$mode.log"
+        return 1
+    fi
+}
+build_row "$red" "$proof/red" -DASHELL_LEGACY_OBSERVER > "$proof/red-build.log" 2>&1
+build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
+printf '%s\n' "$sim" > "$proof/simulator-uuid"
+shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+run_row "$proof/red" legacy 0 process-broker-legacy-ok legacy
+run_row "$proof/red" tracked 88 'tracked worker admission unavailable'
+run_row "$proof/green" legacy 0 process-broker-legacy-ok legacy
+run_row "$proof/green" tracked 0 process-broker-admission-ok
+run_row "$proof/green" drop-worker-reply 0 process-broker-final-hop-status-ok drop-worker-reply
+run_row "$proof/green" drop-before-claim 0 process-broker-preclaim-release-ok drop-before-claim
+run_row "$proof/green" invalid-completion 0 process-broker-preclaim-release-ok invalid-completion
+run_row "$proof/green" wrong-peer-pid 0 process-broker-peer-refusal-ok wrong-peer-pid
+run_row "$proof/green" executor-death 0 process-broker-executor-death-ok executor-death
+run_row "$proof/green" death-unobserved-status 0 process-broker-executor-death-ok death-unobserved-status
