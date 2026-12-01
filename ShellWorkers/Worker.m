@@ -621,11 +621,11 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         if (!_pane || !connection || connection != _requestConnection || ![_request isEqual:request]) error = ESRCH;
         else if (!_guestCommitted) error = EAGAIN;
         else if (!_indexedGuest) error = ENOTSUP;
-        else if (signal != 0 && signal != SIGSTOP && signal != SIGCONT) error = EINVAL;
+        else if (signal != 0 && signal != SIGSTOP && signal != SIGTSTP && signal != SIGCONT) error = EINVAL;
         else if (signal == SIGCONT) parked = resumeGuest();
         else {
             pthread_mutex_lock(&guestJobLock);
-            if (signal == SIGSTOP) guestPauseRequested = YES;
+            if (signal == SIGSTOP || signal == SIGTSTP) guestPauseRequested = YES;
             parked = guestParked;
             pthread_mutex_unlock(&guestJobLock);
         }

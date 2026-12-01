@@ -395,7 +395,7 @@ static int job_event(id<AShellSpawnBrokerWire> broker, int pid, int flags) {
     return result;
 }
 
-enum { NoBrokerJobs, ConsumeStop, PeekStop, UnobservedStop };
+enum { NoBrokerJobs, ConsumeStop, PeekStop, UnobservedStop, ConsumeTerminalStop };
 
 static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit, int brokerJobs, BOOL aot, int refusal) {
     NSFileHandle *image = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"image.wasm"]];
@@ -454,16 +454,17 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
             assert(code == ENOTSUP);
             dispatch_semaphore_signal(indexedStart);
         } else if (brokerJobs) {
+            int stopSignal = brokerJobs == ConsumeTerminalStop ? SIGTSTP : SIGSTOP;
             assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
             __block int pid = -1, parent = -1;
             [broker childProcessIDV1:request reply:^(int result) { pid = result; }];
             [broker processControlV1:AShellProcessGetPID target:0 value:0 reply:^(int result) { parent = result; }];
             assert(pid > 0 && parent > 0 && pid != parent);
-            [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+            [broker signalChildV1:request signal:stopSignal reply:^(int result) { code = result; }];
             if (code == ENOTSUP) {
-                puts("broker does not route cooperative STOP");
+                puts(stopSignal == SIGTSTP ? "broker does not route cooperative TSTP" : "broker does not route cooperative STOP");
                 fflush(stdout);
-                _Exit(82);
+                _Exit(stopSignal == SIGTSTP ? 78 : 82);
             }
             assert(code == 0);
             assert(job_event(broker, pid, AShellJobStopped) == 0);
@@ -473,7 +474,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
             [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
             assert(code == 0);
             assert(job_event(broker, pid, AShellJobStopped | AShellJobContinued) == 0);
-            [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+            [broker signalChildV1:request signal:stopSignal reply:^(int result) { code = result; }];
             assert(code == 0);
             dispatch_semaphore_signal(indexedStart);
             __block int stopped = 0;
@@ -484,13 +485,13 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
                     id<AShellPaneWire> owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
                     [owner guestJobControlV1:request signal:0 reply:^(int result, BOOL parked) {
                         assert(result == 0);
-                        if (parked) stopped = W_STOPCODE(SIGSTOP);
+                        if (parked) stopped = W_STOPCODE(stopSignal);
                     }];
                 } else stopped = job_event(broker, pid, AShellJobStopped | AShellJobPeek);
                 if (!stopped) usleep(10000);
             }
-            assert(stopped == W_STOPCODE(SIGSTOP));
-            if (brokerJobs == ConsumeStop) {
+            assert(stopped == W_STOPCODE(stopSignal));
+            if (brokerJobs == ConsumeStop || brokerJobs == ConsumeTerminalStop) {
                 assert(job_event(broker, pid, AShellJobContinued) == 0);
                 assert(job_event(broker, pid, AShellJobStopped) == stopped);
                 assert(job_event(broker, pid, AShellJobStopped) == 0);
@@ -499,7 +500,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
             [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
             assert(code == 0);
             int afterResume = job_event(broker, pid, AShellJobStopped);
-            if (afterResume == W_STOPCODE(SIGSTOP)) {
+            if (afterResume == W_STOPCODE(stopSignal)) {
                 puts("broker reported stale STOP after CONT");
                 fflush(stdout);
                 _Exit(81);
@@ -603,6 +604,7 @@ int main(int argc, char **argv) {
         if (argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0) brokerJobs = ConsumeStop;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-peek") == 0) brokerJobs = PeekStop;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-unobserved") == 0) brokerJobs = UnobservedStop;
+        if (argc == 3 && strcmp(argv[2], "indexed-broker-tstp") == 0) brokerJobs = ConsumeTerminalStop;
         BOOL indexedPause = brokerJobs || (argc == 3 && strcmp(argv[2], "indexed-pause") == 0);
         BOOL indexedCommit = indexedPause || (argc == 3 && strcmp(argv[2], "indexed-commit") == 0);
         if (indexedPause) {

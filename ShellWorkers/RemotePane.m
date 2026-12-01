@@ -66,7 +66,8 @@ static void log_host_library(const char *phase) {
 @property(nonatomic) BOOL terminationAcknowledged;
 // Serialize guest RPCs and event state without blocking termination bookkeeping.
 @property(nonatomic, strong, readonly) NSObject *guestJobLock;
-@property(nonatomic) BOOL stopRequested, guestStopped, stoppedPending, continuedPending;
+@property(nonatomic) int stopRequested, stoppedPending;
+@property(nonatomic) BOOL guestStopped, continuedPending;
 @property(nonatomic, strong) NSUUID *request;
 @property(nonatomic, strong) NSFileHandle *completionReader;
 @property(nonatomic, strong) NSFileHandle *completionWriter;
@@ -109,13 +110,14 @@ static int guest_job_control(RemotePane *pane, int signal) {
         // The worker samples the parked state under the same lock as resume.
         pane.continuedPending |= pane.stopRequested && parked;
         // An unconsumed STOP is obsolete once this guest is running again.
-        pane.stoppedPending = pane.stopRequested = pane.guestStopped = NO;
+        pane.stoppedPending = pane.stopRequested = 0;
+        pane.guestStopped = NO;
         return 0;
     }
-    if (signal == SIGSTOP) pane.stopRequested = YES;
+    if ((signal == SIGSTOP || signal == SIGTSTP) && !pane.stopRequested) pane.stopRequested = signal;
     if (pane.stopRequested && parked && !pane.guestStopped) {
         pane.guestStopped = YES;
-        pane.stoppedPending = YES;
+        pane.stoppedPending = W_STOPCODE(pane.stopRequested);
     }
     return 0;
 }
@@ -287,8 +289,9 @@ static NSData *terminal_identity(int fd) {
         int error = (flags & AShellJobStopped) && pane.stopRequested && !pane.guestStopped
             ? guest_job_control(pane, 0) : 0;
         if ((flags & AShellJobStopped) && pane.stoppedPending) {
-            if (!(flags & AShellJobPeek)) pane.stoppedPending = NO;
-            return W_STOPCODE(SIGSTOP);
+            int status = pane.stoppedPending;
+            if (!(flags & AShellJobPeek)) pane.stoppedPending = 0;
+            return status;
         }
         if ((flags & AShellJobContinued) && pane.continuedPending) {
             if (!(flags & AShellJobPeek)) pane.continuedPending = NO;
@@ -602,7 +605,7 @@ static NSData *terminal_identity(int fd) {
     [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    BOOL guestSignal = signal == SIGSTOP || signal == SIGCONT;
+    BOOL guestSignal = signal == SIGSTOP || signal == SIGTSTP || signal == SIGCONT;
     if (signal != 0 && signal != SIGTERM && !guestSignal) { reply(ENOTSUP); return; }
     if (guestSignal && self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) {
         reply(ESRCH);
