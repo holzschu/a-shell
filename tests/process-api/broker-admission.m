@@ -96,7 +96,29 @@ static NSXPCConnection *connect_broker(NSXPCListener *listener) {
     return connection;
 }
 
-static int check_indexed_sender(void) {
+// Fault the parent-to-broker transport's post-commit reply, not the worker.
+@interface MissingCommittedPID : NSObject
+@property(nonatomic, strong) NSObject<AShellSpawnBrokerWire> *broker;
+@end
+@implementation MissingCommittedPID
+- (NSMethodSignature *)methodSignatureForSelector:(SEL)selector {
+    return [super methodSignatureForSelector:selector] ?: [self.broker methodSignatureForSelector:selector];
+}
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self.broker respondsToSelector:selector];
+}
+- (void)forwardInvocation:(NSInvocation *)invocation {
+    [invocation invokeWithTarget:self.broker];
+}
+- (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    [self.broker childProcessIDV1:request reply:^(int pid) {
+        assert(pid > 0);
+        reply(-EPIPE);
+    }];
+}
+@end
+
+static int check_indexed_sender(BOOL losePID) {
     // Host and extension export the same command ABI in different products.
     // Resolve the extension's entry points explicitly in the co-process fixture.
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
@@ -118,6 +140,10 @@ static int check_indexed_sender(void) {
     void *job = NULL;
     int pid = 0, status = -1;
     int error = submit(args, cwd, NULL, &slot, 1, -1, image, checkpoint, &job, &pid);
+    if (losePID && error == EPIPE) {
+        puts("committed fork failed on PID reply");
+        return 91;
+    }
     if (error) fprintf(stderr, "indexed sender: %s (%d)\n", strerror(error), error);
     assert(!error && job && pid > 0);
     assert(close(image) == 0 && close(checkpoint) == 0 && close(pipeFD[1]) == 0);
@@ -391,13 +417,15 @@ static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL hostAOT = argc == 3 && strcmp(argv[2], "aot-host") == 0;
-        BOOL indexedSender = argc == 3 && strcmp(argv[2], "indexed-sender") == 0;
+        BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
+        BOOL indexedSender = losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         BOOL aotCommit = argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0;
         BOOL aotRelease = argc == 3 && strcmp(argv[2], "aot-indexed-release") == 0;
         BOOL aotRefusal = argc == 3 && strcmp(argv[2], "aot-indexed-refused") == 0;
-        BOOL aot = aotCommit || aotRelease || aotRefusal;
+        BOOL aotUnavailable = argc == 3 && strcmp(argv[2], "aot-indexed-unavailable") == 0;
+        BOOL aot = aotCommit || aotRelease || aotRefusal || aotUnavailable;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
@@ -491,7 +519,9 @@ int main(int argc, char **argv) {
             // one process-wide native pane slot. The actual child uses that slot.
             NSXPCConnection *parent __attribute__((objc_precise_lifetime)) = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
             parent.exportedInterface = fixture_interface(@protocol(AShellSpawnBrokerWire));
-            parent.exportedObject = broker;
+            MissingCommittedPID *fault = [MissingCommittedPID new];
+            fault.broker = broker;
+            parent.exportedObject = losePID ? fault : broker;
             parent.remoteObjectInterface = fixture_interface(@protocol(AShellPaneWire));
             [parent resume];
             __block int admission = -1;
@@ -500,12 +530,13 @@ int main(int argc, char **argv) {
             assert(admission == EINVAL);
             assert(setenv("ASHELL_FIXTURE_HOME", home.fileSystemRepresentation, 1) == 0);
             assert(chdir(cwd.fileSystemRepresentation) == 0);
-            int code = check_indexed_sender();
+            int code = check_indexed_sender(losePID);
             if (!code) puts("process-indexed-sender-ok");
             return code;
         }
         if (indexedCommit || indexedRelease || aot) {
-            check_indexed(initial, home, cwd, indexedCommit || aotCommit, aot, aotRefusal ? ENOEXEC : 0);
+            int refusal = aotUnavailable ? ENOTSUP : (aotRefusal ? ENOEXEC : 0);
+            check_indexed(initial, home, cwd, indexedCommit || aotCommit, aot, refusal);
             return 0;
         }
         if (groups) {

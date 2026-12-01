@@ -3,8 +3,8 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
       ( $# != 8 || ${7-} != --aot-host ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --aot-host COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --aot-host COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -36,7 +36,12 @@ run_row() {
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
         if [[ $mode == aot-indexed-bad-digest ]]; then
-            printf '\377' | dd of="$home/valid.asw" bs=1 seek=24 conv=notrunc 2>/dev/null
+            # ASA1 envelope (16 bytes), then ASFK magic and version (4 bytes each).
+            # The image SHA-256 is the next field in ForkStoreSnapshot.encode().
+            local digest_offset=$((16 + 4 + 4)) digest_byte
+            digest_byte=$(od -An -tu1 -j "$digest_offset" -N 1 "$home/valid.asw")
+            printf '%b' "\\0$(printf '%03o' "$((digest_byte ^ 1))")" |
+                dd of="$home/valid.asw" bs=1 seek="$digest_offset" conv=notrunc 2>/dev/null
             ! cmp -s "$indexed_checkpoint" "$home/valid.asw" || return 1
         fi
     fi
@@ -64,8 +69,11 @@ if [[ ${7-} == --aot-host ]]; then
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
-if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --aot-indexed ]]; then
+if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
+    if [[ ${7-} == --aot-indexed ]]; then
+        run_row "$proof/green" aot-indexed-unavailable 0 process-aot-indexed-refused-ok aot-indexed-unavailable
+    fi
     for row in red green; do
         ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
     done
@@ -76,6 +84,13 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --aot-indexed 
         run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
         run_row "$proof/green" aot-indexed-release 0 process-aot-indexed-release-ok aot-indexed-release
         run_row "$proof/green" aot-indexed-bad-digest 0 process-aot-indexed-refused-ok aot-indexed-refused
+        exit 0
+    fi
+    if [[ ${7-} == --indexed-pid ]]; then
+        run_row "$proof/red" indexed-sender 91 'committed fork failed on PID reply' indexed-sender-pid
+        run_row "$proof/green" indexed-sender 0 process-indexed-sender-ok indexed-sender-pid
+        run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
+        run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
         exit 0
     fi
     if [[ ${7-} == --indexed-sender ]]; then

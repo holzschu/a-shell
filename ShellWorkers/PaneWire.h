@@ -56,6 +56,9 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)reapChildV1:(NSUUID *)request reply:(void (^)(int, int))reply;
 // Logical IDs are not Darwin PIDs. The adapter must resolve and validate a tty
 // before sending its device identity to foregroundGroupV1.
+// The sender learns this ID while the child is still parked. It may publish
+// the ID to the guest only after the tracked commit has succeeded.
+- (void)reservedChildProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
 - (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;

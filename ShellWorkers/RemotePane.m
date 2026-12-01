@@ -222,6 +222,18 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
     reply([self foregroundGroup:operation device:device group:group]);
 }
+- (void)reservedChildProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    if (!request || (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection)) {
+        reply(-ESRCH);
+        return;
+    }
+    int pid = -ESRCH;
+    @synchronized (self) {
+        BrokerChild *child = self.children[request.UUIDString];
+        if (child.decision == AShellChildPrepared && !child.admissionError) pid = child.process.pid;
+    }
+    reply(pid);
+}
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
     if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
     int pid = -ESRCH;

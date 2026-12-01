@@ -61,17 +61,24 @@ static int submit_indexed_fork(id<AShellSpawnBrokerWire> broker,
         // Release sender duplicates before commit, so they cannot keep a pipe alive.
         for (NSFileHandle *handle in handles) [handle closeFile];
         if (result) return result;
+        // A lost identity reply must not turn a committed fork into a failure.
+        // Fetch the reserved ID before allowing the parked child to run.
+        __block int childPID = -EPIPE;
+        [broker reservedChildProcessIDV1:request reply:^(int value) { childPID = value; }];
+        if (childPID <= 0) return childPID < 0 ? -childPID : EPROTO;
+        // The broker commits a request at most once. Retry a missing reply
+        // using the same request, never by preparing a second child.
         result = EPIPE;
-        [broker commitChildV1:request reply:^(int code) { result = code; }];
+        __block BOOL commitReplied = NO;
+        for (int attempt = 0; attempt < 2 && !commitReplied; attempt++) {
+            [broker commitChildV1:request reply:^(int code) { result = code; commitReplied = YES; }];
+        }
         if (result) {
             [broker childAdmissionV1:request reply:^(int code, int decision) {
                 if (!code && decision == AShellChildCommitted) result = 0;
             }];
         }
         if (result) return result;
-        __block int childPID = 0;
-        [broker childProcessIDV1:request reply:^(int value) { childPID = value; }];
-        if (childPID <= 0) return childPID < 0 ? -childPID : EPIPE;
         *pid = childPID;
         *job = (__bridge_retained void *)child;
         return 0;
