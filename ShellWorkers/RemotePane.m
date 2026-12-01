@@ -8,6 +8,8 @@
 #include <poll.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <stdatomic.h>
+#include <limits.h>
 #include <unistd.h>
 #include <sys/socket.h>
 #include <sys/wait.h>
@@ -58,6 +60,41 @@ static void log_host_library(const char *phase) {
 }
 @end
 
+// Logical IDs never alias a recycled worker PID or an unrelated scope.
+static int reserve_process_id(void) {
+    static atomic_int next = 1;
+    int pid = atomic_load_explicit(&next, memory_order_relaxed);
+    while (pid < INT_MAX) {
+        if (atomic_compare_exchange_weak_explicit(&next, &pid, pid + 1, memory_order_relaxed, memory_order_relaxed)) return pid;
+    }
+    return 0;
+}
+
+@interface LogicalProcess : NSObject
+@property(nonatomic) int pid, parentPID, group, session;
+@property(nonatomic) BOOL admitted;
+@end
+@implementation LogicalProcess
+@end
+
+@interface ProcessDomain : NSObject
+@property(nonatomic, strong, readonly) NSMapTable<NSNumber *, LogicalProcess *> *processes;
+@property(nonatomic) int terminalSession, foregroundGroup;
+@property(nonatomic, strong) NSNumber *terminalDevice;
+- (BOOL)hasGroup:(int)group inSession:(int)session;
+@end
+@implementation ProcessDomain
+- (instancetype)init {
+    if ((self = [super init])) _processes = [NSMapTable strongToWeakObjectsMapTable];
+    return self;
+}
+- (BOOL)hasGroup:(int)group inSession:(int)session {
+    for (LogicalProcess *member in self.processes.objectEnumerator)
+        if (member.admitted && member.group == group && member.session == session) return YES;
+    return NO;
+}
+@end
+
 // A connection owns its descendants; invalidation releases the whole subtree.
 @interface BrokerChild : NSObject
 @property(nonatomic) void *job;
@@ -65,6 +102,7 @@ static void log_host_library(const char *phase) {
 @property(nonatomic) BOOL tracked, dispatchRequested, reaped, exited;
 @property(nonatomic) int admissionError, decision, status, waitStatus;
 @property(nonatomic, strong) NSData *usage;
+@property(nonatomic, strong) LogicalProcess *process;
 @end
 @implementation BrokerChild
 - (void)dealloc { if (_job) { if (_host) ashell_host_pane_release(_job); else ashell_pane_release(_job); } }
@@ -75,13 +113,100 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, weak) NSXPCConnection *leaseConnection;
 @property(nonatomic, strong) NSUUID *leaseRequest;
 @property(nonatomic, copy) int (^claimLease)(void);
+@property(nonatomic, strong) ProcessDomain *processDomain;
+@property(nonatomic, strong) LogicalProcess *process;
 @end
 
 static int remote_pane_start(const char *, const char *, unsigned, unsigned, const char *const *,
-                             ashell_pane_options *, int *, void **, NSUUID *, int (^)(void));
+                             ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *);
 static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
 
 @implementation SpawnBroker
+- (void)ensureProcessDomain {
+    @synchronized (self) {
+        if (self.processDomain) return;
+        int pid = reserve_process_id();
+        if (!pid) return;
+        ProcessDomain *domain = [ProcessDomain new];
+        LogicalProcess *root = [LogicalProcess new];
+        root.pid = root.group = root.session = pid;
+        root.admitted = YES;
+        domain.terminalSession = domain.foregroundGroup = pid;
+        [domain.processes setObject:root forKey:@(pid)];
+        self.process = root;
+        self.processDomain = domain;
+    }
+}
+- (int)processControl:(int)operation target:(int)target value:(int)value {
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    LogicalProcess *caller = self.process;
+    if (!caller) return -EAGAIN;
+    @synchronized (domain) {
+        if (!caller.admitted) return -ESRCH;
+        if (operation == AShellProcessGetPID) return caller.pid;
+        if (operation == AShellProcessGetParentPID) return caller.parentPID;
+        if (operation == AShellProcessSetSID) {
+            if ([domain hasGroup:caller.pid inSession:caller.session]) return -EPERM;
+            caller.session = caller.group = caller.pid;
+            return caller.session;
+        }
+        if (target < 0) return -EINVAL;
+        LogicalProcess *subject = target ? [domain.processes objectForKey:@(target)] : caller;
+        if (!subject.admitted) return -ESRCH;
+        switch (operation) {
+            case AShellProcessGetPGID: return subject.group;
+            case AShellProcessGetSID: return subject.session;
+            case AShellProcessSetPGID: {
+                if (value < 0) return -EINVAL;
+                if (subject != caller && subject.parentPID != caller.pid) return -ESRCH;
+                if (subject.session != caller.session || subject.session == subject.pid) return -EPERM;
+                int group = value ?: subject.pid;
+                if (group != subject.pid && ![domain hasGroup:group inSession:subject.session]) return -EPERM;
+                subject.group = group;
+                return 0;
+            }
+            default: return -EINVAL;
+        }
+    }
+}
+- (int)foregroundGroup:(int)operation device:(uint64_t)device group:(int)group {
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    LogicalProcess *caller = self.process;
+    if (!caller) return -EAGAIN;
+    @synchronized (domain) {
+        if (!caller.admitted || caller.session != domain.terminalSession) return -ENOTTY;
+        NSNumber *identity = @(device);
+        if (domain.terminalDevice && ![domain.terminalDevice isEqual:identity]) return -ENOTTY;
+        if (operation == AShellTTYGetForegroundGroup) {
+            if (group) return -EINVAL;
+            domain.terminalDevice = identity;
+            return domain.foregroundGroup;
+        }
+        if (operation != AShellTTYSetForegroundGroup || group <= 0) return -EINVAL;
+        if (![domain hasGroup:group inSession:caller.session]) return -EPERM;
+        domain.terminalDevice = identity;
+        domain.foregroundGroup = group;
+        return 0;
+    }
+}
+- (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply {
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
+    reply([self processControl:operation target:target value:value]);
+}
+- (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply {
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
+    reply([self foregroundGroup:operation device:device group:group]);
+}
+- (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    int pid = -ESRCH;
+    if (request) @synchronized (self) {
+        BrokerChild *child = self.children[request.UUIDString];
+        if (child.decision == AShellChildCommitted && !child.reaped) pid = child.process.pid;
+    }
+    reply(pid);
+}
 - (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply {
     NSXPCConnection *incoming = NSXPCConnection.currentConnection;
     int (^claim)(void) = self.claimLease;
@@ -142,6 +267,25 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         else self.children[token] = child;
     }
     if (reservation) { reply(reservation, nil, nil); return; }
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    LogicalProcess *caller = self.process;
+    LogicalProcess *process = [LogicalProcess new];
+    @synchronized (domain) {
+        if (caller.admitted) {
+            process.pid = reserve_process_id();
+            process.parentPID = caller.pid;
+            process.group = caller.group;
+            process.session = caller.session;
+            if (process.pid) [domain.processes setObject:process forKey:@(process.pid)];
+        }
+    }
+    if (!process.pid) {
+        @synchronized (self) { child.admissionError = EAGAIN; }
+        reply(EAGAIN, nil, nil);
+        return;
+    }
+    child.process = process;
     __weak SpawnBroker *owner = self;
     __weak BrokerChild *reserved = child;
     int (^claim)(void) = ^int {
@@ -150,6 +294,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         if (!broker || !entry) return ESRCH;
         @synchronized (broker) {
             if (broker.children[token] != entry || !entry.dispatchRequested) return ESRCH;
+            @synchronized (broker.processDomain) { entry.process.admitted = YES; }
             entry.decision = AShellChildCommitted;
             entry.admissionError = 0;
             return 0;
@@ -161,7 +306,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separate};
     if (values) {
         for (NSUInteger i = 0; i < env.count; i++) values[i] = env[i].UTF8String;
-        error = remote_pane_start(command.UTF8String, cwd.fileSystemRepresentation, cols, rows, values, &options, &fd, &job, request, claim);
+        error = remote_pane_start(command.UTF8String, cwd.fileSystemRepresentation, cols, rows, values, &options, &fd, &job, request, claim, domain, process);
         free(values);
     }
     NSFileHandle *output = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
@@ -250,6 +395,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
                 status = consume ? child.waitStatus : child.status;
                 usageData = child.usage;
                 child.reaped = consume;
+                if (consume) @synchronized (self.processDomain) { child.process.admitted = NO; }
             }
         }
     }
@@ -289,7 +435,15 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     BrokerChild *child = [self child:token];
     reply(child ? (child.host ? ashell_host_pane_interrupt : ashell_pane_interrupt)(child.job) : ESRCH);
 }
-- (void)releaseChild:(NSString *)token { @synchronized (self) { [self.children removeObjectForKey:token]; } }
+- (void)releaseChild:(NSString *)token {
+    // Keep the final reference outside the ledger lock while the worker retires.
+    __attribute__((objc_precise_lifetime)) BrokerChild *child;
+    @synchronized (self) {
+        child = self.children[token];
+        @synchronized (self.processDomain) { child.process.admitted = NO; }
+        [self.children removeObjectForKey:token];
+    }
+}
 @end
 
 
@@ -301,7 +455,7 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols, unsig
     return ashell_pane_spawn_ex(command, cwd, cols, rows, envp, &options, fd_out, job_out);
 }
 int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
-    return remote_pane_start(command, cwd, cols, rows, envp, options, fd_out, job_out, nil, nil);
+    return remote_pane_start(command, cwd, cols, rows, envp, options, fd_out, job_out, nil, nil, nil, nil);
 }
 
 static int open_completion_channel(RemotePane *pane) {
@@ -320,7 +474,7 @@ static int open_completion_channel(RemotePane *pane) {
 
 static int remote_pane_start(const char *command, const char *cwd, unsigned cols, unsigned rows,
                              const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out,
-                             NSUUID *request, int (^claim)(void)) {
+                             NSUUID *request, int (^claim)(void), ProcessDomain *domain, LogicalProcess *process) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
@@ -411,6 +565,8 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             lease.leaseConnection = connection;
             lease.leaseRequest = request;
             lease.claimLease = claim;
+            lease.processDomain = domain;
+            lease.process = process;
         }
         pane.connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
         [pane.connection resume];

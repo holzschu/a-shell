@@ -64,6 +64,26 @@ static int check_documents_write(NSURL *documents, NSString *probe) {
 
 static id<AShellSpawnBrokerWire> spawnBroker;
 
+__attribute__((used, visibility("default"))) int ashell_worker_process_control(int operation, int target, int value) {
+    @autoreleasepool {
+        id<AShellSpawnBrokerWire> broker = spawnBroker;
+        if (!broker) return -ENOTSUP;
+        __block int result = -EPIPE;
+        [broker processControlV1:operation target:target value:value reply:^(int status) { result = status; }];
+        return result;
+    }
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_foreground_group(int operation, uint64_t device, int group) {
+    @autoreleasepool {
+        id<AShellSpawnBrokerWire> broker = spawnBroker;
+        if (!broker) return -ENOTSUP;
+        __block int result = -EPIPE;
+        [broker foregroundGroupV1:operation device:device group:group reply:^(int status) { result = status; }];
+        return result;
+    }
+}
+
 // The host owns bookmark names; return a copy for the prompt renderer to free.
 __attribute__((used, visibility("default"))) char *ashell_bookmarked_directory(const char *path) {
     if (!spawnBroker || !path) return NULL;
