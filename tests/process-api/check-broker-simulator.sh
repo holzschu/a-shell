@@ -32,6 +32,9 @@ run_row() {
     shift 4
     home=$(mktemp -d "$row/home.XXXXXXXX")
     mkdir "$home/Documents"
+    if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
+        cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
+    fi
     if [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"

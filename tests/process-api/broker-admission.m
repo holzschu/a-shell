@@ -180,6 +180,17 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
             if (mode != O_RDONLY) assert(write(fd, &byte, 1) == 1);
             assert(close(fd) == 0);
         }
+        if (ios_getenv("ASHELL_FIXTURE_NULL_GUEST")) {
+            void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
+            assert(framework);
+            int (*run)(int, char **, int, const int *, const char *const *, size_t, int) =
+                dlsym(framework, "wasmkit_with_exact_process_grant");
+            char *guestArgs[] = {"wasmkit", "null-guest.wasm", NULL};
+            int guest = open(guestArgs[1], O_RDONLY | O_CLOEXEC);
+            assert(run && guest >= 0);
+            assert(run(2, guestArgs, guest, NULL, NULL, 0, -1) == 0);
+            assert(close(guest) == 0);
+        }
     }
     int inherited = dup(fileno(thread_stdout));
     if (inherited < 0) return 90;
@@ -605,7 +616,11 @@ int main(int argc, char **argv) {
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
         if (simulateExecutorDeath) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
-        if (nullDevice) [environment addObject:@"ASHELL_FIXTURE_NULL_DEVICE=1"];
+        if (nullDevice) {
+            [environment addObject:@"ASHELL_FIXTURE_NULL_DEVICE=1"];
+            if ([[NSFileManager defaultManager] fileExistsAtPath:[cwd stringByAppendingPathComponent:@"null-guest.wasm"]])
+                [environment addObject:@"ASHELL_FIXTURE_NULL_GUEST=1"];
+        }
         [initial prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd env:environment
                            cols:80 rows:24 tty:NO separateStderr:YES reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) {
             code = result; output = stream; errors = stderrStream;
