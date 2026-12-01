@@ -243,6 +243,15 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     }
     reply(pid);
 }
+- (void)openNullDeviceV1:(int)access reply:(void (^)(int, NSFileHandle *))reply {
+    NSXPCConnection *incoming = NSXPCConnection.currentConnection;
+    if (!incoming || incoming != self.leaseConnection || !self.leaseRequest) { reply(ESRCH, nil); return; }
+    if (access != O_RDONLY && access != O_WRONLY && access != O_RDWR) { reply(EINVAL, nil); return; }
+    int fd = open("/dev/null", access | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) { reply(errno, nil); return; }
+    reply(0, [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES]);
+}
+
 - (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply {
     NSXPCConnection *incoming = NSXPCConnection.currentConnection;
     int (^claim)(void) = self.claimLease;

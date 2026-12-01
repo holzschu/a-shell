@@ -47,6 +47,8 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 @protocol AShellSpawnBrokerWire
 // The broker records permission on the connection that owns this worker.
 - (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply;
+// Fixed device; no path or open flags are accepted.
+- (void)openNullDeviceV1:(int)access reply:(void (^)(int, NSFileHandle * _Nullable))reply;
 // A request identifies one admission within this scope. Release retires its receipt.
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
@@ -76,6 +78,7 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 
 static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void) {
     NSXPCInterface *wire = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
+    // NSFileHandle is the declared reply class; no guest-supplied objects enter this selector.
     SEL indexed = @selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:);
     NSSet *strings = [NSSet setWithArray:@[NSArray.class, NSString.class]];
     NSSet *file = [NSSet setWithObject:NSFileHandle.class];

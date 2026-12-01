@@ -121,6 +121,27 @@ static int check_documents_write(NSURL *documents, NSString *probe) {
 
 static id<AShellSpawnBrokerWire> spawnBroker;
 
+__attribute__((used, visibility("default")))
+int herdr_worker_open_null_device(int access, int *opened) {
+    if (!opened) return EINVAL;
+    *opened = -1;
+    @autoreleasepool {
+        id<AShellSpawnBrokerWire> broker = spawnBroker;
+        if (!broker) return ENOTSUP;
+        __block int error = EPIPE;
+        __block int fd = -1;
+        [broker openNullDeviceV1:access reply:^(int status, NSFileHandle *file) {
+            error = status;
+            if (status) return;
+            if (!file) { error = EPROTO; return; }
+            fd = fcntl(file.fileDescriptor, F_DUPFD_CLOEXEC, 0);
+            if (fd < 0) error = errno;
+        }];
+        *opened = fd;
+        return error;
+    }
+}
+
 __attribute__((used, visibility("default"))) int ashell_worker_process_control(int operation, int target, int value) {
     @autoreleasepool {
         id<AShellSpawnBrokerWire> broker = spawnBroker;

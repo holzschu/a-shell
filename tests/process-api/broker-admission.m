@@ -164,6 +164,23 @@ static int check_indexed_sender(BOOL losePID) {
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
+    if (ios_getenv("ASHELL_FIXTURE_NULL_DEVICE")) {
+        int (*openNull)(int, int *) = dlsym(RTLD_DEFAULT, "herdr_worker_open_null_device");
+        assert(openNull);
+        int fd = 99;
+        assert(openNull(O_RDONLY | O_APPEND, &fd) == EINVAL && fd == -1);
+        const int modes[] = {O_RDONLY, O_WRONLY, O_RDWR};
+        for (size_t i = 0; i < sizeof(modes) / sizeof(*modes); ++i) {
+            int mode = modes[i];
+            assert(openNull(mode, &fd) == 0 && fd >= 0);
+            assert((fcntl(fd, F_GETFD) & FD_CLOEXEC) != 0);
+            assert((fcntl(fd, F_GETFL) & O_ACCMODE) == mode);
+            char byte = 'N';
+            if (mode != O_WRONLY) assert(read(fd, &byte, 1) == 0 && byte == 'N');
+            if (mode != O_RDONLY) assert(write(fd, &byte, 1) == 1);
+            assert(close(fd) == 0);
+        }
+    }
     int inherited = dup(fileno(thread_stdout));
     if (inherited < 0) return 90;
     atomic_store(&writer, inherited);
@@ -426,6 +443,7 @@ int main(int argc, char **argv) {
         BOOL aotRefusal = argc == 3 && strcmp(argv[2], "aot-indexed-refused") == 0;
         BOOL aotUnavailable = argc == 3 && strcmp(argv[2], "aot-indexed-unavailable") == 0;
         BOOL aot = aotCommit || aotRelease || aotRefusal || aotUnavailable;
+        bool nullDevice = argc == 3 && strcmp(argv[2], "null-device") == 0;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
@@ -436,7 +454,7 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || hostAOT || indexedSender || indexedCommit || indexedRelease || aot || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || hostAOT || indexedSender || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -514,6 +532,17 @@ int main(int argc, char **argv) {
         NSUUID *request = NSUUID.UUID;
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
+        if (nullDevice) {
+            if (![broker respondsToSelector:@selector(openNullDeviceV1:reply:)]) {
+                puts("lease null-device broker unavailable");
+                return 86;
+            }
+            __block int status = -1;
+            [initial openNullDeviceV1:O_RDONLY reply:^(int result, NSFileHandle *file) {
+                assert(!file); status = result;
+            }];
+            assert(status == ESRCH);
+        }
         if (indexedSender) {
             // Install the reverse broker connection without occupying the fixture's
             // one process-wide native pane slot. The actual child uses that slot.
@@ -576,6 +605,7 @@ int main(int argc, char **argv) {
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
         if (simulateExecutorDeath) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
+        if (nullDevice) [environment addObject:@"ASHELL_FIXTURE_NULL_DEVICE=1"];
         [initial prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd env:environment
                            cols:80 rows:24 tty:NO separateStderr:YES reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) {
             code = result; output = stream; errors = stderrStream;
@@ -730,7 +760,7 @@ int main(int argc, char **argv) {
         assert(read(fd, &byte, 1) == 0);
         assert([[NSData dataWithContentsOfFile:marker] isEqualToData:[NSData dataWithBytes:"B" length:1]]);
         close(fd); close(err);
-        const char *line = "process-broker-admission-ok\n";
+        const char *line = nullDevice ? "process-broker-null-device-ok\n" : "process-broker-admission-ok\n";
         assert(write(STDOUT_FILENO, line, strlen(line)) == (ssize_t)strlen(line));
         // No process is available to kill in the in-process worker fixture.
         _Exit(0);

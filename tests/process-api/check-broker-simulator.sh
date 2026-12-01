@@ -80,6 +80,8 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
     run_row "$proof/red" tracked 0 process-broker-admission-ok
     if [[ ${7-} == --aot-indexed ]]; then
         run_row "$proof/red" aot-indexed-base 0 process-aot-indexed-refused-ok aot-indexed-refused
+        run_row "$proof/red" null-device 86 'lease null-device broker unavailable' null-device
+        run_row "$proof/green" null-device 0 process-broker-null-device-ok null-device
         run_row "$proof/green" tracked 0 process-broker-admission-ok
         run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
         run_row "$proof/green" aot-indexed-release 0 process-aot-indexed-release-ok aot-indexed-release
