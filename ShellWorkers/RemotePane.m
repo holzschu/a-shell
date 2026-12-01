@@ -6,6 +6,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <unistd.h>
@@ -36,6 +37,7 @@ static void log_host_library(const char *phase) {
 @property(atomic) BOOL interrupted;
 @property(atomic) BOOL cancelled;
 @property(atomic) int executorExit; // 0 pending, -1 no wait status, otherwise kernel status + 1
+@property(nonatomic) BOOL terminationAcknowledged; // Protected by @synchronized(pane).
 @property(nonatomic, strong) NSUUID *request;
 @property(nonatomic, strong) NSFileHandle *completionReader;
 @property(nonatomic, strong) NSFileHandle *completionWriter;
@@ -260,6 +262,21 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     BrokerChild *child = token ? [self child:token] : nil;
     if (!child.tracked) { reply(-ECHILD, 0); return; }
     [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
+}
+- (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
+    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    BrokerChild *child = request ? [self child:request.UUIDString] : nil;
+    if (!child.tracked) { reply(ESRCH); return; }
+    RemotePane *pane = (__bridge RemotePane *)child.job;
+    __block int error = ESRCH;
+    @synchronized (pane) {
+        if (!pane.executorExit && !pane.interrupted) {
+            error = EPIPE;
+            [pane.proxy signalPaneV1:request signal:signal reply:^(int result) { error = result; }];
+            if (!error && signal == SIGTERM) pane.terminationAcknowledged = YES;
+        }
+    }
+    reply(error);
 }
 - (void)pollChild:(NSString *)token reply:(void (^)(int, int))reply {
     [self pollChildUsage:token reply:^(int result, int status, NSData *usage) { reply(result, status); }];

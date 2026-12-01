@@ -171,6 +171,29 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 }
 @end
 
+static int signalPipe[2];
+static void record_termination(int signal) {
+    int saved = errno;
+    char byte = (char)signal;
+    if (write(signalPipe[1], &byte, 1) != 1) _Exit(86);
+    errno = saved;
+}
+
+static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
+    __block int code = -1;
+    [broker signalChildV1:request signal:SIGINT reply:^(int result) { code = result; }];
+    assert(code == ENOTSUP);
+    [broker signalChildV1:request signal:SIGTERM reply:^(int result) { code = result; }];
+    assert(code == 0);
+    struct pollfd receipt = {.fd = signalPipe[0], .events = POLLIN};
+    int ready;
+    do { ready = poll(&receipt, 1, 1000); } while (ready == -1 && errno == EINTR);
+    char byte;
+    assert(ready == 1 && read(signalPipe[0], &byte, 1) == 1 && byte == SIGTERM);
+    [broker signalChildV1:request signal:0 reply:^(int result) { code = result; }];
+    assert(code == 0);
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -183,7 +206,14 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
+        assert(argc == 2 || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        if (trackedSignal) {
+            assert(pipe(signalPipe) == 0);
+            struct sigaction handler = { .sa_handler = record_termination };
+            sigemptyset(&handler.sa_mask);
+            assert(sigaction(SIGTERM, &handler, NULL) == 0);
+        }
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -214,6 +244,10 @@ int main(int argc, char **argv) {
         if (!legacy && ![broker respondsToSelector:@selector(prepareChildV1:command:cwd:env:cols:rows:tty:separateStderr:reply:)]) {
             fputs("tracked worker admission unavailable\n", stderr);
             return 88;
+        }
+        if (trackedSignal && ![broker respondsToSelector:@selector(signalChildV1:signal:reply:)]) {
+            fputs("tracked worker signal unavailable\n", stderr);
+            return 87;
         }
         NSXPCListener *listener = listen(owned, broker, @protocol(AShellSpawnBrokerWire));
         NSXPCListener *other = listen(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
@@ -252,7 +286,7 @@ int main(int argc, char **argv) {
         [initial releaseChild:refused.UUIDString];
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
-        if (simulateExecutorDeath) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
+        if (simulateExecutorDeath || trackedSignal) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
         [initial prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd env:environment
                            cols:80 rows:24 tty:NO separateStderr:YES reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) {
             code = result; output = stream; errors = stderrStream;
@@ -286,6 +320,18 @@ int main(int argc, char **argv) {
         assert(code == ESRCH);
         [initial claimPaneCommitV1:request reply:^(int result) { code = result; }];
         assert(code == ESRCH); // Knowing a request does not own the final hop.
+        if (trackedSignal) {
+            [initial signalChildV1:request signal:SIGTERM reply:^(int result) { code = result; }];
+            assert(code == ESRCH); // Prepared is not committed.
+            [initial commitChildV1:request reply:^(int result) { code = result; }];
+            assert(code == 0);
+            [broker_proxy(outsider) signalChildV1:request signal:SIGTERM reply:^(int result) { code = result; }];
+            assert(code == ESRCH);
+            verify_signal(initial, request);
+            puts("process-broker-tracked-signal-ok");
+            fflush(stdout);
+            _Exit(0);
+        }
         if (dropBeforeClaim || invalidCompletion) {
             int refusal = invalidCompletion ? EPROTO : EPIPE;
             [initial commitChildV1:request reply:^(int result) { code = result; }];

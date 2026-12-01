@@ -379,6 +379,20 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
 }
+- (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
+    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    @synchronized (self) {
+        if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
+        // Acknowledge acceptance before signaling this executor, not a PID
+        // supplied by the caller. The observer establishes actual death.
+        reply(0);
+        if (signal == SIGTERM) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            @synchronized (self) {
+                if (self->_pane && [self->_request isEqual:request]) kill(getpid(), SIGTERM);
+            }
+        });
+    }
+}
 - (void)terminate:(void (^)(void))reply {
     // AppExtensionProcess.invalidate releases the host's assertion but permits
     // process reuse. End this dedicated worker even if its command ignores EOF.
