@@ -49,6 +49,8 @@ For broker job events, pass `--indexed-broker-jobs COMMAND_FRAMEWORK IMAGE CHECK
 
 For logical root terminal registration, pass `--logical-root`. The original pane lacks the worker terminal callback and exits 80. The candidate parks the root before dispatch, reads attributes on its input, mutates them, observes the change on its output, and rejects both an unrelated pipe and a known pane descriptor sent over a different connection. Legacy nonterminal spawn and group control must still pass. This mode does not use an installed extension or test keyboard line editing.
 
+Pass `--pane-hup-mask` to check inherited SIGHUP through the prepared worker pane API. The fixture starts a real native command from a thread with SIGHUP blocked. The baseline command exits 84; the logical-terminal candidate exits 0 and a redirected candidate still exits 84. This mode checks the command mask, not delivery on pane close.
+
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
 ## Opt-in indexed Dash worker

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 #import "PaneWire.h"
+#include "NativePane.h"
 #import "ios_system.h"
 #include <assert.h>
 #include <dlfcn.h>
@@ -171,6 +172,11 @@ static int check_indexed_sender(BOOL losePID) {
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
+    if (ios_getenv("ASHELL_FIXTURE_HUP_MASK")) {
+        sigset_t mask;
+        assert(pthread_sigmask(0, NULL, &mask) == 0);
+        return sigismember(&mask, SIGHUP) ? 84 : 0;
+    }
     if (ios_getenv("ASHELL_FIXTURE_TERMINAL")) {
         int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
         if (!control) return 94;
@@ -613,6 +619,8 @@ int main(int argc, char **argv) {
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
+        bool hupMaskTTY = argc == 3 && strcmp(argv[2], "pane-hup-mask") == 0;
+        bool hupMaskRedirected = argc == 3 && strcmp(argv[2], "redirected-hup-mask") == 0;
         BOOL aotPause = argc == 3 && strcmp(argv[2], "aot-indexed-pause-denied") == 0;
         if (aotPause) {
             indexedEntry = dispatch_semaphore_create(0);
@@ -647,7 +655,7 @@ int main(int argc, char **argv) {
             return 85;
         }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || hupMaskTTY || hupMaskRedirected || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -663,6 +671,31 @@ int main(int argc, char **argv) {
         // Do not expose worker entry points to the host's RTLD_DEFAULT lookup.
         void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
         assert(workerImage);
+        if (hupMaskTTY || hupMaskRedirected) {
+            __typeof__(&ashell_worker_pane_prepare) prepare = dlsym(workerImage, "ashell_worker_pane_prepare");
+            __typeof__(&ashell_worker_pane_commit) commit = dlsym(workerImage, "ashell_worker_pane_commit");
+            __typeof__(&ashell_pane_poll) pollPane = dlsym(workerImage, "ashell_pane_poll");
+            __typeof__(&ashell_pane_release) release = dlsym(workerImage, "ashell_pane_release");
+            assert(prepare && commit && pollPane && release);
+            sigset_t blocked, previous;
+            sigemptyset(&blocked);
+            sigaddset(&blocked, SIGHUP);
+            assert(pthread_sigmask(SIG_BLOCK, &blocked, &previous) == 0);
+            const char *env[] = {"ASHELL_FIXTURE_HUP_MASK=1", NULL};
+            ashell_pane_options options = {.size = sizeof(options), .tty = hupMaskTTY};
+            int fd = -1, status = -1, result;
+            void *pane = NULL;
+            assert(prepare("broker-admission-fixture", cwd.fileSystemRepresentation, 80, 24, env, &options, &fd, &pane) == 0);
+            assert(pthread_sigmask(SIG_SETMASK, &previous, NULL) == 0);
+            assert(commit(pane) == 0);
+            while (!(result = pollPane(pane, &status))) usleep(10000);
+            assert(result == 1);
+            release(pane);
+            assert(close(fd) == 0);
+            if (status == 84) puts("native command inherited blocked SIGHUP");
+            else if (!status) puts("logical pane command can receive SIGHUP");
+            return status;
+        }
         NSObject<AShellPaneWire> *(*workerServiceEntry)(void) = dlsym(workerImage, "ashell_worker_service");
         assert(workerServiceEntry);
         NSObject<AShellPaneWire> *service = workerServiceEntry();

@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <poll.h>
+#include <signal.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -620,14 +621,23 @@ static void *run_pane(void *cookie) {
         thread_stdout = job->streams[1];
         thread_stderr = job->streams[2];
         thread_context = job->key;
-        ios_setDirectoryURL([NSURL fileURLWithPath:@(job->cwd) isDirectory:YES]);
-        // The stock setter has no error return; confirm its actual process directory.
         char observed[PATH_MAX];
         int error = 0;
+        if (job->logical_terminal) {
+            // The interactive command must not inherit ExtensionKit's blocked SIGHUP.
+            sigset_t hangup;
+            sigemptyset(&hangup);
+            sigaddset(&hangup, SIGHUP);
+            error = pthread_sigmask(SIG_UNBLOCK, &hangup, NULL);
+        }
         struct stat wanted, actual;
-        if (!getcwd(observed, sizeof(observed))) error = errno;
-        else if (stat(job->cwd, &wanted) || stat(observed, &actual)) error = errno;
-        else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
+        if (!error) {
+            ios_setDirectoryURL([NSURL fileURLWithPath:@(job->cwd) isDirectory:YES]);
+            // The stock setter has no error return; confirm its actual process directory.
+            if (!getcwd(observed, sizeof(observed))) error = errno;
+            else if (stat(job->cwd, &wanted) || stat(observed, &actual)) error = errno;
+            else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
+        }
         if (!error) {
             ios_setWindowSize((int)job->cols, (int)job->rows, job->key);
             pthread_mutex_lock(&job->mutex);
