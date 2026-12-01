@@ -11,45 +11,63 @@
 #include <locale.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <string.h>
 #undef kill
 #include <poll.h>
 
-// ios_system discovers these stock host callbacks with dlsym. Each extension
-// owns one shell; its socket already carries input directly to the command.
-static int (*prepare_indexed_wasmkit)(int, int, void **);
-static void (*release_indexed_wasmkit)(void *);
-static int (*resume_indexed_wasmkit)(int, char **, void *, const ashell_process_descriptor *,
-                                      const char *const *, size_t, int);
+typedef struct {
+    int (*prepare)(int, int, void **);
+    void (*release)(void *);
+    ashell_indexed_run resume;
+} IndexedEngine;
 
+// ios_system dispatches the existing internal pane command. The parked pane
+// associates the preflight state with the matching resume function.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
     const ashell_owned_process_grant *grant = NULL;
-    void *state = ashell_worker_borrow_indexed(&grant);
-    if (!state || !resume_indexed_wasmkit) return 126;
+    ashell_indexed_run resume = NULL;
+    void *state = ashell_worker_borrow_indexed(&grant, &resume);
+    if (!state || !resume) return 126;
     ashell_process_descriptor records[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
     const char *labels[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
     for (size_t i = 0; i < grant->count; i++) {
         records[i] = grant->slots[i].descriptor;
         labels[i] = grant->slots[i].label;
     }
-    return resume_indexed_wasmkit(argc, argv, state, records, labels, grant->count, grant->cwd);
+    return resume(argc, argv, state, records, labels, grant->count, grant->cwd);
 }
 
-static int bind_indexed_wasmkit(void) {
+static IndexedEngine load_indexed_engine(void *framework, const char *prepare, const char *release, const char *resume) {
+    IndexedEngine engine = {dlsym(framework, prepare), dlsym(framework, release), dlsym(framework, resume)};
+    return engine.prepare && engine.release && engine.resume ? engine : (IndexedEngine){0};
+}
+
+static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
+    struct stat info;
+    if (fstat(continuation, &info) < 0) return errno;
+    if (!S_ISREG(info.st_mode)) return ENOEXEC;
+    char magic[4];
+    ssize_t size;
+    do { size = pread(continuation, magic, sizeof(magic), 0); } while (size < 0 && errno == EINTR);
+    if (size < 0) return errno;
+    if (size != (ssize_t)sizeof(magic)) return ENOEXEC;
     static dispatch_once_t once;
+    static IndexedEngine wasmkit, aot;
     dispatch_once(&once, ^{
-        void *image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
-        if (!image) return;
-        int (*prepare)(int, int, void **) = dlsym(image, "ashell_wasmkit_prepare_indexed_fork");
-        void (*release)(void *) = dlsym(image, "ashell_wasmkit_release_indexed_fork");
-        int (*resume)(int, char **, void *, const ashell_process_descriptor *, const char *const *, size_t, int) =
-            dlsym(image, "wasmkit_with_indexed_process_grant");
-        if (!prepare || !release || !resume) { dlclose(image); return; }
-        prepare_indexed_wasmkit = prepare;
-        release_indexed_wasmkit = release;
-        resume_indexed_wasmkit = resume;
+        void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+        if (!framework) return;
+        wasmkit = load_indexed_engine(framework, "ashell_wasmkit_prepare_indexed_fork",
+            "ashell_wasmkit_release_indexed_fork", "wasmkit_with_indexed_process_grant");
+        aot = load_indexed_engine(framework, "ashell_wasm_aot_prepare_indexed_fork",
+            "ashell_wasm_aot_release_indexed_fork", "wasm_aot_with_indexed_process_grant");
+        if (!wasmkit.resume && !aot.resume) { dlclose(framework); return; }
         replaceCommand(@"wasmkit-indexed-root", @"ashell_run_indexed_wasmkit", false);
     });
-    return resume_indexed_wasmkit ? 0 : ENOTSUP;
+    // The held file selects only an engine. Preflight still verifies its full
+    // envelope, image digest, and rewind state before reserving the pane.
+    *engine = memcmp(magic, "ASA1", sizeof(magic)) == 0 ? aot : wasmkit;
+    return engine->resume ? 0 : ENOTSUP;
 }
 
 typedef int (^IndexedPanePreparation)(const char *, const char *const *, ashell_pane_options *, int *, void **);
@@ -290,15 +308,16 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
             if (length != [argument lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return EINVAL;
             remaining -= length + 1;
         }
-        error = bind_indexed_wasmkit();
+        IndexedEngine engine;
+        error = bind_indexed_engine(continuation.fileDescriptor, &engine);
         if (error) return error;
         void *state = NULL;
-        error = prepare_indexed_wasmkit(image.fileDescriptor, continuation.fileDescriptor, &state);
+        error = engine.prepare(image.fileDescriptor, continuation.fileDescriptor, &state);
         if (error) return error;
         if (!state) return EIO;
         error = ashell_worker_pane_prepare_indexed(argv, path, cols, rows, environment, slots, count,
-            workingDirectory, state, release_indexed_wasmkit, options, fd, pane);
-        if (error) release_indexed_wasmkit(state);
+            workingDirectory, state, engine.release, engine.resume, options, fd, pane);
+        if (error) engine.release(state);
         return error;
     } reply:reply];
 }
