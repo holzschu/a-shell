@@ -2,6 +2,7 @@
 #define ASHELL_NATIVE_PANE_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/resource.h>
 
 #ifdef __cplusplus
@@ -10,6 +11,15 @@ extern "C" {
 
 // Keep the public C ABI discoverable in Release builds with hidden visibility.
 #pragma GCC visibility push(default)
+
+#define ASHELL_TERMIOS_SIZE 44
+enum { AShellTTYGetAttributes, AShellTTYSetAttributes, AShellTTYGetGroup, AShellTTYSetGroup };
+// Takes a resolved native descriptor. Group operations return a device identity,
+// not a Darwin process group. Errors are negative Darwin errno values.
+int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device);
+// Set attributes without waiting for output. The caller must have completed
+// tcdrain for a delayed action and checked that its guest is still current.
+int ashell_terminal_set_drained(int fd, int action, void *attributes);
 
 // Host only: how many panes can run at once, so ashell_pane_spawn returns ENOSPC for the next one.
 // The "worker_limit" setting (0 = automatic) or else the device's physical core count,

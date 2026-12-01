@@ -19,6 +19,68 @@
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
 
+// Darwin's native termios has machine-width fields; keep them off the guest wire.
+typedef struct {
+    uint32_t iflag, oflag, cflag, lflag;
+    uint8_t cc[20];
+    uint32_t ispeed, ospeed;
+} TerminalAttributes;
+_Static_assert(sizeof(TerminalAttributes) == ASHELL_TERMIOS_SIZE && NCCS == 20, "termios wire layout");
+
+static int terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device, int drained) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    struct stat info;
+    if (fstat(fd, &info) != 0) return -errno;
+    if (!S_ISCHR(info.st_mode)) return -ENOTTY;
+    struct termios native;
+    if (tcgetattr(fd, &native) != 0) {
+        // Character drivers such as /dev/null can use a different ioctl errno.
+        int error = errno;
+        return error == EINTR || error == EBADF ? -error : -ENOTTY;
+    }
+    if (operation >= AShellTTYGetGroup) {
+        if (!device) return -EFAULT;
+        *device = (uint32_t)info.st_rdev;
+        return 0;
+    }
+    if (!attributes) return -EFAULT;
+    if (operation == AShellTTYGetAttributes) {
+        TerminalAttributes result = {
+            .iflag = native.c_iflag, .oflag = native.c_oflag,
+            .cflag = native.c_cflag, .lflag = native.c_lflag,
+            .ispeed = cfgetispeed(&native), .ospeed = cfgetospeed(&native),
+        };
+        memcpy(result.cc, native.c_cc, sizeof(result.cc));
+        memcpy(attributes, &result, sizeof(result));
+        return 0;
+    }
+    if (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH) return -EINVAL;
+    TerminalAttributes input;
+    memcpy(&input, attributes, sizeof(input));
+    // Darwin does not know the broker's logical groups.
+    if ((native.c_lflag ^ input.lflag) & (ISIG | TOSTOP)) return -ENOTSUP;
+    native.c_iflag = input.iflag;
+    native.c_oflag = input.oflag;
+    native.c_cflag = input.cflag;
+    native.c_lflag = input.lflag;
+    memcpy(native.c_cc, input.cc, sizeof(input.cc));
+    if (cfsetispeed(&native, input.ispeed) || cfsetospeed(&native, input.ospeed)) return -errno;
+    if (drained) {
+        if (value == TCSAFLUSH && tcflush(fd, TCIFLUSH) != 0) return -errno;
+        value = TCSANOW;
+    }
+    return tcsetattr(fd, value, &native) == 0 ? 0 : -errno;
+}
+
+__attribute__((used, visibility("default")))
+int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device) {
+    return terminal_attributes(fd, operation, value, attributes, device, 0);
+}
+
+int ashell_terminal_set_drained(int fd, int action, void *attributes) {
+    return terminal_attributes(fd, AShellTTYSetAttributes, action, attributes, NULL, 1);
+}
+
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
 // Stock explicit-PID setter avoids the libc setenv fallback for the parent PID.
