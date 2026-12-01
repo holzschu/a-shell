@@ -140,7 +140,8 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant) {
 }
 #endif
 
-__attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
+// ios_system owns the Dash entry point and calls this pane-local mirror.
+__attribute__((used, visibility("default"))) int herdr_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || ios_getContext() != job->key) return 0;
     return atomic_exchange(&foreground_command_pid, pid);
