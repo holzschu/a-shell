@@ -114,6 +114,7 @@ typedef struct {
     ashell_owned_process_grant indexed_grant;
     void *indexed_state;
     void (*release_indexed)(void *);
+    ashell_indexed_run run_indexed;
     unsigned cols, rows;
     struct pane_input_relay *input_relay;
 } pane_job;
@@ -127,15 +128,17 @@ static _Atomic(pane_job *) foreground_pane;
 static _Atomic int foreground_command_pid;
 
 #ifndef ASHELL_HOST_PANE
-void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant) {
-    if (!grant) return NULL;
+void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
+    if (!grant || !run) return NULL;
     *grant = NULL;
+    *run = NULL;
     bool (*is_registered_root)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
     // The typed root's runner owns the pane reference until ios_waitpid.
     if (!is_registered_root || !is_registered_root()) return NULL;
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || !job->indexed_state || ios_getContext() != job->key) return NULL;
     *grant = &job->indexed_grant;
+    *run = job->run_indexed;
     return job->indexed_state;
 }
 #endif
@@ -947,11 +950,11 @@ int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned co
 
 int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
     unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
-    int working_directory, void *state, void (*release_state)(void *), ashell_pane_options *options,
-    int *fd_out, void **job_out) {
+    int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
+    ashell_pane_options *options, int *fd_out, void **job_out) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
-    if (!state || !release_state) return EINVAL;
+    if (!state || !release_state || !run) return EINVAL;
     indexed_preparation indexed = {argv, slots, count, working_directory};
     int error = spawn_pane("wasmkit-indexed-root", cwd, cols, rows, envp, options, fd_out, job_out, PANE_PARKED, &indexed);
     if (error) return error;
@@ -961,6 +964,7 @@ int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd,
     pthread_mutex_lock(&job->mutex);
     job->indexed_state = state;
     job->release_indexed = release_state;
+    job->run_indexed = run;
     pthread_mutex_unlock(&job->mutex);
     return 0;
 }

@@ -16,6 +16,27 @@
 #include <termios.h>
 #include <sys/wait.h>
 
+// The Simulator loads both the host and the worker into one process. Give
+// their private receipt classes different Objective-C runtime names.
+#define BrokerRemoteChild HostIndexedChild
+#include "IndexedForkSender.h"
+#undef BrokerRemoteChild
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, int continuation, void **job, int *pid) {
+    return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
+    return reap_indexed_fork(job, status);
+}
+
+__attribute__((used, visibility("default"))) void ashell_worker_release_indexed_fork(void *job) {
+    release_indexed_fork(job);
+}
+
 extern void ashell_extension_connect(const char *, void (^)(NSXPCConnection *, NSError *));
 extern void ashell_extension_disconnect(NSXPCConnection *);
 extern int ashell_extension_observe(NSXPCConnection *, pid_t, void (^)(int));
@@ -340,6 +361,18 @@ static NSData *terminal_identity(int fd) {
     if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
     reply([self foregroundGroup:operation device:device group:group]);
 }
+- (void)reservedChildProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    if (!request || (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection)) {
+        reply(-ESRCH);
+        return;
+    }
+    int pid = -ESRCH;
+    @synchronized (self) {
+        BrokerChild *child = self.children[request.UUIDString];
+        if (child.decision == AShellChildPrepared && !child.admissionError) pid = child.process.pid;
+    }
+    reply(pid);
+}
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
     if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
     int pid = -ESRCH;
@@ -349,6 +382,15 @@ static NSData *terminal_identity(int fd) {
     }
     reply(pid);
 }
+- (void)openNullDeviceV1:(int)access reply:(void (^)(int, NSFileHandle *))reply {
+    NSXPCConnection *incoming = NSXPCConnection.currentConnection;
+    if (!incoming || incoming != self.leaseConnection || !self.leaseRequest) { reply(ESRCH, nil); return; }
+    if (access != O_RDONLY && access != O_WRONLY && access != O_RDWR) { reply(EINVAL, nil); return; }
+    int fd = open("/dev/null", access | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) { reply(errno, nil); return; }
+    reply(0, [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES]);
+}
+
 - (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply {
     NSXPCConnection *incoming = NSXPCConnection.currentConnection;
     int (^claim)(void) = self.claimLease;

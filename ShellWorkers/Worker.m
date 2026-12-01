@@ -14,13 +14,15 @@
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
+#include <string.h>
 #undef kill
 #include <poll.h>
 
-// ios_system discovers these stock host callbacks with dlsym. Each extension
-// owns one shell; its socket already carries input directly to the command.
-static int (*prepare_indexed_wasmkit)(int, int, void **);
-static void (*release_indexed_wasmkit)(void *);
+typedef struct {
+    int (*prepare)(int, int, void **);
+    void (*release)(void *);
+    ashell_indexed_run resume;
+} IndexedEngine;
 
 static pthread_mutex_t guestJobLock = PTHREAD_MUTEX_INITIALIZER;
 static pthread_cond_t guestJobResume = PTHREAD_COND_INITIALIZER;
@@ -57,38 +59,53 @@ static BOOL resumeGuest(void) {
     pthread_mutex_unlock(&guestJobLock);
     return wasParked;
 }
-static int (*resume_indexed_wasmkit)(int, char **, void *, const ashell_process_descriptor *,
-                                      const char *const *, size_t, int);
 
+// ios_system dispatches the existing internal pane command. The parked pane
+// associates the preflight state with the matching resume function.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
     const ashell_owned_process_grant *grant = NULL;
-    void *state = ashell_worker_borrow_indexed(&grant);
-    if (!state || !resume_indexed_wasmkit) return 126;
+    ashell_indexed_run resume = NULL;
+    void *state = ashell_worker_borrow_indexed(&grant, &resume);
+    if (!state || !resume) return 126;
     ashell_process_descriptor records[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
     const char *labels[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
     for (size_t i = 0; i < grant->count; i++) {
         records[i] = grant->slots[i].descriptor;
         labels[i] = grant->slots[i].label;
     }
-    return resume_indexed_wasmkit(argc, argv, state, records, labels, grant->count, grant->cwd);
+    return resume(argc, argv, state, records, labels, grant->count, grant->cwd);
 }
 
-static int bind_indexed_wasmkit(void) {
+static IndexedEngine load_indexed_engine(void *framework, const char *prepare, const char *release, const char *resume) {
+    IndexedEngine engine = {dlsym(framework, prepare), dlsym(framework, release), dlsym(framework, resume)};
+    return engine.prepare && engine.release && engine.resume ? engine : (IndexedEngine){0};
+}
+
+static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
+    struct stat info;
+    if (fstat(continuation, &info) < 0) return errno;
+    if (!S_ISREG(info.st_mode)) return ENOEXEC;
+    char magic[4];
+    ssize_t size;
+    do { size = pread(continuation, magic, sizeof(magic), 0); } while (size < 0 && errno == EINTR);
+    if (size < 0) return errno;
+    if (size != (ssize_t)sizeof(magic)) return ENOEXEC;
     static dispatch_once_t once;
+    static IndexedEngine wasmkit, aot;
     dispatch_once(&once, ^{
-        void *image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
-        if (!image) return;
-        int (*prepare)(int, int, void **) = dlsym(image, "ashell_wasmkit_prepare_indexed_fork");
-        void (*release)(void *) = dlsym(image, "ashell_wasmkit_release_indexed_fork");
-        int (*resume)(int, char **, void *, const ashell_process_descriptor *, const char *const *, size_t, int) =
-            dlsym(image, "wasmkit_with_indexed_process_grant");
-        if (!prepare || !release || !resume) { dlclose(image); return; }
-        prepare_indexed_wasmkit = prepare;
-        release_indexed_wasmkit = release;
-        resume_indexed_wasmkit = resume;
+        void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+        if (!framework) return;
+        wasmkit = load_indexed_engine(framework, "ashell_wasmkit_prepare_indexed_fork",
+            "ashell_wasmkit_release_indexed_fork", "wasmkit_with_indexed_process_grant");
+        aot = load_indexed_engine(framework, "ashell_wasm_aot_prepare_indexed_fork",
+            "ashell_wasm_aot_release_indexed_fork", "wasm_aot_with_indexed_process_grant");
+        if (!wasmkit.resume && !aot.resume) { dlclose(framework); return; }
         replaceCommand(@"wasmkit-indexed-root", @"ashell_run_indexed_wasmkit", false);
     });
-    return resume_indexed_wasmkit ? 0 : ENOTSUP;
+    // The held file selects only an engine. Preflight still verifies its full
+    // envelope, image digest, and rewind state before reserving the pane.
+    *engine = memcmp(magic, "ASA1", sizeof(magic)) == 0 ? aot : wasmkit;
+    return engine->resume ? 0 : ENOTSUP;
 }
 
 typedef int (^IndexedPanePreparation)(const char *, const char *const *, ashell_pane_options *, int *, void **);
@@ -166,6 +183,27 @@ int ashell_worker_native_terminal_control(int fd, int operation, int value, stru
     return result;
 }
 
+__attribute__((used, visibility("default")))
+int herdr_worker_open_null_device(int access, int *opened) {
+    if (!opened) return EINVAL;
+    *opened = -1;
+    @autoreleasepool {
+        id<AShellSpawnBrokerWire> broker = spawnBroker;
+        if (!broker) return ENOTSUP;
+        __block int error = EPIPE;
+        __block int fd = -1;
+        [broker openNullDeviceV1:access reply:^(int status, NSFileHandle *file) {
+            error = status;
+            if (status) return;
+            if (!file) { error = EPROTO; return; }
+            fd = fcntl(file.fileDescriptor, F_DUPFD_CLOEXEC, 0);
+            if (fd < 0) error = errno;
+        }];
+        *opened = fd;
+        return error;
+    }
+}
+
 __attribute__((used, visibility("default"))) int ashell_worker_process_control(int operation, int target, int value) {
     @autoreleasepool {
         id<AShellSpawnBrokerWire> broker = spawnBroker;
@@ -193,15 +231,22 @@ __attribute__((used, visibility("default"))) char *ashell_bookmarked_directory(c
     [spawnBroker bookmarkedDirectory:@(path) reply:^(NSString *value) { display = value; }];
     return display ? strdup(display.UTF8String) : NULL;
 }
-@interface BrokerRemoteChild : NSObject
-@property(nonatomic, strong) id<AShellSpawnBrokerWire> broker;
-@property(nonatomic, copy) NSString *token;
-@property(nonatomic, strong) NSFileHandle *output;
-@property(nonatomic, strong) NSFileHandle *errors;
-@end
-@implementation BrokerRemoteChild
-- (void)dealloc { if (_token) [_broker releaseChild:_token]; }
-@end
+#include "IndexedForkSender.h"
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, int continuation, void **job, int *pid) {
+    return submit_indexed_fork(spawnBroker, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
+    return reap_indexed_fork(job, status);
+}
+
+__attribute__((used, visibility("default"))) void ashell_worker_release_indexed_fork(void *job) {
+    release_indexed_fork(job);
+}
 
 static int broker_spawn(BOOL host, const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
     if (fd_out) *fd_out = -1;
@@ -355,15 +400,16 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
             if (length != [argument lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return EINVAL;
             remaining -= length + 1;
         }
-        error = bind_indexed_wasmkit();
+        IndexedEngine engine;
+        error = bind_indexed_engine(continuation.fileDescriptor, &engine);
         if (error) return error;
         void *state = NULL;
-        error = prepare_indexed_wasmkit(image.fileDescriptor, continuation.fileDescriptor, &state);
+        error = engine.prepare(image.fileDescriptor, continuation.fileDescriptor, &state);
         if (error) return error;
         if (!state) return EIO;
         error = ashell_worker_pane_prepare_indexed(argv, path, cols, rows, environment, slots, count,
-            workingDirectory, state, release_indexed_wasmkit, options, fd, pane);
-        if (error) release_indexed_wasmkit(state);
+            workingDirectory, state, engine.release, engine.resume, options, fd, pane);
+        if (error) engine.release(state);
         return error;
     } reply:reply];
 }
@@ -420,11 +466,15 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     // The host's directory bookmark does not grant its tmp directory. Keep the
     // extension's stock Foundation/libc temp domain in both environment views.
     NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithCapacity:env.count + 6];
-    for (NSString *value in env)
+    for (NSString *value in env) {
+        // ios_system synthesizes these from the new pane's session. A
+        // forwarded copy would duplicate the keys in environmentAsArray().
+        if (indexed && ([value hasPrefix:@"ROWS="] || [value hasPrefix:@"PWD="])) continue;
         if (![value hasPrefix:@"ASHELL_REQUIRED_APP_GROUP="] && ![value hasPrefix:@"TMPDIR="] && ![value hasPrefix:@"HOME="] &&
             ![value hasPrefix:@"ASHELL_WORKER_PID="] && ![value hasPrefix:@"ASHELL_WORKER_ROOT_PID="] &&
             ![value hasPrefix:@"ASHELL_IOS_PTY="] && ![value hasPrefix:@"LC_CTYPE="] &&
             ![value hasPrefix:@"ASHELL_IOS_SOCKET_INPUT="]) [environment addObject:value];
+    }
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
     // A home-root bookmark can resolve relative to the extension's own home.
     // Documents retains the host path; nested spawns need that same host HOME.
