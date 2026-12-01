@@ -131,7 +131,7 @@ function prompt(string) {
 
 // ashell_v1 process imports use the Preview 1 errno numbering.
 function processImports(wasi, memory, env) {
-	const errno = { tooBig: 1, badFD: 8, fault: 21, encoding: 25, invalid: 28, io: 29, tooManyFDs: 33, notSupported: 58 };
+	const errno = { tooBig: 1, badFD: 8, fault: 21, encoding: 25, invalid: 28, io: 29, tooManyFDs: 33, notSupported: 58, notTTY: 59 };
 	const ioLimit = 4096;
 	const standardStreams = new Map([0, 1, 2].map(fd => [wasi.FD_MAP.get(fd), fd]));
 	const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
@@ -295,6 +295,32 @@ function processImports(wasi, memory, env) {
 					streams: childStreams(view, actions, actionCount),
 				});
 				if (result === 0) view.setInt32(child >>> 0, pid, true);
+				return result;
+			} catch (error) {
+				return Number.isInteger(error) ? error : -errno.io;
+			}
+		},
+		process_tty(operation, fd, value, pointer) {
+			if (operation < 0 || operation > 3) return -errno.invalid;
+			const entry = wasi.FD_MAP.get(fd >>> 0);
+			if (!entry) return -errno.badFD;
+			const handle = entry.pipeHandle ?? standardStreams.get(entry);
+			if (handle === undefined) return -errno.notTTY;
+			try {
+				let bytes, data;
+				if (operation < 2) {
+					if (!pointer) return -errno.fault;
+					const view = viewAt(pointer, 44);
+					bytes = new Uint8Array(view.buffer, pointer >>> 0, 44);
+					if (operation === 1) data = btoa(String.fromCharCode(...bytes));
+				}
+				const [status, result, encoded] = request({ op: 'tty', fd: handle, operation, value, data });
+				if (status !== 0) return status;
+				if (operation === 0) {
+					const output = atob(encoded);
+					if (output.length !== bytes.length) return -errno.io;
+					for (let i = 0; i < bytes.length; i++) bytes[i] = output.charCodeAt(i);
+				}
 				return result;
 			} catch (error) {
 				return Number.isInteger(error) ? error : -errno.io;

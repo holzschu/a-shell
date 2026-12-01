@@ -4,6 +4,7 @@
 
 #import "KBWebViewBase.h"
 #import "../ShellWorkers/PaneWire.h"
+#include "../ShellWorkers/NativePane.h"
 #include <errno.h>
 #include <sys/types.h>
 
