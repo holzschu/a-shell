@@ -60,6 +60,12 @@ int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned co
                                int *fd_out, void **job_out);
 // Commit is idempotent for a prepared job, including after it exits.
 int ashell_worker_pane_commit(void *job);
+// A commit may transfer a Unix datagram sender. The runner consumes it on every path.
+typedef struct ashell_pane_completion {
+    int result, status, usage_available;
+    struct rusage usage;
+} ashell_pane_completion;
+int ashell_worker_pane_commit_reporting(void *job, int writer);
 
 // Returns 0 running, 1 exited (writes final command status), or -errno.
 // Repeated polling after exit preserves status. Drain the returned fd to EOF independently.
