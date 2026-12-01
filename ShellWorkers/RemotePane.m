@@ -8,7 +8,6 @@
 #include <poll.h>
 #include <stdatomic.h>
 #include <stdbool.h>
-#include <stdatomic.h>
 #include <limits.h>
 #include <unistd.h>
 #include <sys/socket.h>
@@ -200,6 +199,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     reply([self foregroundGroup:operation device:device group:group]);
 }
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
     int pid = -ESRCH;
     if (request) @synchronized (self) {
         BrokerChild *child = self.children[request.UUIDString];
@@ -285,7 +285,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         reply(EAGAIN, nil, nil);
         return;
     }
-    child.process = process;
+    @synchronized (self) { child.process = process; }
     __weak SpawnBroker *owner = self;
     __weak BrokerChild *reserved = child;
     int (^claim)(void) = ^int {
