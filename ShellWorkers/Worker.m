@@ -47,6 +47,7 @@ static int bind_indexed_wasmkit(void) {
         prepare_indexed_wasmkit = prepare;
         release_indexed_wasmkit = release;
         resume_indexed_wasmkit = resume;
+        replaceCommand(@"wasmkit-indexed-root", @"ashell_run_indexed_wasmkit", false);
     });
     return resume_indexed_wasmkit ? 0 : ENOTSUP;
 }
@@ -295,7 +296,6 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         error = prepare_indexed_wasmkit(image.fileDescriptor, continuation.fileDescriptor, &state);
         if (error) return error;
         if (!state) return EIO;
-        replaceCommand(@"wasmkit-indexed-root", @"ashell_run_indexed_wasmkit", false);
         error = ashell_worker_pane_prepare_indexed(argv, path, cols, rows, environment, slots, count,
             workingDirectory, state, release_indexed_wasmkit, options, fd, pane);
         if (error) release_indexed_wasmkit(state);

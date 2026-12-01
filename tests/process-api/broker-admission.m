@@ -283,11 +283,15 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
     }];
     if (code) fprintf(stderr, "indexed prepare: %s (%d)\n", strerror(code), code);
     assert(code == 0);
+    // Close the sender's duplicate so EOF observes worker grant lifetime.
+    for (NSFileHandle *handle in handles) [handle closeFile];
     [broker childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
     assert(code == 0 && decision == AShellChildPrepared);
     struct pollfd readable = {channel[0], POLLIN, 0};
-    assert(poll(&readable, 1, 0) == 0);
+    assert(poll(&readable, 1, 500) == 0);
     assert(ftruncate(image.fileDescriptor, 0) == 0 && ftruncate(continuation.fileDescriptor, 0) == 0);
+    [image closeFile];
+    [continuation closeFile];
     if (commit) {
         [broker commitChildV1:request reply:^(int result) { code = result; }];
         assert(code == 0);
@@ -305,8 +309,25 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
     [broker releaseChild:request.UUIDString];
     [broker childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
     assert(code == ESRCH && decision == 0);
-    assert(!(poll(&readable, 1, 0) == 1 && (readable.revents & POLLIN)));
-    close(channel[0]);
+    char extra;
+    assert(poll(&readable, 1, 2000) == 1 && (readable.revents & POLLHUP));
+    assert(read(channel[0], &extra, 1) == 0 && close(channel[0]) == 0);
+    if (!commit) {
+        NSUUID *ordinary = NSUUID.UUID;
+        [broker prepareChildV1:ordinary command:@"wasmkit-indexed-root" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home]] cols:80 rows:24 tty:NO separateStderr:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+            code = result;
+            assert(output && !errors);
+        }];
+        assert(code == 0);
+        [broker commitChildV1:ordinary reply:^(int result) { code = result; }];
+        assert(code == 0);
+        do {
+            [broker reapChildV1:ordinary reply:^(int result, int waitStatus) { code = result; status = waitStatus; }];
+            if (!code) usleep(10000);
+        } while (!code);
+        assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 126);
+        [broker releaseChild:ordinary.UUIDString];
+    }
     puts(commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
 }
 
