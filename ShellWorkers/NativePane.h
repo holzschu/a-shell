@@ -53,6 +53,14 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                          const char *const *envp, ashell_pane_options *options,
                          int *fd_out, void **job_out);
 
+// Worker-local: prepare without reserving a PID or running the command.
+// The stream and job have the same ownership rules as ashell_pane_spawn_ex.
+int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
+                               unsigned rows, const char *const *envp, ashell_pane_options *options,
+                               int *fd_out, void **job_out);
+// Commit is idempotent for a prepared job, including after it exits.
+int ashell_worker_pane_commit(void *job);
+
 // Returns 0 running, 1 exited (writes final command status), or -errno.
 // Repeated polling after exit preserves status. Drain the returned fd to EOF independently.
 // A cleanup/restore error returns -errno after completion instead of hiding the failure.
@@ -70,7 +78,8 @@ int ashell_pane_resize(void *job, unsigned cols, unsigned rows);
 // Half-close socket stdin while keeping output open. Repeated calls are harmless.
 int ashell_pane_close_stdin(void *job);
 // Host cancellation terminates the entire worker process. The worker-local
-// adapter returns ENOTSUP while running; interrupt targets only its foreground command.
+// adapter aborts a prepared pane and returns ENOTSUP while running;
+// interrupt targets only its foreground command.
 int ashell_pane_cancel(void *job);
 // Interrupt a cooked foreground command; ENOTSUP means forward ETX to the TUI/editor.
 int ashell_pane_interrupt(void *job);
