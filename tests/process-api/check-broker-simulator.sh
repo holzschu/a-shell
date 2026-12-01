@@ -3,7 +3,7 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
+      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
     printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
     exit 2
@@ -134,7 +134,7 @@ if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
-if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
+if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-receipt-poll || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     if [[ ${7-} == --aot-indexed ]]; then
         run_row "$proof/green" aot-indexed-unavailable 0 process-aot-indexed-refused-ok aot-indexed-unavailable
@@ -151,6 +151,11 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
         run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
         run_row "$proof/green" aot-indexed-release 0 process-aot-indexed-release-ok aot-indexed-release
         run_row "$proof/green" aot-indexed-bad-digest 0 process-aot-indexed-refused-ok aot-indexed-refused
+        exit 0
+    fi
+    if [[ ${7-} == --indexed-receipt-poll ]]; then
+        run_row "$proof/red" indexed-receipt-poll 109 'indexed worker receipt poll unavailable' indexed-receipt-poll
+        run_row "$proof/green" indexed-receipt-poll 0 process-indexed-receipt-poll-ok indexed-receipt-poll
         exit 0
     fi
     if [[ ${7-} == --indexed-pid ]]; then

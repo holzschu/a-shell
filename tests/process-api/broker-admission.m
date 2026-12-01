@@ -125,16 +125,18 @@ static NSXPCConnection *connect_broker(NSXPCListener *listener) {
 }
 @end
 
-static int check_indexed_sender(BOOL losePID) {
+static int check_indexed_sender(BOOL losePID, BOOL pollReceipt) {
     // Host and extension export the same command ABI in different products.
     // Resolve the extension's entry points explicitly in the co-process fixture.
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
     assert(worker);
     int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *, size_t, int, int, int, void **, int *) = dlsym(worker, "ashell_worker_submit_indexed_fork");
     int (*reap)(void *, int *) = dlsym(worker, "ashell_worker_reap_indexed_fork");
+    int (*pollExit)(void *, int *) = dlsym(worker, "ashell_worker_poll_indexed_fork");
     void (*release)(void *) = dlsym(worker, "ashell_worker_release_indexed_fork");
     dlclose(worker);
     if (!submit || !reap || !release) { puts("indexed worker sender unavailable"); return 87; }
+    if (pollReceipt && !pollExit) { puts("indexed worker receipt poll unavailable"); return 109; }
     char cwd[PATH_MAX], imagePath[PATH_MAX], checkpointPath[PATH_MAX];
     const char *home = getenv("ASHELL_FIXTURE_HOME");
     assert(home && getcwd(cwd, sizeof(cwd)));
@@ -157,6 +159,21 @@ static int check_indexed_sender(BOOL losePID) {
     struct pollfd readEnd = {pipeFD[0], POLLIN, 0};
     char byte;
     assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 1 && byte == 'P');
+    if (pollReceipt) {
+        assert(pollExit(NULL, &status) == -EINVAL && pollExit(job, NULL) == -EINVAL);
+        for (unsigned i = 0; i < 300 && !(error = pollExit(job, &status)); ++i) usleep(10000);
+        assert(error == 1 && status == 110);
+        status = -1;
+        assert(pollExit(job, &status) == 1 && status == 110);
+        status = -1;
+        assert(reap(job, &status) == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 110);
+        status = -1;
+        assert(pollExit(job, &status) == -ESRCH && status == -1);
+        assert(reap(job, &status) == -ECHILD && status == -1);
+        release(job);
+        assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 0 && close(pipeFD[0]) == 0);
+        return 0;
+    }
     do {
         error = reap(job, &status);
         if (!error) usleep(10000);
@@ -599,7 +616,8 @@ int main(int argc, char **argv) {
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
-        BOOL indexedSender = losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
+        BOOL pollReceipt = argc == 3 && strcmp(argv[2], "indexed-receipt-poll") == 0;
+        BOOL indexedSender = losePID || pollReceipt || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         int brokerJobs = NoBrokerJobs;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0) brokerJobs = ConsumeStop;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-peek") == 0) brokerJobs = PeekStop;
@@ -769,8 +787,8 @@ int main(int argc, char **argv) {
             assert(admission == EINVAL);
             assert(setenv("ASHELL_FIXTURE_HOME", home.fileSystemRepresentation, 1) == 0);
             assert(chdir(cwd.fileSystemRepresentation) == 0);
-            int code = check_indexed_sender(losePID);
-            if (!code) puts("process-indexed-sender-ok");
+            int code = check_indexed_sender(losePID, pollReceipt);
+            if (!code) puts(pollReceipt ? "process-indexed-receipt-poll-ok" : "process-indexed-sender-ok");
             return code;
         }
         if (indexedCommit || indexedRelease || aot) {

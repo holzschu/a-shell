@@ -29,6 +29,10 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
     return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
 }
 
+__attribute__((used, visibility("default"))) int ashell_worker_poll_indexed_fork(void *job, int *status) {
+    return poll_indexed_fork(job, status);
+}
+
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
     return reap_indexed_fork(job, status);
 }
