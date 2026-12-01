@@ -381,16 +381,17 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
 }
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
     if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
     @synchronized (self) {
         if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
-        // Acknowledge acceptance before signaling this executor, not a PID
-        // supplied by the caller. The observer establishes actual death.
+        if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
+        // Queue the reply before allowing SIGTERM to stop this executor.
         reply(0);
-        if (signal == SIGTERM) dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        if (signal == SIGTERM) [connection scheduleSendBarrierBlock:^{
             @synchronized (self) {
                 if (self->_pane && [self->_request isEqual:request]) kill(getpid(), SIGTERM);
             }
-        });
+        }];
     }
 }
 - (void)terminate:(void (^)(void))reply {

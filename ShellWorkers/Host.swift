@@ -151,7 +151,7 @@ final class ShellWorkerPool {
                     case .launching: return
                     }
                     cancel?(false)
-                    onExit?(status ?? -1)
+                    onExit?(status ?? Int32(AShellExecutorDeathWithoutStatus))
                     connection.invalidate()
                     process.invalidate()
                     self.slots.removeValue(forKey: key)
@@ -169,7 +169,7 @@ final class ShellWorkerPool {
                     let exit = try ExecutorExitWatch(pid: pid, onExit: finish)
                     slots[key] = .connected(generation, process, connection, { expired in
                         exit.cancel()
-                        if expired { onExit?(-1) }
+                        if expired { onExit?(Int32(AShellExecutorObservationExpired)) }
                     })
                     exit.start()
                     registered(0)

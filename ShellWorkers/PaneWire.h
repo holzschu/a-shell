@@ -19,6 +19,9 @@
 
 NSObject<AShellPaneWire> *ashell_worker_service(void);
 
+// The observer returns a raw status or one of these distinct outcomes.
+enum { AShellExecutorDeathWithoutStatus = -1, AShellExecutorObservationExpired = -2 };
+
 // Committed records permission to run. Losing the lease before the runner
 // receives it can leave no command effects and no reportable wait status.
 enum { AShellChildPrepared = 1, AShellChildCommitted = 2 };
