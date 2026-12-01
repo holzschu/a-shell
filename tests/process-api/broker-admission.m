@@ -2,6 +2,7 @@
 #import "PaneWire.h"
 #import "ios_system.h"
 #include <assert.h>
+#include <dlfcn.h>
 #include <signal.h>
 #include <poll.h>
 #include <stdatomic.h>
@@ -82,6 +83,17 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
     atomic_store(&writer, inherited);
     int fd = open("worker-entered", O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0 || write(fd, "B", 1) != 1 || close(fd)) return 90;
+    if (ios_getenv("ASHELL_FIXTURE_GROUPS")) {
+        char byte;
+        if (read(fileno(thread_stdin), &byte, 1) != 1) return 91;
+        int (*control)(int, int, int) = dlsym(RTLD_DEFAULT, "ashell_worker_process_control");
+        int (*terminal)(int, uint64_t, int) = dlsym(RTLD_DEFAULT, "ashell_worker_foreground_group");
+        if (!control || !terminal) return 92;
+        int pid = control(AShellProcessGetPID, 0, 0);
+        if (pid <= 0 || control(AShellProcessGetPGID, 0, 0) != pid ||
+            terminal(AShellTTYGetForegroundGroup, UINT64_C(0x100000003), 0) != pid ||
+            control(AShellProcessSetSID, 0, 0) != -EPERM) return 93;
+    }
     if (ios_getenv("ASHELL_FIXTURE_HOLD_EXIT")) {
         char byte;
         if (read(fileno(thread_stdin), &byte, 1) != 1) return 91;
@@ -171,10 +183,64 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 }
 @end
 
+static void check_groups(id<AShellSpawnBrokerWire> broker, id<AShellSpawnBrokerWire> foreign, NSString *home, NSString *cwd) {
+    const uint64_t device = UINT64_C(0x100000003);
+    __block int root, result, child;
+    [broker processControlV1:AShellProcessGetPID target:0 value:0 reply:^(int status) { root = status; }];
+    assert(root > 0);
+    [broker foregroundGroupV1:AShellTTYGetForegroundGroup device:device group:0 reply:^(int status) { result = status; }];
+    assert(result == root);
+    [broker foregroundGroupV1:AShellTTYGetForegroundGroup device:3 group:0 reply:^(int status) { result = status; }];
+    assert(result == -ENOTTY);
+    NSUUID *request = NSUUID.UUID;
+    __block NSFileHandle *output;
+    [broker prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd
+                       env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_GROUPS=1"]
+                      cols:80 rows:24 tty:NO separateStderr:NO reply:^(int status, NSFileHandle *stream, NSFileHandle *errors) {
+        result = status;
+        output = stream;
+    }];
+    assert(result == 0 && output);
+    [broker childProcessIDV1:request reply:^(int status) { result = status; }];
+    assert(result == -ESRCH);
+    [broker commitChildV1:request reply:^(int status) { result = status; }];
+    assert(result == 0);
+    [broker childProcessIDV1:request reply:^(int status) { child = status; }];
+    assert(child > 0 && child != root);
+    [broker processControlV1:AShellProcessGetPGID target:child value:0 reply:^(int status) { result = status; }];
+    assert(result == root);
+    [foreign processControlV1:AShellProcessGetSID target:child value:0 reply:^(int status) { result = status; }];
+    assert(result == -ESRCH);
+    [broker foregroundGroupV1:AShellTTYSetForegroundGroup device:device group:child reply:^(int status) { result = status; }];
+    assert(result == -EPERM);
+    [broker processControlV1:AShellProcessSetPGID target:child value:0 reply:^(int status) { result = status; }];
+    assert(result == 0);
+    [broker foregroundGroupV1:AShellTTYSetForegroundGroup device:device group:child reply:^(int status) { result = status; }];
+    assert(result == 0);
+    assert(write(output.fileDescriptor, "g", 1) == 1);
+    for (unsigned i = 0; i < 200; i++) {
+        [broker reapChildV1:request reply:^(int status, int waitStatus) {
+            result = status;
+            if (status == 1) assert(waitStatus == W_EXITCODE(3, 0));
+        }];
+        if (result != 0) break;
+        usleep(10000);
+    }
+    assert(result == 1);
+    [broker foregroundGroupV1:AShellTTYSetForegroundGroup device:device group:child reply:^(int status) { result = status; }];
+    assert(result == -EPERM);
+    [broker foregroundGroupV1:AShellTTYSetForegroundGroup device:device group:root reply:^(int status) { result = status; }];
+    assert(result == 0);
+    puts("process-broker-foreground-ok");
+    fflush(stdout);
+    _Exit(0);
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
+        bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
         bool dropBeforeClaim = argc == 3 && strcmp(argv[2], "drop-before-claim") == 0;
         bool dropAfterClaim = argc == 3 && strcmp(argv[2], "drop-after-claim") == 0;
@@ -183,7 +249,7 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -215,11 +281,19 @@ int main(int argc, char **argv) {
             fputs("tracked worker admission unavailable\n", stderr);
             return 88;
         }
+        if (groups && ![broker respondsToSelector:@selector(foregroundGroupV1:device:group:reply:)]) {
+            fputs("logical foreground group broker unavailable\n", stderr);
+            return 89;
+        }
         NSXPCListener *listener = listen(owned, broker, @protocol(AShellSpawnBrokerWire));
         NSXPCListener *other = listen(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
         NSUUID *request = NSUUID.UUID;
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
+        if (groups) {
+            NSXPCConnection *connection __attribute__((objc_precise_lifetime)) = connect_broker(other);
+            check_groups(initial, broker_proxy(connection), home, cwd);
+        }
         __block int code = -1;
         __block int decision = -1;
         __block NSFileHandle *output;

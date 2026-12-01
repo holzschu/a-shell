@@ -42,3 +42,5 @@ bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_
 ```
 
 The fixture drives the broker and worker over real Foundation XPC, using the real pane runner and duplicate output streams. It substitutes worker allocation, retirement, observer callbacks, and worker termination in fault rows. Both revisions must run the legacy command. The baseline lacks tracked admission; the candidate must admit a request once, retain the real completion after a dropped final reply, refuse invalid descriptors or a mismatched peer, and never synthesize a wait status for liveness-only events. This fixture does not start a bundled worker extension or exercise kernel exit observation.
+
+For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.

@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -35,10 +35,19 @@ run_row() {
         return 1
     fi
 }
-build_row "$red" "$proof/red" -DASHELL_LEGACY_OBSERVER > "$proof/red-build.log" 2>&1
+red_flags=()
+if [[ ${7-} != --groups ]]; then red_flags=(-DASHELL_LEGACY_OBSERVER); fi
+build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-build.log" 2>&1
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --groups ]]; then
+    run_row "$proof/red" tracked 0 process-broker-admission-ok
+    run_row "$proof/red" groups 89 'logical foreground group broker unavailable' groups
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
+    run_row "$proof/green" groups 0 process-broker-foreground-ok groups
+    exit 0
+fi
 run_row "$proof/red" legacy 0 process-broker-legacy-ok legacy
 run_row "$proof/red" tracked 88 'tracked worker admission unavailable'
 run_row "$proof/green" legacy 0 process-broker-legacy-ok legacy
