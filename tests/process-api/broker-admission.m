@@ -287,7 +287,9 @@ static int job_event(id<AShellSpawnBrokerWire> broker, int pid, int flags) {
     return result;
 }
 
-static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit, BOOL brokerJobs) {
+enum { NoBrokerJobs, ConsumeStop, PeekStop, UnobservedStop };
+
+static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit, int brokerJobs) {
     NSFileHandle *image = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"image.wasm"]];
     NSFileHandle *continuation = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"valid.asw"]];
     int channel[2];
@@ -340,18 +342,35 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
             [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
             assert(code == 0);
             dispatch_semaphore_signal(indexedStart);
-            int stopped = 0;
+            __block int stopped = 0;
             for (unsigned i = 0; !stopped && i < 100; i++) {
-                stopped = job_event(broker, pid, AShellJobStopped | AShellJobPeek);
+                if (brokerJobs == UnobservedStop) {
+                    // Witness parking at the owning worker endpoint without
+                    // recording it in the broker's event state.
+                    id<AShellPaneWire> owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+                    [owner guestJobControlV1:request signal:0 reply:^(int result, BOOL parked) {
+                        assert(result == 0);
+                        if (parked) stopped = W_STOPCODE(SIGSTOP);
+                    }];
+                } else stopped = job_event(broker, pid, AShellJobStopped | AShellJobPeek);
                 if (!stopped) usleep(10000);
             }
             assert(stopped == W_STOPCODE(SIGSTOP));
-            assert(job_event(broker, pid, AShellJobContinued) == 0);
-            assert(job_event(broker, pid, AShellJobStopped) == stopped);
-            assert(job_event(broker, pid, AShellJobStopped) == 0);
+            if (brokerJobs == ConsumeStop) {
+                assert(job_event(broker, pid, AShellJobContinued) == 0);
+                assert(job_event(broker, pid, AShellJobStopped) == stopped);
+                assert(job_event(broker, pid, AShellJobStopped) == 0);
+            }
             assert(poll(&readable, 1, 100) == 0);
             [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
             assert(code == 0);
+            int afterResume = job_event(broker, pid, AShellJobStopped);
+            if (afterResume == W_STOPCODE(SIGSTOP)) {
+                puts("broker reported stale STOP after CONT");
+                fflush(stdout);
+                _Exit(81);
+            }
+            assert(afterResume == 0);
             assert(job_event(broker, pid, AShellJobContinued | AShellJobPeek) == W_STOPCODE(SIGCONT));
             assert(job_event(broker, pid, AShellJobContinued) == W_STOPCODE(SIGCONT));
             assert(job_event(broker, pid, AShellJobContinued) == 0);
@@ -442,7 +461,10 @@ static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
-        BOOL brokerJobs = argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0;
+        int brokerJobs = NoBrokerJobs;
+        if (argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0) brokerJobs = ConsumeStop;
+        if (argc == 3 && strcmp(argv[2], "indexed-broker-peek") == 0) brokerJobs = PeekStop;
+        if (argc == 3 && strcmp(argv[2], "indexed-broker-unobserved") == 0) brokerJobs = UnobservedStop;
         BOOL indexedPause = brokerJobs || (argc == 3 && strcmp(argv[2], "indexed-pause") == 0);
         BOOL indexedCommit = indexedPause || (argc == 3 && strcmp(argv[2], "indexed-commit") == 0);
         if (indexedPause) {

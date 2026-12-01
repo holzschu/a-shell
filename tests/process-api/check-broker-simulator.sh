@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints ) ) && ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-broker-jobs ) ) && ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-jobs COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-pause RED_FRAMEWORK GREEN_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints ) ) && ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) && ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-resume COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-jobs COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-pause RED_FRAMEWORK GREEN_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -51,6 +51,22 @@ if [[ ${7-} == --indexed-pause ]]; then
     ditto "$9" "$proof/green/Frameworks/WasmKitCommand.framework"
     run_row "$proof/red" indexed-pause 83 'indexed guest did not reach a WASI checkpoint' indexed-pause
     run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
+    exit 0
+fi
+if [[ ${7-} == --indexed-broker-resume ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    for mode in indexed-broker-peek indexed-broker-unobserved; do
+        run_row "$proof/red" "$mode" 81 'broker reported stale STOP after CONT' "$mode"
+    done
+    for mode in indexed-broker-jobs indexed-broker-peek indexed-broker-unobserved; do
+        run_row "$proof/green" "$mode" 0 process-indexed-broker-job-events-ok "$mode"
+    done
+    run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
+    run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
+    run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
     exit 0
 fi
 if [[ ${7-} == --indexed-broker-jobs ]]; then

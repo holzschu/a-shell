@@ -41,7 +41,8 @@ static void log_host_library(const char *phase) {
 // Both signal fields are protected by @synchronized(pane).
 @property(nonatomic) NSUInteger pendingTerminations;
 @property(nonatomic) BOOL terminationAcknowledged;
-// Job state is also protected by @synchronized(pane).
+// Serialize guest RPCs and event state without blocking termination bookkeeping.
+@property(nonatomic, strong, readonly) NSObject *guestJobLock;
 @property(nonatomic) BOOL stopRequested, guestStopped, stoppedPending, continuedPending;
 @property(nonatomic, strong) NSUUID *request;
 @property(nonatomic, strong) NSFileHandle *completionReader;
@@ -51,6 +52,10 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, copy) NSString *probeDirectory;
 @end
 @implementation RemotePane
+- (instancetype)init {
+    if ((self = [super init])) _guestJobLock = [NSObject new];
+    return self;
+}
 - (void)dealloc {
     [_output closeAndReturnError:NULL];
     [_errorOutput closeAndReturnError:NULL];
@@ -65,7 +70,7 @@ static void log_host_library(const char *phase) {
 }
 @end
 
-// Called under the pane lock. Do not turn the STOP request into an event
+// Called under the guest job lock. Do not turn the STOP request into an event
 // until the worker reports that the indexed guest has actually parked.
 static int guest_job_control(RemotePane *pane, int signal) {
     if (pane.executorExit || pane.cancelled) return ESRCH;
@@ -77,15 +82,17 @@ static int guest_job_control(RemotePane *pane, int signal) {
         parked = stopped;
     }];
     if (result) return result;
+    if (signal == SIGCONT) {
+        // The worker samples the parked state under the same lock as resume.
+        pane.continuedPending |= pane.stopRequested && parked;
+        // An unconsumed STOP is obsolete once this guest is running again.
+        pane.stoppedPending = pane.stopRequested = pane.guestStopped = NO;
+        return 0;
+    }
     if (signal == SIGSTOP) pane.stopRequested = YES;
     if (pane.stopRequested && parked && !pane.guestStopped) {
         pane.guestStopped = YES;
         pane.stoppedPending = YES;
-    }
-    if (signal == SIGCONT) {
-        // The worker samples the parked state under the same lock as resume.
-        pane.continuedPending |= pane.guestStopped && parked;
-        pane.stopRequested = pane.guestStopped = NO;
     }
     return 0;
 }
@@ -184,11 +191,9 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         }
     }
     if (!pane) return -ECHILD;
-    @synchronized (pane) {
-        if (pane.stopRequested && !pane.guestStopped) {
-            int error = guest_job_control(pane, 0);
-            if (error && error != ESRCH) return -error;
-        }
+    @synchronized (pane.guestJobLock) {
+        int error = (flags & AShellJobStopped) && pane.stopRequested && !pane.guestStopped
+            ? guest_job_control(pane, 0) : 0;
         if ((flags & AShellJobStopped) && pane.stoppedPending) {
             if (!(flags & AShellJobPeek)) pane.stoppedPending = NO;
             return W_STOPCODE(SIGSTOP);
@@ -197,6 +202,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
             if (!(flags & AShellJobPeek)) pane.continuedPending = NO;
             return W_STOPCODE(SIGCONT);
         }
+        if (error && error != ESRCH) return -error;
     }
     return 0;
 }
@@ -494,7 +500,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     RemotePane *pane = (__bridge RemotePane *)child.job;
     if (guestSignal) {
         int result;
-        @synchronized (pane) {
+        @synchronized (pane.guestJobLock) {
             result = guest_job_control(pane, signal);
         }
         reply(result);
