@@ -116,8 +116,11 @@ static int reserve_process_id(void) {
 @property(nonatomic, strong) LogicalProcess *process;
 @end
 
+typedef void (^PaneAdopt)(int, NSFileHandle *, NSFileHandle *, int);
+typedef void (^IndexedPrepare)(id<AShellPaneWire>, NSData *, NSData *, NSData *, NSString *, NSArray<NSString *> *, PaneAdopt);
+
 static int remote_pane_start(const char *, const char *, unsigned, unsigned, const char *const *,
-                             ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *);
+                             ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *, IndexedPrepare);
 static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
 
 @implementation SpawnBroker
@@ -255,6 +258,16 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     reply(0, token, output, errors);
 }
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    [self prepareChild:request command:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:nil reply:reply];
+}
+- (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    if (arguments.count < 2 || !descriptors || !handles || !image || !continuation) { reply(EINVAL, nil, nil); return; }
+    if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    } reply:reply];
+}
+- (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (!request || !command.length || !cwd.isAbsolutePath || !cols || !rows) { reply(EINVAL, nil, nil); return; }
     NSString *token = request.UUIDString;
     BrokerChild *child = [BrokerChild new];
@@ -306,7 +319,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separate};
     if (values) {
         for (NSUInteger i = 0; i < env.count; i++) values[i] = env[i].UTF8String;
-        error = remote_pane_start(command.UTF8String, cwd.fileSystemRepresentation, cols, rows, values, &options, &fd, &job, request, claim, domain, process);
+        error = remote_pane_start(command.UTF8String, cwd.fileSystemRepresentation, cols, rows, values, &options, &fd, &job, request, claim, domain, process, indexed);
         free(values);
     }
     NSFileHandle *output = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
@@ -455,7 +468,7 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols, unsig
     return ashell_pane_spawn_ex(command, cwd, cols, rows, envp, &options, fd_out, job_out);
 }
 int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
-    return remote_pane_start(command, cwd, cols, rows, envp, options, fd_out, job_out, nil, nil, nil, nil);
+    return remote_pane_start(command, cwd, cols, rows, envp, options, fd_out, job_out, nil, nil, nil, nil, nil);
 }
 
 static int open_completion_channel(RemotePane *pane) {
@@ -474,7 +487,7 @@ static int open_completion_channel(RemotePane *pane) {
 
 static int remote_pane_start(const char *command, const char *cwd, unsigned cols, unsigned rows,
                              const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out,
-                             NSUUID *request, int (^claim)(void), ProcessDomain *domain, LogicalProcess *process) {
+                             NSUUID *request, int (^claim)(void), ProcessDomain *domain, LogicalProcess *process, IndexedPrepare indexed) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
@@ -568,7 +581,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             lease.processDomain = domain;
             lease.process = process;
         }
-        pane.connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
+        pane.connection.remoteObjectInterface = ashell_pane_wire_interface();
         [pane.connection resume];
         pane.proxy = [pane.connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) {}];
         NSMutableArray *env = [NSMutableArray array];
@@ -593,7 +606,9 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             pane.output = handle;
             pane.errorOutput = errorHandle;
         };
-        if (request) {
+        if (indexed) {
+            indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, pane.probeDirectory, env, adopt);
+        } else if (request) {
             [pane.proxy preparePaneV1:request command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:adopt];
         } else {
             [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:adopt];

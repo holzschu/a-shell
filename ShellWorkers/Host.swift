@@ -125,7 +125,7 @@ final class ShellWorkerPool {
                         throw CancellationError()
                     }
                     let connection = try process.makeXPCConnection()
-                    connection.exportedInterface = NSXPCInterface(with: AShellSpawnBrokerWire.self)
+                    connection.exportedInterface = ashell_spawn_broker_wire_interface()
                     connection.exportedObject = ashell_spawn_broker()
                     slots[key] = .connected(generation, process, connection, nil)
                     return connection

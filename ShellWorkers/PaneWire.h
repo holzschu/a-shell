@@ -4,6 +4,7 @@
 @protocol AShellPaneWire
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
 - (void)poll:(void (^)(int, int))reply;
 - (void)pollUsage:(void (^)(int, int, NSData *))reply;
@@ -15,6 +16,19 @@
 // The worker exits instead of replying; synchronous callers observe XPC loss.
 - (void)terminate:(void (^)(void))reply;
 @end
+
+static inline NSXPCInterface *ashell_pane_wire_interface(void) {
+    NSXPCInterface *wire = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
+    SEL indexed = @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:probe:env:cols:rows:tty:separateStderr:reply:);
+    NSSet *strings = [NSSet setWithArray:@[NSArray.class, NSString.class]];
+    NSSet *file = [NSSet setWithObject:NSFileHandle.class];
+    [wire setClasses:strings forSelector:indexed argumentIndex:1 ofReply:NO];
+    [wire setClasses:strings forSelector:indexed argumentIndex:10 ofReply:NO];
+    [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:indexed argumentIndex:3 ofReply:NO];
+    [wire setClasses:file forSelector:indexed argumentIndex:4 ofReply:NO];
+    [wire setClasses:file forSelector:indexed argumentIndex:5 ofReply:NO];
+    return wire;
+}
 
 NSObject<AShellPaneWire> *ashell_worker_service(void);
 
@@ -35,6 +49,7 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply;
 // A request identifies one admission within this scope. Release retires its receipt.
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
+- (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)commitChildV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)childAdmissionV1:(NSUUID *)request reply:(void (^)(int, int))reply;
 // Nonblocking consume: 1 with raw wait status, 0 running, or negative errno.
@@ -55,5 +70,18 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)interruptChild:(NSString *)token reply:(void (^)(int))reply;
 - (void)releaseChild:(NSString *)token;
 @end
+
+static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void) {
+    NSXPCInterface *wire = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
+    SEL indexed = @selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:);
+    NSSet *strings = [NSSet setWithArray:@[NSArray.class, NSString.class]];
+    NSSet *file = [NSSet setWithObject:NSFileHandle.class];
+    [wire setClasses:strings forSelector:indexed argumentIndex:1 ofReply:NO];
+    [wire setClasses:strings forSelector:indexed argumentIndex:7 ofReply:NO];
+    [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:indexed argumentIndex:3 ofReply:NO];
+    [wire setClasses:file forSelector:indexed argumentIndex:4 ofReply:NO];
+    [wire setClasses:file forSelector:indexed argumentIndex:5 ofReply:NO];
+    return wire;
+}
 
 NSObject<AShellSpawnBrokerWire> * _Nonnull ashell_spawn_broker(void);
