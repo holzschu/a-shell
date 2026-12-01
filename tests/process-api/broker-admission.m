@@ -96,6 +96,40 @@ static NSXPCConnection *connect_broker(NSXPCListener *listener) {
     return connection;
 }
 
+static int check_indexed_sender(void) {
+    int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *, size_t, int, int, int, void **, int *) = dlsym(RTLD_DEFAULT, "ashell_worker_submit_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(RTLD_DEFAULT, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(RTLD_DEFAULT, "ashell_worker_release_indexed_fork");
+    if (!submit || !reap || !release) { puts("indexed worker sender unavailable"); return 87; }
+    char cwd[PATH_MAX], imagePath[PATH_MAX], checkpointPath[PATH_MAX];
+    const char *home = getenv("ASHELL_FIXTURE_HOME");
+    assert(home && getcwd(cwd, sizeof(cwd)));
+    assert((size_t)snprintf(imagePath, sizeof(imagePath), "%s/image.wasm", home) < sizeof(imagePath));
+    assert((size_t)snprintf(checkpointPath, sizeof(checkpointPath), "%s/valid.asw", home) < sizeof(checkpointPath));
+    int image = open(imagePath, O_RDONLY), checkpoint = open(checkpointPath, O_RDONLY), pipeFD[2];
+    assert(image >= 0 && checkpoint >= 0 && pipe(pipeFD) == 0);
+    ashell_process_grant_slot slot = {{pipeFD[1], 60, FD_CLOEXEC}, NULL};
+    const char *args[] = {"wasmkit", "unavailable.wasm", NULL};
+    void *job = NULL;
+    int pid = 0, status = -1;
+    int error = submit(args, cwd, NULL, &slot, 1, -1, image, checkpoint, &job, &pid);
+    if (error) fprintf(stderr, "indexed sender: %s (%d)\n", strerror(error), error);
+    assert(!error && job && pid > 0);
+    assert(close(image) == 0 && close(checkpoint) == 0 && close(pipeFD[1]) == 0);
+    struct pollfd readEnd = {pipeFD[0], POLLIN, 0};
+    char byte;
+    assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 1 && byte == 'P');
+    do {
+        error = reap(job, &status);
+        if (!error) usleep(10000);
+    } while (!error);
+    assert(error == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 110);
+    assert(reap(job, &status) == -ECHILD);
+    release(job);
+    assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 0 && close(pipeFD[0]) == 0);
+    return 0;
+}
+
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -334,6 +368,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL indexedSender = argc == 3 && strcmp(argv[2], "indexed-sender") == 0;
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
@@ -346,7 +381,7 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || indexedCommit || indexedRelease || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || indexedSender || indexedCommit || indexedRelease || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -355,11 +390,11 @@ int main(int argc, char **argv) {
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
         NSObject<AShellPaneWire> *service = ashell_worker_service();
         id workerService = service;
-        if (indexedCommit || indexedRelease || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (indexedSender || indexedCommit || indexedRelease || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             DropCommitReply *fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = indexedCommit || indexedRelease;
+            fault.passCommit = indexedSender || indexedCommit || indexedRelease;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -392,6 +427,24 @@ int main(int argc, char **argv) {
         NSUUID *request = NSUUID.UUID;
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
+        if (indexedSender) {
+            // Install the reverse broker connection without occupying the fixture's
+            // one process-wide native pane slot. The actual child uses that slot.
+            NSXPCConnection *parent __attribute__((objc_precise_lifetime)) = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
+            parent.exportedInterface = fixture_interface(@protocol(AShellSpawnBrokerWire));
+            parent.exportedObject = broker;
+            parent.remoteObjectInterface = fixture_interface(@protocol(AShellPaneWire));
+            [parent resume];
+            __block int admission = -1;
+            id<AShellPaneWire> proxy = [parent synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { admission = EPIPE; }];
+            [proxy preparePaneV1:NSUUID.UUID command:@"broker-admission-fixture" cwd:nil home:nil documents:nil probe:nil env:@[] cols:80 rows:24 tty:NO separateStderr:NO stockSSH:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) { admission = result; }];
+            assert(admission == EINVAL);
+            assert(setenv("ASHELL_FIXTURE_HOME", home.fileSystemRepresentation, 1) == 0);
+            assert(chdir(cwd.fileSystemRepresentation) == 0);
+            int code = check_indexed_sender();
+            if (!code) puts("process-indexed-sender-ok");
+            return code;
+        }
         if (indexedCommit || indexedRelease) {
             check_indexed(initial, home, cwd, indexedCommit);
             return 0;

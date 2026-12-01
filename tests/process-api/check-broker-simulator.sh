@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) && ( $# != 10 || ${7-} != --indexed ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) && ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender ) ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--indexed|--indexed-sender} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -45,12 +45,18 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
-if [[ ${7-} == --indexed ]]; then
+if [[ ${7-} == --indexed || ${7-} == --indexed-sender ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     for row in red green; do
         ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
     done
     run_row "$proof/red" tracked 0 process-broker-admission-ok
+    if [[ ${7-} == --indexed-sender ]]; then
+        run_row "$proof/red" indexed-sender 87 'indexed worker sender unavailable' indexed-sender
+        run_row "$proof/green" tracked 0 process-broker-admission-ok
+        run_row "$proof/green" indexed-sender 0 process-indexed-sender-ok indexed-sender
+        exit 0
+    fi
     run_row "$proof/red" indexed-commit 87 'indexed worker admission unavailable' indexed-commit
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit

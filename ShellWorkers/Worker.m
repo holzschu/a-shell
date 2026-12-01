@@ -158,6 +158,86 @@ __attribute__((used, visibility("default"))) char *ashell_bookmarked_directory(c
 - (void)dealloc { if (_token) [_broker releaseChild:_token]; }
 @end
 
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, int continuation, void **job, int *pid) {
+    if (job) *job = NULL;
+    if (pid) *pid = 0;
+    if (!job || !pid || !argv || !argv[0] || !argv[1] || !cwd || cwd[0] != '/') return EINVAL;
+    @autoreleasepool {
+        id<AShellSpawnBrokerWire> broker = spawnBroker;
+        if (!broker) return ENOTSUP;
+        NSMutableArray<NSString *> *arguments = [NSMutableArray new];
+        NSMutableArray<NSString *> *environment = [NSMutableArray new];
+        for (size_t i = 0; argv[i]; i++) {
+            if (i == 256) return E2BIG;
+            NSString *value = [NSString stringWithUTF8String:argv[i]];
+            if (!value) return EILSEQ;
+            [arguments addObject:value];
+        }
+        for (size_t i = 0; envp && envp[i]; i++) {
+            if (i == 256) return E2BIG;
+            NSString *value = [NSString stringWithUTF8String:envp[i]];
+            if (!value) return EILSEQ;
+            [environment addObject:value];
+        }
+        NSString *path = [NSString stringWithUTF8String:cwd];
+        if (!path) return EILSEQ;
+        if (fcntl(image, F_GETFD) < 0 || fcntl(continuation, F_GETFD) < 0) return errno;
+        NSData *metadata = nil;
+        NSArray<NSFileHandle *> *handles = nil;
+        int error = ashell_encode_exact_process_grant(slots, count, directory, &metadata, &handles);
+        if (error) return error;
+        NSFileHandle *heldImage = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
+        NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
+        NSUUID *request = NSUUID.UUID;
+        BrokerRemoteChild *child = [BrokerRemoteChild new];
+        child.broker = broker;
+        child.token = request.UUIDString;
+        __block int result = EPIPE;
+        [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
+                          continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO
+                                 reply:^(int code, NSFileHandle *output, NSFileHandle *errors) {
+            result = code ?: (output ? 0 : EPROTO);
+            child.output = output;
+            child.errors = errors;
+        }];
+        // Release sender duplicates before commit, so they cannot keep a pipe alive.
+        for (NSFileHandle *handle in handles) [handle closeFile];
+        if (result) return result;
+        result = EPIPE;
+        [broker commitChildV1:request reply:^(int code) { result = code; }];
+        if (result) {
+            [broker childAdmissionV1:request reply:^(int code, int decision) {
+                if (!code && decision == AShellChildCommitted) result = 0;
+            }];
+        }
+        if (result) return result;
+        __block int childPID = 0;
+        [broker childProcessIDV1:request reply:^(int value) { childPID = value; }];
+        if (childPID <= 0) return childPID < 0 ? -childPID : EPIPE;
+        *pid = childPID;
+        *job = (__bridge_retained void *)child;
+        return 0;
+    }
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
+    if (!job || !status) return -EINVAL;
+    BrokerRemoteChild *child = (__bridge BrokerRemoteChild *)job;
+    __block int result = -EPIPE;
+    [child.broker reapChildV1:[[NSUUID alloc] initWithUUIDString:child.token] reply:^(int code, int waitStatus) {
+        result = code;
+        if (code == 1) *status = waitStatus;
+    }];
+    return result;
+}
+
+__attribute__((used, visibility("default"))) void ashell_worker_release_indexed_fork(void *job) {
+    if (job) CFRelease(job);
+}
+
 static int broker_spawn(BOOL host, const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
