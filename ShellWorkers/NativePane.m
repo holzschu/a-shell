@@ -64,6 +64,7 @@ static _Atomic(pane_job *) foreground_pane;
 // which can be a shell blocked in ios_waitpid rather than the running command.
 static _Atomic int foreground_command_pid;
 
+#ifndef ASHELL_HOST_PANE
 void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant) {
     if (!grant) return NULL;
     *grant = NULL;
@@ -75,6 +76,7 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant) {
     *grant = &job->indexed_grant;
     return job->indexed_state;
 }
+#endif
 
 __attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);

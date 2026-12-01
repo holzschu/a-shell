@@ -7,6 +7,17 @@
 #include <poll.h>
 #include <stdatomic.h>
 #include <sys/wait.h>
+#import <objc/runtime.h>
+#include "ProcessGrantWire.h"
+
+// The fixture keeps the worker in a dylib; the extension exports this in MAIN.
+__attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
+    void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+    assert(worker);
+    int (*entry)(int, char **) = dlsym(worker, "ashell_run_indexed_wasmkit");
+    assert(entry);
+    return entry(argc, argv);
+}
 
 // Both connections use Foundation XPC. This Simulator fixture substitutes
 // worker allocation, retirement, observer callbacks, and worker termination in fault rows.
@@ -14,6 +25,16 @@
 void display_alert(NSString *title, NSString *message) { (void)title; (void)message; abort(); }
 bool ashell_stock_ssh_enabled(void) { return false; }
 int ashell_extension_capacity(void) { return 1; }
+
+static NSXPCInterface *fixture_interface(Protocol *wire) {
+    SEL indexed = wire == @protocol(AShellPaneWire)
+        ? @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:probe:env:cols:rows:tty:separateStderr:reply:)
+        : @selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:);
+    // The baseline dylib can supply the older runtime protocol metadata.
+    if (!protocol_getMethodDescription(wire, indexed, YES, YES).name)
+        return [NSXPCInterface interfaceWithProtocol:wire];
+    return wire == @protocol(AShellPaneWire) ? ashell_pane_wire_interface() : ashell_spawn_broker_wire_interface();
+}
 
 static NSXPCListenerEndpoint *workerEndpoint;
 static NSXPCConnection *workerConnection;
@@ -23,7 +44,7 @@ static void (^executorExit)(int);
 void ashell_extension_connect(const char *group, void (^reply)(NSXPCConnection *, NSError *)) {
     (void)group;
     workerConnection = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
-    workerConnection.exportedInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
+    workerConnection.exportedInterface = fixture_interface(@protocol(AShellSpawnBrokerWire));
     workerConnection.exportedObject = ashell_spawn_broker();
     reply(workerConnection, nil);
 }
@@ -52,7 +73,7 @@ void ashell_extension_disconnect(NSXPCConnection *connection) {
 @implementation EndpointDelegate
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
     (void)listener;
-    connection.exportedInterface = [NSXPCInterface interfaceWithProtocol:self.wire];
+    connection.exportedInterface = fixture_interface(self.wire);
     connection.exportedObject = self.service;
     [connection resume];
     return YES;
@@ -70,7 +91,7 @@ static NSXPCListener *listen(EndpointDelegate *delegate, id service, Protocol *w
 
 static NSXPCConnection *connect_broker(NSXPCListener *listener) {
     NSXPCConnection *connection = [[NSXPCConnection alloc] initWithListenerEndpoint:listener.endpoint];
-    connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
+    connection.remoteObjectInterface = fixture_interface(@protocol(AShellSpawnBrokerWire));
     [connection resume];
     return connection;
 }
@@ -112,6 +133,7 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 @interface DropCommitReply : NSObject
 @property(nonatomic, strong) NSObject<AShellPaneWire> *worker;
 @property(nonatomic, copy) NSString *marker;
+@property(nonatomic) BOOL passCommit;
 @property(nonatomic) BOOL beforeClaim;
 @property(nonatomic) BOOL afterClaim;
 @property(nonatomic) BOOL invalidCompletion;
@@ -121,6 +143,9 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 @property(nonatomic) int executorStatus;
 @end
 @implementation DropCommitReply
+- (BOOL)respondsToSelector:(SEL)selector {
+    return [super respondsToSelector:selector] || [self.worker respondsToSelector:selector];
+}
 - (id)forwardingTargetForSelector:(SEL)selector {
     return [self.worker respondsToSelector:selector] ? self.worker : [super forwardingTargetForSelector:selector];
 }
@@ -135,6 +160,10 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
     reply();
 }
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply {
+    if (self.passCommit) {
+        [self.worker commitTrackedPaneV1:request completion:writer reply:reply];
+        return;
+    }
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     assert(connection);
     if (self.beforeClaim) { [connection invalidate]; return; }
@@ -236,9 +265,56 @@ static void check_groups(id<AShellSpawnBrokerWire> broker, id<AShellSpawnBrokerW
     _Exit(0);
 }
 
+static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit) {
+    NSFileHandle *image = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"image.wasm"]];
+    NSFileHandle *continuation = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"valid.asw"]];
+    int channel[2];
+    assert(image && continuation && pipe(channel) == 0);
+    ashell_process_grant_slot slot = {{channel[1], 60, FD_CLOEXEC}, NULL};
+    NSData *descriptors = nil;
+    NSArray<NSFileHandle *> *handles = nil;
+    assert(ashell_encode_exact_process_grant(&slot, 1, -1, &descriptors, &handles) == 0);
+    close(channel[1]);
+    __block int code = -1, decision = -1, status = -1;
+    NSUUID *request = NSUUID.UUID;
+    [broker prepareIndexedChildV1:request arguments:@[@"wasmkit", @"unavailable.wasm"] descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home]] cols:80 rows:24 tty:NO separateStderr:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+        code = result;
+        if (!result) assert(output && !errors);
+    }];
+    if (code) fprintf(stderr, "indexed prepare: %s (%d)\n", strerror(code), code);
+    assert(code == 0);
+    [broker childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
+    assert(code == 0 && decision == AShellChildPrepared);
+    struct pollfd readable = {channel[0], POLLIN, 0};
+    assert(poll(&readable, 1, 0) == 0);
+    assert(ftruncate(image.fileDescriptor, 0) == 0 && ftruncate(continuation.fileDescriptor, 0) == 0);
+    if (commit) {
+        [broker commitChildV1:request reply:^(int result) { code = result; }];
+        assert(code == 0);
+        assert(poll(&readable, 1, 2000) == 1);
+        char byte;
+        assert(read(channel[0], &byte, 1) == 1 && byte == 'P');
+        do {
+            [broker reapChildV1:request reply:^(int result, int waitStatus) { code = result; status = waitStatus; }];
+            if (!code) usleep(10000);
+        } while (!code);
+        assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 110);
+        [broker reapChildV1:request reply:^(int result, int waitStatus) { code = result; }];
+        assert(code == -ECHILD);
+    }
+    [broker releaseChild:request.UUIDString];
+    [broker childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
+    assert(code == ESRCH && decision == 0);
+    assert(!(poll(&readable, 1, 0) == 1 && (readable.revents & POLLIN)));
+    close(channel[0]);
+    puts(commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
+        BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
@@ -249,7 +325,7 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || indexedCommit || indexedRelease || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -258,10 +334,11 @@ int main(int argc, char **argv) {
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
         NSObject<AShellPaneWire> *service = ashell_worker_service();
         id workerService = service;
-        if (dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (indexedCommit || indexedRelease || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             DropCommitReply *fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
+            fault.passCommit = indexedCommit || indexedRelease;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -285,11 +362,19 @@ int main(int argc, char **argv) {
             fputs("logical foreground group broker unavailable\n", stderr);
             return 89;
         }
+        if ((indexedCommit || indexedRelease) && ![broker respondsToSelector:@selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:)]) {
+            fputs("indexed worker admission unavailable\n", stderr);
+            return 87;
+        }
         NSXPCListener *listener = listen(owned, broker, @protocol(AShellSpawnBrokerWire));
         NSXPCListener *other = listen(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
         NSUUID *request = NSUUID.UUID;
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
+        if (indexedCommit || indexedRelease) {
+            check_indexed(initial, home, cwd, indexedCommit);
+            return 0;
+        }
         if (groups) {
             NSXPCConnection *connection __attribute__((objc_precise_lifetime)) = connect_broker(other);
             check_groups(initial, broker_proxy(connection), home, cwd);

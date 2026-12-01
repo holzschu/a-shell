@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) && ( $# != 10 || ${7-} != --indexed ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -27,6 +27,10 @@ run_row() {
     shift 4
     home=$(mktemp -d "$row/home.XXXXXXXX")
     mkdir "$home/Documents"
+    if [[ $mode == indexed-* ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+        cp "$indexed_checkpoint" "$home/valid.asw"
+    fi
     xcrun simctl spawn "$sim" "$row/check" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
     printf '%s\n' "$status" > "$row/$mode.status"
     printf '%s/%s=%s\n' "${row##*/}" "$mode" "$status"
@@ -36,11 +40,23 @@ run_row() {
     fi
 }
 red_flags=()
-if [[ ${7-} != --groups ]]; then red_flags=(-DASHELL_LEGACY_OBSERVER); fi
+if [[ $# == 6 ]]; then red_flags=(-DASHELL_LEGACY_OBSERVER); fi
 build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-build.log" 2>&1
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --indexed ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" tracked 0 process-broker-admission-ok
+    run_row "$proof/red" indexed-commit 87 'indexed worker admission unavailable' indexed-commit
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
+    run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
+    run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
 if [[ ${7-} == --groups ]]; then
     run_row "$proof/red" tracked 0 process-broker-admission-ok
     run_row "$proof/red" groups 89 'logical foreground group broker unavailable' groups
