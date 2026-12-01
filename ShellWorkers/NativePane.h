@@ -17,6 +17,7 @@ enum { AShellTTYGetAttributes, AShellTTYSetAttributes, AShellTTYGetGroup, AShell
 // Takes a resolved native descriptor. Group operations return a device identity,
 // not a Darwin process group. Errors are negative Darwin errno values.
 int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device);
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output);
 // Set attributes without waiting for output. The caller must have completed
 // tcdrain for a delayed action and checked that its guest is still current.
 int ashell_terminal_set_drained(int fd, int action, void *attributes);

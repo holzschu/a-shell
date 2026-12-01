@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) && ( $# != 10 || ${7-} != --indexed ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints ) ) && ( $# != 10 || ${7-} != --indexed ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -55,6 +55,12 @@ if [[ ${7-} == --indexed ]]; then
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --worker-endpoints ]]; then
+    run_row "$proof/red" worker-endpoints 85 'worker terminal and pause endpoints unavailable' worker-endpoints
+    run_row "$proof/green" worker-endpoints 0 process-worker-endpoint-scope-ok worker-endpoints
+    run_row "$proof/green" worker-endpoints-no-tty 0 process-worker-notty-ok worker-endpoints-no-tty
     exit 0
 fi
 if [[ ${7-} == --groups ]]; then

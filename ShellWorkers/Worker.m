@@ -9,8 +9,10 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <locale.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #undef kill
 #include <poll.h>
 
@@ -18,6 +20,40 @@
 // owns one shell; its socket already carries input directly to the command.
 static int (*prepare_indexed_wasmkit)(int, int, void **);
 static void (*release_indexed_wasmkit)(void *);
+
+static pthread_mutex_t guestJobLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t guestJobResume = PTHREAD_COND_INITIALIZER;
+static BOOL guestPauseRequested, guestParked;
+
+__attribute__((used, visibility("default"))) void herdr_worker_guest_checkpoint(void) {
+    int cancellation;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
+    pthread_mutex_lock(&guestJobLock);
+    while (guestPauseRequested) {
+        guestParked = YES;
+        pthread_cond_wait(&guestJobResume, &guestJobLock);
+    }
+    guestParked = NO;
+    pthread_mutex_unlock(&guestJobLock);
+    pthread_setcancelstate(cancellation, NULL);
+}
+
+__attribute__((used, visibility("default"))) void herdr_worker_guest_wait_readable(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    struct stat info;
+    if (flags < 0 || (flags & O_NONBLOCK) || fstat(fd, &info) ||
+        !(S_ISFIFO(info.st_mode) || S_ISSOCK(info.st_mode))) return;
+    struct pollfd input = {.fd = fd, .events = POLLIN};
+    do { herdr_worker_guest_checkpoint(); } while (poll(&input, 1, 50) == 0);
+    herdr_worker_guest_checkpoint();
+}
+
+static void resumeGuest(void) {
+    pthread_mutex_lock(&guestJobLock);
+    guestPauseRequested = guestParked = NO;
+    pthread_cond_broadcast(&guestJobResume);
+    pthread_mutex_unlock(&guestJobLock);
+}
 static int (*resume_indexed_wasmkit)(int, char **, void *, const ashell_process_descriptor *,
                                       const char *const *, size_t, int);
 
@@ -260,6 +296,8 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
 @implementation PaneService {
     void *_pane;
     NSUUID *_request;
+    __weak NSXPCConnection *_requestConnection;
+    BOOL _indexedGuest, _guestCommitted;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
@@ -404,7 +442,11 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         : ashell_pane_spawn_ex(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane);
     free(values);
     if (error) [self releasePane];
-    else if (request) @synchronized (self) { _request = request; }
+    else if (request) @synchronized (self) {
+        _request = request;
+        _requestConnection = NSXPCConnection.currentConnection;
+        _indexedGuest = indexed != nil;
+    }
     NSFileHandle *handle = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     NSFileHandle *errorHandle = !error && options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
     reply(error, handle, errorHandle, getpid());
@@ -434,6 +476,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         if (error) { close(fd); reply(error); return; }
         @synchronized (self) {
             error = ashell_worker_pane_commit_reporting([_request isEqual:request] ? _pane : NULL, fd);
+            if (!error) _guestCommitted = YES;
         }
         reply(error);
     }];
@@ -462,11 +505,44 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     if (atomic_load(&interactive_input)) { reply(ENOTSUP); return; }
     reply(_pane ? ashell_pane_interrupt(_pane) : ESRCH);
 }
+- (void)copyLogicalTerminalV1:(NSUUID *)request reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    int input = -1, output = -1;
+    int error;
+    @synchronized (self) {
+        error = connection && connection == _requestConnection && [_request isEqual:request]
+            ? ashell_worker_pane_copy_logical_terminal(_pane, &input, &output) : ESRCH;
+    }
+    reply(error, input < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:input closeOnDealloc:YES],
+        output < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:output closeOnDealloc:YES]);
+}
+- (void)guestJobControlV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int, BOOL))reply {
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    BOOL parked = NO;
+    int error = 0;
+    @synchronized (self) {
+        if (!_pane || !connection || connection != _requestConnection || ![_request isEqual:request]) error = ESRCH;
+        else if (!_guestCommitted) error = EAGAIN;
+        else if (!_indexedGuest) error = ENOTSUP;
+        else if (signal != 0 && signal != SIGSTOP && signal != SIGCONT) error = EINVAL;
+        else if (signal == SIGCONT) resumeGuest();
+        else {
+            pthread_mutex_lock(&guestJobLock);
+            if (signal == SIGSTOP) guestPauseRequested = YES;
+            parked = guestParked;
+            pthread_mutex_unlock(&guestJobLock);
+        }
+    }
+    reply(error, parked);
+}
 - (void)releasePane {
     @synchronized (self) {
+        if (_indexedGuest) resumeGuest();
         if (_pane) ashell_pane_release(_pane);
         _pane = NULL;
         _request = nil;
+        _requestConnection = nil;
+        _indexedGuest = _guestCommitted = NO;
     }
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
@@ -481,7 +557,10 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         reply(0);
         if (signal == SIGTERM) [connection scheduleSendBarrierBlock:^{
             @synchronized (self) {
-                if (self->_pane && [self->_request isEqual:request]) kill(getpid(), SIGTERM);
+                if (self->_pane && [self->_request isEqual:request]) {
+                    if (self->_indexedGuest) resumeGuest();
+                    kill(getpid(), SIGTERM);
+                }
             }
         }];
     }

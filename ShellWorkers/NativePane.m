@@ -98,7 +98,7 @@ typedef struct {
     struct rusage usage;
     int usage_available;
     int completion_writer;
-    int peer_control, input_closed, is_pty;
+    int peer_control, input_closed, is_pty, logical_terminal;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -898,6 +898,7 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
             job->session_err = fopen("/dev/null", "w");
             if (!job->session_in || !job->session_out || !job->session_err) { error = errno; goto failed; }
         }
+        job->logical_terminal = !indexed && admission == PANE_PARKED && options->tty && !options->separate_stderr && !job->is_pty;
         if (!job->is_pty) error = prepare_input_relay(job);
         if (!error) error = ashell_register_owned_streams(job->streams[0], job->streams[1], job->streams[2], &job->registration);
         if (error) goto failed;
@@ -1008,6 +1009,31 @@ int ashell_pane_poll_usage(void *handle, int *status_out, struct rusage *usage_o
     pthread_mutex_unlock(&job->mutex);
     return result;
 }
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output) {
+    *input = *output = -1;
+    if (!handle) return ESRCH;
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = job->admission == PANE_PARKED && !job->done ? 0 : ESRCH;
+    if (!error && !job->logical_terminal) error = ENOTTY;
+    if (!error) {
+        *input = fcntl(fileno(job->streams[0]), F_DUPFD_CLOEXEC, 0);
+        if (*input < 0) error = errno;
+        else {
+            *output = fcntl(fileno(job->streams[1]), F_DUPFD_CLOEXEC, 0);
+            if (*output < 0) {
+                error = errno;
+                close(*input);
+                *input = -1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&job->mutex);
+    return error;
+}
+#endif
 
 int ashell_pane_resize(void *handle, unsigned cols, unsigned rows) {
     if (!handle || !cols || cols > 9999 || !rows || rows > 9999) return EINVAL;

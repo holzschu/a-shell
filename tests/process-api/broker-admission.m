@@ -385,8 +385,14 @@ int main(int argc, char **argv) {
         bool pendingSignal = lostSignalReply || (argc == 3 && strcmp(argv[2], "death-pending-signal") == 0);
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
+        bool noTerminal = argc == 3 && strcmp(argv[2], "worker-endpoints-no-tty") == 0;
+        bool workerEndpoints = noTerminal || (argc == 3 && strcmp(argv[2], "worker-endpoints") == 0);
+        if (workerEndpoints && !dlsym(RTLD_DEFAULT, "herdr_worker_guest_checkpoint")) {
+            puts("worker terminal and pause endpoints unavailable");
+            return 85;
+        }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || indexedCommit || indexedRelease || groups || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        assert(argc == 2 || indexedCommit || indexedRelease || groups || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -485,11 +491,57 @@ int main(int argc, char **argv) {
         [initial releaseChild:refused.UUIDString];
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
-        if (simulateExecutorDeath || trackedSignal) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
+        if (simulateExecutorDeath || trackedSignal || workerEndpoints) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
         [initial prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd env:environment
-                           cols:80 rows:24 tty:NO separateStderr:YES reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) {
+                           cols:80 rows:24 tty:workerEndpoints && !noTerminal separateStderr:!workerEndpoints reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) {
             code = result; output = stream; errors = stderrStream;
         }];
+        if (workerEndpoints) {
+            assert(code == 0 && output && !errors);
+            id<AShellPaneWire> owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            if (noTerminal) {
+                [owner copyLogicalTerminalV1:request reply:^(int result, NSFileHandle *input, NSFileHandle *out) {
+                    code = result;
+                    assert(!input && !out);
+                }];
+                [initial releaseChild:request.UUIDString];
+                if (code != ENOTTY) {
+                    puts("non-terminal pane did not report ENOTTY");
+                    return 84;
+                }
+                puts("process-worker-notty-ok");
+                return 0;
+            }
+            NSXPCConnection *foreignWorker = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
+            foreignWorker.remoteObjectInterface = ashell_pane_wire_interface();
+            [foreignWorker resume];
+            id<AShellPaneWire> stranger = [foreignWorker synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            [stranger copyLogicalTerminalV1:request reply:^(int result, NSFileHandle *input, NSFileHandle *out) {
+                assert(result == ESRCH && !input && !out);
+            }];
+            [stranger guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
+                assert(result == ESRCH && !parked);
+            }];
+            [owner copyLogicalTerminalV1:request reply:^(int result, NSFileHandle *input, NSFileHandle *out) {
+                assert(result == 0 && input && out && input.fileDescriptor != out.fileDescriptor);
+                assert(fcntl(input.fileDescriptor, F_GETFL) >= 0 && fcntl(out.fileDescriptor, F_GETFL) >= 0);
+            }];
+            [owner guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
+                assert(result == EAGAIN && !parked);
+            }];
+            [initial commitChildV1:request reply:^(int result) { code = result; }];
+            assert(code == 0);
+            [owner copyLogicalTerminalV1:request reply:^(int result, NSFileHandle *input, NSFileHandle *out) {
+                assert(result == ESRCH && !input && !out);
+            }];
+            [owner guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
+                assert(result == ENOTSUP && !parked);
+            }];
+            [foreignWorker invalidate];
+            puts("process-worker-endpoint-scope-ok");
+            fflush(stdout);
+            _Exit(0);
+        }
         if (wrongPeerPID) {
             assert(code == EPROTO && !output && !errors);
             assert(atomic_load(&workerObservations) == 0 && atomic_load(&workerDisconnects) >= 1);
