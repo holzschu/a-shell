@@ -299,22 +299,38 @@ static void check_groups(id<AShellSpawnBrokerWire> broker, id<AShellSpawnBrokerW
     _Exit(0);
 }
 
-static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit) {
+static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit, BOOL aot, int refusal) {
     NSFileHandle *image = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"image.wasm"]];
     NSFileHandle *continuation = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"valid.asw"]];
     int channel[2];
     assert(image && continuation && pipe(channel) == 0);
-    ashell_process_grant_slot slot = {{channel[1], 60, FD_CLOEXEC}, NULL};
+    ashell_process_grant_slot slots[] = {
+        {{STDIN_FILENO, 0, 0}, NULL}, {{STDOUT_FILENO, 1, 0}, NULL}, {{STDERR_FILENO, 2, 0}, NULL},
+        {{channel[1], aot ? 6 : 60, FD_CLOEXEC}, NULL},
+    };
     NSData *descriptors = nil;
     NSArray<NSFileHandle *> *handles = nil;
-    assert(ashell_encode_exact_process_grant(&slot, 1, -1, &descriptors, &handles) == 0);
+    assert(ashell_encode_exact_process_grant(aot ? slots : slots + 3, aot ? 4 : 1, -1, &descriptors, &handles) == 0);
     close(channel[1]);
     __block int code = -1, decision = -1, status = -1;
     NSUUID *request = NSUUID.UUID;
-    [broker prepareIndexedChildV1:request arguments:@[@"wasmkit", @"unavailable.wasm"] descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home]] cols:80 rows:24 tty:NO separateStderr:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+    NSArray *arguments = aot ? @[@"wasm-aot", @"-c", @"ignored on rewind"] : @[@"wasmkit", @"unavailable.wasm"];
+    [broker prepareIndexedChildV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home]] cols:80 rows:24 tty:NO separateStderr:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
         code = result;
         if (!result) assert(output && !errors);
     }];
+    if (refusal) {
+        assert(code == refusal);
+        for (NSFileHandle *handle in handles) [handle closeFile];
+        [broker releaseChild:request.UUIDString];
+        [broker childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
+        assert(code == ESRCH && decision == 0);
+        struct pollfd readable = {channel[0], POLLIN, 0};
+        char byte;
+        assert(poll(&readable, 1, 2000) == 1 && read(channel[0], &byte, 1) == 0 && close(channel[0]) == 0);
+        puts("process-aot-indexed-refused-ok");
+        return;
+    }
     if (code) fprintf(stderr, "indexed prepare: %s (%d)\n", strerror(code), code);
     assert(code == 0);
     // Close the sender's duplicate so EOF observes worker grant lifetime.
@@ -336,7 +352,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
             [broker reapChildV1:request reply:^(int result, int waitStatus) { code = result; status = waitStatus; }];
             if (!code) usleep(10000);
         } while (!code);
-        assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 110);
+        assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == (aot ? 37 : 110));
         [broker reapChildV1:request reply:^(int result, int waitStatus) { code = result; }];
         assert(code == -ECHILD);
     }
@@ -362,7 +378,8 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
         assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 126);
         [broker releaseChild:ordinary.UUIDString];
     }
-    puts(commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
+    puts(aot ? (commit ? "process-aot-indexed-commit-ok" : "process-aot-indexed-release-ok") :
+               (commit ? "process-indexed-commit-ok" : "process-indexed-release-ok"));
 }
 
 static void deadline(int signal) { (void)signal; _Exit(124); }
@@ -371,6 +388,10 @@ int main(int argc, char **argv) {
         BOOL indexedSender = argc == 3 && strcmp(argv[2], "indexed-sender") == 0;
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
+        BOOL aotCommit = argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0;
+        BOOL aotRelease = argc == 3 && strcmp(argv[2], "aot-indexed-release") == 0;
+        BOOL aotRefusal = argc == 3 && strcmp(argv[2], "aot-indexed-refused") == 0;
+        BOOL aot = aotCommit || aotRelease || aotRefusal;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
@@ -381,7 +402,7 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || indexedSender || indexedCommit || indexedRelease || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || indexedSender || indexedCommit || indexedRelease || aot || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -390,11 +411,11 @@ int main(int argc, char **argv) {
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
         NSObject<AShellPaneWire> *service = ashell_worker_service();
         id workerService = service;
-        if (indexedSender || indexedCommit || indexedRelease || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (indexedSender || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             DropCommitReply *fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = indexedSender || indexedCommit || indexedRelease;
+            fault.passCommit = indexedSender || indexedCommit || indexedRelease || aot;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -445,8 +466,8 @@ int main(int argc, char **argv) {
             if (!code) puts("process-indexed-sender-ok");
             return code;
         }
-        if (indexedCommit || indexedRelease) {
-            check_indexed(initial, home, cwd, indexedCommit);
+        if (indexedCommit || indexedRelease || aot) {
+            check_indexed(initial, home, cwd, indexedCommit || aotCommit, aot, aotRefusal ? ENOEXEC : 0);
             return 0;
         }
         if (groups) {
