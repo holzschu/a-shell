@@ -281,7 +281,13 @@ static void check_groups(id<AShellSpawnBrokerWire> broker, id<AShellSpawnBrokerW
     _Exit(0);
 }
 
-static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit) {
+static int job_event(id<AShellSpawnBrokerWire> broker, int pid, int flags) {
+    __block int result = -EPIPE;
+    [broker processControlV1:AShellProcessWaitJobEvent target:pid value:flags reply:^(int status) { result = status; }];
+    return result;
+}
+
+static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd, BOOL commit, BOOL brokerJobs) {
     NSFileHandle *image = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"image.wasm"]];
     NSFileHandle *continuation = [NSFileHandle fileHandleForUpdatingAtPath:[home stringByAppendingPathComponent:@"valid.asw"]];
     int channel[2];
@@ -311,7 +317,45 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
     if (commit) {
         [broker commitChildV1:request reply:^(int result) { code = result; }];
         assert(code == 0);
-        if (indexedEntry) {
+        if (brokerJobs) {
+            assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+            __block int pid = -1, parent = -1;
+            [broker childProcessIDV1:request reply:^(int result) { pid = result; }];
+            [broker processControlV1:AShellProcessGetPID target:0 value:0 reply:^(int result) { parent = result; }];
+            assert(pid > 0 && parent > 0 && pid != parent);
+            [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+            if (code == ENOTSUP) {
+                puts("broker does not route cooperative STOP");
+                fflush(stdout);
+                _Exit(82);
+            }
+            assert(code == 0);
+            assert(job_event(broker, pid, AShellJobStopped) == 0);
+            assert(job_event(broker, parent, AShellJobStopped) == -ECHILD);
+            assert(job_event(broker, pid, AShellJobPeek) == -EINVAL);
+            // CONT before the guest enters its first checkpoint is not a job event.
+            [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
+            assert(code == 0);
+            assert(job_event(broker, pid, AShellJobStopped | AShellJobContinued) == 0);
+            [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+            assert(code == 0);
+            dispatch_semaphore_signal(indexedStart);
+            int stopped = 0;
+            for (unsigned i = 0; !stopped && i < 100; i++) {
+                stopped = job_event(broker, pid, AShellJobStopped | AShellJobPeek);
+                if (!stopped) usleep(10000);
+            }
+            assert(stopped == W_STOPCODE(SIGSTOP));
+            assert(job_event(broker, pid, AShellJobContinued) == 0);
+            assert(job_event(broker, pid, AShellJobStopped) == stopped);
+            assert(job_event(broker, pid, AShellJobStopped) == 0);
+            assert(poll(&readable, 1, 100) == 0);
+            [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
+            assert(code == 0);
+            assert(job_event(broker, pid, AShellJobContinued | AShellJobPeek) == W_STOPCODE(SIGCONT));
+            assert(job_event(broker, pid, AShellJobContinued) == W_STOPCODE(SIGCONT));
+            assert(job_event(broker, pid, AShellJobContinued) == 0);
+        } else if (indexedEntry) {
             assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
             id<AShellPaneWire> owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
             [owner guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
@@ -332,8 +376,8 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
                 _Exit(83);
             }
             assert(poll(&readable, 1, 100) == 0);
-            [owner guestJobControlV1:request signal:SIGCONT reply:^(int result, BOOL stillParked) {
-                assert(result == 0 && !stillParked);
+            [owner guestJobControlV1:request signal:SIGCONT reply:^(int result, BOOL wasParked) {
+                assert(result == 0 && wasParked);
             }];
         }
         assert(poll(&readable, 1, 2000) == 1);
@@ -369,7 +413,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
         assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 126);
         [broker releaseChild:ordinary.UUIDString];
     }
-    puts(indexedEntry ? "process-indexed-guest-pause-ok" : commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
+    puts(brokerJobs ? "process-indexed-broker-job-events-ok" : indexedEntry ? "process-indexed-guest-pause-ok" : commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
 }
 
 static int signalPipe[2];
@@ -398,7 +442,8 @@ static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
-        BOOL indexedPause = argc == 3 && strcmp(argv[2], "indexed-pause") == 0;
+        BOOL brokerJobs = argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0;
+        BOOL indexedPause = brokerJobs || (argc == 3 && strcmp(argv[2], "indexed-pause") == 0);
         BOOL indexedCommit = indexedPause || (argc == 3 && strcmp(argv[2], "indexed-commit") == 0);
         if (indexedPause) {
             indexedEntry = dispatch_semaphore_create(0);
@@ -488,7 +533,7 @@ int main(int argc, char **argv) {
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
         if (indexedCommit || indexedRelease) {
-            check_indexed(initial, home, cwd, indexedCommit);
+            check_indexed(initial, home, cwd, indexedCommit, brokerJobs);
             return 0;
         }
         if (groups) {

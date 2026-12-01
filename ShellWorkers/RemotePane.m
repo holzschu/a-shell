@@ -41,6 +41,8 @@ static void log_host_library(const char *phase) {
 // Both signal fields are protected by @synchronized(pane).
 @property(nonatomic) NSUInteger pendingTerminations;
 @property(nonatomic) BOOL terminationAcknowledged;
+// Job state is also protected by @synchronized(pane).
+@property(nonatomic) BOOL stopRequested, guestStopped, stoppedPending, continuedPending;
 @property(nonatomic, strong) NSUUID *request;
 @property(nonatomic, strong) NSFileHandle *completionReader;
 @property(nonatomic, strong) NSFileHandle *completionWriter;
@@ -62,6 +64,31 @@ static void log_host_library(const char *phase) {
     log_host_library("after_scope_release");
 }
 @end
+
+// Called under the pane lock. Do not turn the STOP request into an event
+// until the worker reports that the indexed guest has actually parked.
+static int guest_job_control(RemotePane *pane, int signal) {
+    if (pane.executorExit || pane.cancelled) return ESRCH;
+    if (pane.interrupted) return EPIPE;
+    __block int result = EPIPE;
+    __block BOOL parked = NO;
+    [pane.proxy guestJobControlV1:pane.request signal:signal reply:^(int status, BOOL stopped) {
+        result = status;
+        parked = stopped;
+    }];
+    if (result) return result;
+    if (signal == SIGSTOP) pane.stopRequested = YES;
+    if (pane.stopRequested && parked && !pane.guestStopped) {
+        pane.guestStopped = YES;
+        pane.stoppedPending = YES;
+    }
+    if (signal == SIGCONT) {
+        // The worker samples the parked state under the same lock as resume.
+        pane.continuedPending |= pane.guestStopped && parked;
+        pane.stopRequested = pane.guestStopped = NO;
+    }
+    return 0;
+}
 
 // Logical IDs never alias a recycled worker PID or an unrelated scope.
 static int reserve_process_id(void) {
@@ -143,7 +170,38 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         self.processDomain = domain;
     }
 }
+- (int)waitJobEvent:(int)pid flags:(int)flags {
+    if (pid <= 0 || !(flags & (AShellJobStopped | AShellJobContinued)) ||
+        (flags & ~(AShellJobPeek | AShellJobStopped | AShellJobContinued))) return -EINVAL;
+    RemotePane *pane = nil;
+    @synchronized (self) {
+        for (BrokerChild *child in self.children.objectEnumerator) {
+            if (child.tracked && child.decision == AShellChildCommitted && !child.reaped &&
+                child.process.pid == pid && child.process.parentPID == self.process.pid) {
+                pane = (__bridge RemotePane *)child.job;
+                break;
+            }
+        }
+    }
+    if (!pane) return -ECHILD;
+    @synchronized (pane) {
+        if (pane.stopRequested && !pane.guestStopped) {
+            int error = guest_job_control(pane, 0);
+            if (error && error != ESRCH) return -error;
+        }
+        if ((flags & AShellJobStopped) && pane.stoppedPending) {
+            if (!(flags & AShellJobPeek)) pane.stoppedPending = NO;
+            return W_STOPCODE(SIGSTOP);
+        }
+        if ((flags & AShellJobContinued) && pane.continuedPending) {
+            if (!(flags & AShellJobPeek)) pane.continuedPending = NO;
+            return W_STOPCODE(SIGCONT);
+        }
+    }
+    return 0;
+}
 - (int)processControl:(int)operation target:(int)target value:(int)value {
+    if (operation == AShellProcessWaitJobEvent) return [self waitJobEvent:target flags:value];
     [self ensureProcessDomain];
     ProcessDomain *domain = self.processDomain;
     LogicalProcess *caller = self.process;
@@ -425,10 +483,23 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    BOOL guestSignal = signal == SIGSTOP || signal == SIGCONT;
+    if (signal != 0 && signal != SIGTERM && !guestSignal) { reply(ENOTSUP); return; }
+    if (guestSignal && self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) {
+        reply(ESRCH);
+        return;
+    }
     BrokerChild *child = request ? [self child:request.UUIDString] : nil;
     if (!child.tracked) { reply(ESRCH); return; }
     RemotePane *pane = (__bridge RemotePane *)child.job;
+    if (guestSignal) {
+        int result;
+        @synchronized (pane) {
+            result = guest_job_control(pane, signal);
+        }
+        reply(result);
+        return;
+    }
     @synchronized (pane) {
         int observed = pane.executorExit;
         if (observed > 0 || observed == AShellExecutorDeathWithoutStatus) { reply(ESRCH); return; }

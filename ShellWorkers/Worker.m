@@ -48,11 +48,13 @@ __attribute__((used, visibility("default"))) void herdr_worker_guest_wait_readab
     herdr_worker_guest_checkpoint();
 }
 
-static void resumeGuest(void) {
+static BOOL resumeGuest(void) {
     pthread_mutex_lock(&guestJobLock);
+    BOOL wasParked = guestParked;
     guestPauseRequested = guestParked = NO;
     pthread_cond_broadcast(&guestJobResume);
     pthread_mutex_unlock(&guestJobLock);
+    return wasParked;
 }
 static int (*resume_indexed_wasmkit)(int, char **, void *, const ashell_process_descriptor *,
                                       const char *const *, size_t, int);
@@ -525,7 +527,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         else if (!_guestCommitted) error = EAGAIN;
         else if (!_indexedGuest) error = ENOTSUP;
         else if (signal != 0 && signal != SIGSTOP && signal != SIGCONT) error = EINVAL;
-        else if (signal == SIGCONT) resumeGuest();
+        else if (signal == SIGCONT) parked = resumeGuest();
         else {
             pthread_mutex_lock(&guestJobLock);
             if (signal == SIGSTOP) guestPauseRequested = YES;
