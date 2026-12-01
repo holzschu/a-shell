@@ -185,6 +185,21 @@ int ashell_worker_native_terminal_control(int fd, int operation, int value, stru
 }
 
 __attribute__((used, visibility("default")))
+int ashell_worker_command_terminal_control(int operation, int value, struct termios *attributes) {
+    // Command input can be a relay, pipe, or file. Send only a live terminal
+    // output to the existing broker check; never grant authority to input.
+    FILE *outputs[] = {thread_stdout, thread_stderr};
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(*outputs); i++) {
+        if (!outputs[i]) continue;
+        int fd = fileno(outputs[i]);
+        if (fd < 0) continue;
+        int result = ashell_worker_native_terminal_control(fd, operation, value, attributes);
+        if (result != -ENOTTY) return result;
+    }
+    return -ENOTTY;
+}
+
+__attribute__((used, visibility("default")))
 int herdr_worker_open_null_device(int access, int *opened) {
     if (!opened) return EINVAL;
     *opened = -1;

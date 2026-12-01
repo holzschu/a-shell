@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 #import "PaneWire.h"
+#include "NativePane.h"
 #import "ios_system.h"
 #include <assert.h>
 #include <dlfcn.h>
@@ -10,6 +11,10 @@
 #include <sys/wait.h>
 #import <objc/runtime.h>
 #include "ProcessGrantWire.h"
+
+#ifdef NDEBUG
+#error This fixture requires active assertions.
+#endif
 
 static dispatch_semaphore_t indexedEntry, indexedStart;
 
@@ -181,9 +186,67 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         if (control(input, 1, TCSANOW, &attrs) || control(output, 0, 0, &attrs) || (attrs.c_lflag & ECHO)) return 96;
         int unrelated[2];
         if (pipe(unrelated)) return 97;
-        int rejected = control(unrelated[0], 0, 0, &attrs);
-        close(unrelated[0]); close(unrelated[1]);
-        return rejected == -ENOTTY ? 0 : 98;
+        assert(control(unrelated[0], AShellTTYGetAttributes, 0, &attrs) == -ENOTTY);
+        int status = 0;
+        if (ios_getenv("ASHELL_FIXTURE_COMMAND_TERMINAL")) {
+            int (*commandTTY)(int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_command_terminal_control");
+            if (!commandTTY) status = 99;
+            else {
+                FILE *savedInput = thread_stdin, *savedOutput = thread_stdout, *savedError = thread_stderr;
+                FILE *pipeInput = fdopen(unrelated[0], "r");
+                FILE *regular = tmpfile();
+                assert(pipeInput && regular);
+                thread_stdin = pipeInput;
+                // Pending command input must survive every terminal operation.
+                assert(fcntl(unrelated[0], F_SETFL, fcntl(unrelated[0], F_GETFL) | O_NONBLOCK) == 0);
+                assert(write(unrelated[1], "P", 1) == 1);
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) || (attrs.c_lflag & ECHO)) return 100;
+                // Errors from the terminal operation itself are returned, not skipped.
+                if (commandTTY(AShellTTYGetAttributes, 0, NULL) != -EFAULT ||
+                    commandTTY(AShellTTYSetAttributes, 12345, &attrs) != -EINVAL ||
+                    commandTTY(-1, 0, &attrs) != -EINVAL) return 104;
+                attrs.c_lflag |= ECHO;
+                if (commandTTY(AShellTTYSetAttributes, TCSANOW, &attrs) || control(output, AShellTTYGetAttributes, 0, &attrs) ||
+                    !(attrs.c_lflag & ECHO)) return 105;
+                attrs.c_lflag &= ~ECHO;
+                if (commandTTY(AShellTTYSetAttributes, TCSANOW, &attrs) || control(output, AShellTTYGetAttributes, 0, &attrs) ||
+                    (attrs.c_lflag & ECHO)) return 105;
+                char byte;
+                if (read(unrelated[0], &byte, 1) != 1 || byte != 'P') return 109;
+                assert(fcntl(unrelated[1], F_SETNOSIGPIPE, 1) == 0);
+                thread_stdin = regular;
+                assert(fclose(pipeInput) == 0);
+                unrelated[0] = -1;
+                if (write(unrelated[1], "X", 1) != -1 || errno != EPIPE) return 101;
+                assert(control(fileno(regular), AShellTTYGetAttributes, 0, &attrs) == -ENOTTY);
+                thread_stdout = regular; // stderr is still connected to the terminal.
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs)) return 102;
+                thread_stderr = regular;
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) != -ENOTTY) return 103;
+                // A live terminal input still confers no authority.
+                thread_stdin = savedInput;
+                assert(control(fileno(savedInput), AShellTTYGetAttributes, 0, &attrs) == 0);
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) != -ENOTTY) return 108;
+                // Unregistered pipes pass the local check and are refused by the broker.
+                int outputPipe[2], errorPipe[2];
+                assert(pipe(outputPipe) == 0 && pipe(errorPipe) == 0);
+                FILE *pipeOutput = fdopen(outputPipe[1], "w"), *pipeError = fdopen(errorPipe[1], "w");
+                assert(pipeOutput && pipeError);
+                thread_stdout = pipeOutput;
+                thread_stderr = savedError;
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs)) return 106;
+                thread_stderr = pipeError;
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) != -ENOTTY) return 107;
+                thread_stdout = savedOutput;
+                thread_stderr = savedError;
+                assert(fclose(pipeOutput) == 0 && fclose(pipeError) == 0);
+                assert(close(outputPipe[0]) == 0 && close(errorPipe[0]) == 0);
+                assert(fclose(regular) == 0);
+            }
+        }
+        if (unrelated[0] >= 0) close(unrelated[0]);
+        close(unrelated[1]);
+        return status;
     }
     if (ios_getenv("ASHELL_FIXTURE_NULL_DEVICE")) {
         int (*openNull)(int, int *) = dlsym(RTLD_DEFAULT, "herdr_worker_open_null_device");
@@ -612,7 +675,8 @@ int main(int argc, char **argv) {
             indexedStart = dispatch_semaphore_create(0);
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
-        bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
+        bool commandTerminal = argc == 3 && strcmp(argv[2], "command-terminal") == 0;
+        bool logicalRoot = commandTerminal || (argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0);
         BOOL aotPause = argc == 3 && strcmp(argv[2], "aot-indexed-pause-denied") == 0;
         if (aotPause) {
             indexedEntry = dispatch_semaphore_create(0);
@@ -789,7 +853,9 @@ int main(int argc, char **argv) {
         if (logicalRoot) {
             __block NSString *child;
             __block NSFileHandle *terminal;
-            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_TERMINAL=1"]
+            NSMutableArray *env = [NSMutableArray arrayWithArray:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_TERMINAL=1"]];
+            if (commandTerminal) [env addObject:@"ASHELL_FIXTURE_COMMAND_TERMINAL=1"];
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:env
                            cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
                 code = result;
                 child = token;
@@ -808,18 +874,32 @@ int main(int argc, char **argv) {
                 puts("worker has no authenticated logical terminal callback");
                 return 80;
             }
+            if (status == 99 && commandTerminal) {
+                [initial releaseChild:child];
+                puts("worker has no command terminal attachment callback");
+                return 84;
+            }
+            if (commandTerminal && status >= 100 && status <= 109) {
+                [initial releaseChild:child];
+                const char *failures[] = {"terminal output did not supply command tty", "broker kept the pipe reader alive", "terminal stderr did not supply command tty", "command tty allowed with both outputs redirected", "command tty did not return terminal errors", "command tty attributes did not reach the terminal", "terminal stderr did not supply command tty behind an output pipe", "command tty allowed with both outputs on unregistered pipes", "live terminal input granted command tty", "command tty consumed pending command input"};
+                puts(failures[status - 100]);
+                return status;
+            }
             if (status) fprintf(stderr, "logical terminal fixture exited %d\n", status);
             assert(status == 0);
             // Even a real descriptor from this pane is not enough on a foreign connection.
             EndpointDelegate *impostor __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
             NSXPCListener *wrongPeer = listen(impostor, workerConnection.exportedObject, @protocol(AShellSpawnBrokerWire));
             NSXPCConnection *foreignTerminal = connect_broker(wrongPeer);
+            __block int rejected = EPIPE;
             [broker_proxy(foreignTerminal) streamTerminalV1:terminal operation:0 value:0 attributes:[NSData data] reply:^(int result, NSData *attributes) {
-                assert(result == -ENOTTY && !attributes.length);
+                rejected = result;
+                assert(!attributes.length);
             }];
+            assert(rejected == -ENOTTY);
             [foreignTerminal invalidate];
             [initial releaseChild:child];
-            puts("process-worker-logical-root-terminal-ok");
+            puts(commandTerminal ? "process-worker-command-terminal-ok" : "process-worker-logical-root-terminal-ok");
             return 0;
         }
         if (legacy) {
