@@ -81,7 +81,7 @@ static IndexedEngine load_indexed_engine(void *framework, const char *prepare, c
     return engine.prepare && engine.release && engine.resume ? engine : (IndexedEngine){0};
 }
 
-static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
+static int bind_indexed_engine(int continuation, IndexedEngine *engine, BOOL *checkpointGuest) {
     struct stat info;
     if (fstat(continuation, &info) < 0) return errno;
     if (!S_ISREG(info.st_mode)) return ENOEXEC;
@@ -104,11 +104,12 @@ static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
     });
     // The held file selects only an engine. Preflight still verifies its full
     // envelope, image digest, and rewind state before reserving the pane.
-    *engine = memcmp(magic, "ASA1", sizeof(magic)) == 0 ? aot : wasmkit;
+    *checkpointGuest = memcmp(magic, "ASA1", sizeof(magic)) != 0;
+    *engine = *checkpointGuest ? wasmkit : aot;
     return engine->resume ? 0 : ENOTSUP;
 }
 
-typedef int (^IndexedPanePreparation)(const char *, const char *const *, ashell_pane_options *, int *, void **);
+typedef int (^IndexedPanePreparation)(const char *, const char *const *, ashell_pane_options *, int *, void **, BOOL *);
 
 static atomic_bool interactive_input;
 __attribute__((used, visibility("default"))) void startInteractive(void) { atomic_store(&interactive_input, true); }
@@ -382,7 +383,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (!request || !image || !continuation || arguments.count < 2) { reply(EINVAL, nil, nil, getpid()); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil, getpid()); return; }
-    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane) {
+    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
         size_t count = 0;
         int workingDirectory = -1;
@@ -401,7 +402,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
             remaining -= length + 1;
         }
         IndexedEngine engine;
-        error = bind_indexed_engine(continuation.fileDescriptor, &engine);
+        error = bind_indexed_engine(continuation.fileDescriptor, &engine, checkpointGuest);
         if (error) return error;
         void *state = NULL;
         error = engine.prepare(image.fileDescriptor, continuation.fileDescriptor, &state);
@@ -514,7 +515,8 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     int secretFd = secretInput ? secretInput.fileDescriptor : -1;
     ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separateStderr,
         .secret_input_fd = secretInput ? &secretFd : NULL};
-    int error = indexed ? indexed(directory.fileSystemRepresentation, values, &options, &fd, &_pane) : request
+    BOOL checkpointGuest = NO;
+    int error = indexed ? indexed(directory.fileSystemRepresentation, values, &options, &fd, &_pane, &checkpointGuest) : request
         ? ashell_worker_pane_prepare(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane)
         : ashell_pane_spawn_ex(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane);
     free(values);
@@ -522,7 +524,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     else if (request) @synchronized (self) {
         _request = request;
         _requestConnection = NSXPCConnection.currentConnection;
-        _indexedGuest = indexed != nil;
+        _indexedGuest = checkpointGuest;
     }
     NSFileHandle *handle = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     NSFileHandle *errorHandle = !error && options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
@@ -637,7 +639,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         _pane = NULL;
         _request = nil;
         _requestConnection = nil;
-        _indexedGuest = _guestCommitted = NO;
+        _indexedGuest = _guestCommitted = _interactivePrepared = NO;
     }
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;

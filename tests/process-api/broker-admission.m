@@ -443,7 +443,17 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
     if (commit) {
         [broker commitChildV1:request reply:^(int result) { code = result; }];
         assert(code == 0);
-        if (brokerJobs) {
+        if (aot && indexedEntry) {
+            assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+            [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+            if (!code) {
+                puts("checkpoint-free AOT accepted cooperative STOP");
+                fflush(stdout);
+                _Exit(79);
+            }
+            assert(code == ENOTSUP);
+            dispatch_semaphore_signal(indexedStart);
+        } else if (brokerJobs) {
             assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
             __block int pid = -1, parent = -1;
             [broker childProcessIDV1:request reply:^(int result) { pid = result; }];
@@ -556,7 +566,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
         assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 126);
         [broker releaseChild:ordinary.UUIDString];
     }
-    puts(brokerJobs ? "process-indexed-broker-job-events-ok" : indexedEntry ? "process-indexed-guest-pause-ok" : aot ? (commit ? "process-aot-indexed-commit-ok" : "process-aot-indexed-release-ok") : (commit ? "process-indexed-commit-ok" : "process-indexed-release-ok"));
+    puts(aot && indexedEntry ? "process-aot-cooperative-stop-refused-ok" : brokerJobs ? "process-indexed-broker-job-events-ok" : indexedEntry ? "process-indexed-guest-pause-ok" : aot ? (commit ? "process-aot-indexed-commit-ok" : "process-aot-indexed-release-ok") : (commit ? "process-indexed-commit-ok" : "process-indexed-release-ok"));
 }
 
 static int signalPipe[2];
@@ -601,7 +611,12 @@ int main(int argc, char **argv) {
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
-        BOOL aotCommit = argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0;
+        BOOL aotPause = argc == 3 && strcmp(argv[2], "aot-indexed-pause-denied") == 0;
+        if (aotPause) {
+            indexedEntry = dispatch_semaphore_create(0);
+            indexedStart = dispatch_semaphore_create(0);
+        }
+        BOOL aotCommit = aotPause || (argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0);
         BOOL aotRelease = argc == 3 && strcmp(argv[2], "aot-indexed-release") == 0;
         BOOL aotRefusal = argc == 3 && strcmp(argv[2], "aot-indexed-refused") == 0;
         BOOL aotUnavailable = argc == 3 && strcmp(argv[2], "aot-indexed-unavailable") == 0;

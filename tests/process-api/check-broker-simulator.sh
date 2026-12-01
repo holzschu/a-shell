@@ -3,7 +3,7 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
+      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
     printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
     exit 2
@@ -65,6 +65,16 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --aot-pause ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" aot-indexed-pause-denied 79 'checkpoint-free AOT accepted cooperative STOP' aot-indexed-pause-denied
+    run_row "$proof/green" aot-indexed-pause-denied 0 process-aot-cooperative-stop-refused-ok aot-indexed-pause-denied
+    run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
+    exit 0
+fi
 if [[ ${7-} == --indexed-pause ]]; then
     indexed_image=${10} indexed_checkpoint=${11}
     ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
