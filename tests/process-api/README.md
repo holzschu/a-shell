@@ -53,4 +53,6 @@ The indexed broker accepts an `ASA1` continuation only if the embedded WasmKitCo
 
 `--indexed-pid` checks that the sender obtains the reserved PID before committing. The fixture substitutes a failed reply to the former post-commit PID query; the child must still produce its pipe byte and be reaped exactly once.
 
+`--aot-host-null` uses the opt-in Dash image and a WasmKitCommand framework with the fixed-device runtime companion. Pass the host sender without the null-device callback as the base. The foreground invocation starts an asynchronous Dash child, reads its output, and reaps status 37 with empty stderr. `--aot-indexed` also checks that the broker denies an unleased caller, rejects extra open flags, and grants only plain read, write, or read-write access to `/dev/null` through the existing worker lease. No path comes from the guest on this broker request.
+
 In a disposable test app with `wasm-aot` enabled, run `dash aot-dash-fork.sh` in a fresh Documents subdirectory. Require exit 0, a positive child ID with status 37, pipe output `P`, and a separate admission receipt from a fresh ExtensionKit worker. The script alone cannot distinguish a real worker from a host fixture that returns a synthetic child ID.

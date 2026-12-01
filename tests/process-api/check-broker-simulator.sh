@@ -2,9 +2,9 @@
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
-      ( $# != 8 || ${7-} != --aot-host ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
       ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --aot-host COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -22,7 +22,7 @@ build_row() {
     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" -o "$out/check"
     plutil -create xml1 "$out/commandDictionary.plist"
     plutil -insert broker-admission-fixture -json '["MAIN","broker_admission_fixture","","no"]' "$out/commandDictionary.plist"
-    if [[ $mode_arg == --aot-host ]]; then
+    if [[ $mode_arg == --aot-host || $mode_arg == --aot-host-null ]]; then
         plutil -insert wasm-aot -json '["WasmKitCommand.framework/WasmKitCommand","ashell_wasm_aot","wasmkit","","file"]' "$out/commandDictionary.plist"
     fi
     cmp "$product/ios_system.framework/ios_system" "$out/Frameworks/ios_system.framework/ios_system"
@@ -64,11 +64,16 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
-if [[ ${7-} == --aot-host ]]; then
+if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
     ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
-    run_row "$proof/red" aot-host 2 'wasm-aot: 1: Cannot fork' aot-host
-    run_row "$proof/green" aot-host 0 process-host-aot-fork-ok aot-host
+    if [[ ${7-} == --aot-host-null ]]; then
+        run_row "$proof/red" aot-host-null 2 'wasm-aot: 0: cannot open /dev/null: No such file' aot-host-null
+        run_row "$proof/green" aot-host-null 0 process-host-aot-fork-ok aot-host-null
+    else
+        run_row "$proof/red" aot-host 2 'wasm-aot: 1: Cannot fork' aot-host
+        run_row "$proof/green" aot-host 0 process-host-aot-fork-ok aot-host
+    fi
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi

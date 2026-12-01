@@ -444,7 +444,8 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
-        BOOL hostAOT = argc == 3 && strcmp(argv[2], "aot-host") == 0;
+        BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
+        BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
         BOOL indexedSender = losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
@@ -506,7 +507,11 @@ int main(int argc, char **argv) {
             ios_setStreams(stdin, output, errors);
             int pid = ios_fork();
             ios_setenv("HOME", home.fileSystemRepresentation, 1);
-            ios_system("wasm-aot -c '(printf P; exit 37); [ \"$?\" = 37 ]'");
+            // An asynchronous child initializes its stdin from /dev/null.
+            // The fixed-device companion image must exercise that path.
+            ios_system(hostNull
+                ? "wasm-aot -c '(printf P; exit 37) & child=$!; wait \"$child\"; [ \"$?\" = 37 ] || exit 2'"
+                : "wasm-aot -c '(printf P; exit 37); [ \"$?\" = 37 ]'");
             ios_waitpid(pid);
             int status = ios_getCommandStatus();
             ios_releaseThreadId(pid);
