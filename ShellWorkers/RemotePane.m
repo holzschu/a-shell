@@ -12,6 +12,8 @@
 #include <limits.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <termios.h>
 #include <sys/wait.h>
 
 extern void ashell_extension_connect(const char *, void (^)(NSXPCConnection *, NSError *));
@@ -118,6 +120,8 @@ static int reserve_process_id(void) {
 @property(nonatomic, strong, readonly) NSMapTable<NSNumber *, LogicalProcess *> *processes;
 @property(nonatomic) int terminalSession, foregroundGroup;
 @property(nonatomic, strong) NSNumber *terminalDevice;
+@property(nonatomic, strong) NSSet<NSData *> *terminalStreams;
+@property(nonatomic) struct termios terminalAttributes;
 - (BOOL)hasGroup:(int)group inSession:(int)session;
 @end
 @implementation ProcessDomain
@@ -161,7 +165,74 @@ static int remote_pane_start(const char *, const char *, unsigned, unsigned, con
                              ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *, IndexedPrepare);
 static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
 
+static NSData *terminal_identity(int fd) {
+    struct stat info;
+    if (fd < 0 || fstat(fd, &info) || !(S_ISFIFO(info.st_mode) || S_ISSOCK(info.st_mode))) return nil;
+    uint64_t identity[] = {(uint64_t)info.st_dev, (uint64_t)info.st_ino};
+    return [NSData dataWithBytes:identity length:sizeof(identity)];
+}
+
 @implementation SpawnBroker
+- (int)registerTerminal:(int)host input:(int)input output:(int)output {
+    NSData *channel = terminal_identity(host), *reader = terminal_identity(input), *writer = terminal_identity(output);
+    if (!channel || !reader || !writer) return ENOTTY;
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    if (!domain) return EAGAIN;
+    @synchronized (domain) {
+        if (domain.terminalDevice || domain.terminalStreams) return EBUSY;
+        struct termios attrs = {
+            .c_iflag = ICRNL | IXON, .c_oflag = OPOST | ONLCR, .c_cflag = CS8 | CREAD,
+            .c_lflag = ICANON | ECHO | ISIG | IEXTEN, .c_ispeed = B38400, .c_ospeed = B38400,
+        };
+        memset(attrs.c_cc, _POSIX_VDISABLE, sizeof(attrs.c_cc));
+        attrs.c_cc[VINTR] = 3; attrs.c_cc[VQUIT] = 28; attrs.c_cc[VERASE] = 127;
+        attrs.c_cc[VKILL] = 21; attrs.c_cc[VEOF] = 4; attrs.c_cc[VSUSP] = 26;
+        attrs.c_cc[VSTART] = 17; attrs.c_cc[VSTOP] = 19; attrs.c_cc[VMIN] = 1; attrs.c_cc[VTIME] = 0;
+        domain.terminalAttributes = attrs;
+        domain.terminalStreams = [NSSet setWithArray:@[channel, reader, writer]];
+    }
+    return 0;
+}
+- (void)streamTerminalV1:(NSFileHandle *)descriptor operation:(int)operation value:(int)value attributes:(NSData *)attributes reply:(void (^)(int, NSData *))reply {
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    ProcessDomain *domain = self.processDomain;
+    NSData *identity = descriptor ? terminal_identity(descriptor.fileDescriptor) : nil;
+    NSData *output = [NSData data];
+    int status = -ENOTTY;
+    if (connection && connection == self.leaseConnection && domain && identity) @synchronized (domain) {
+        LogicalProcess *caller = self.process;
+        if (caller.admitted && caller.session == domain.terminalSession && [domain.terminalStreams containsObject:identity]) {
+            switch (operation) {
+                case AShellTTYGetAttributes: {
+                    struct termios attrs = domain.terminalAttributes;
+                    output = [NSData dataWithBytes:&attrs length:sizeof(attrs)];
+                    status = 0;
+                    break;
+                }
+                case AShellTTYSetAttributes: {
+                    struct termios attrs;
+                    if (attributes.length != sizeof(attrs) || (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH)) {
+                        status = -EINVAL;
+                        break;
+                    }
+                    [attributes getBytes:&attrs length:sizeof(attrs)];
+                    domain.terminalAttributes = attrs;
+                    status = 0;
+                    break;
+                }
+                case AShellTTYGetGroup: status = value == 0 ? domain.foregroundGroup : -EINVAL; break;
+                case AShellTTYSetGroup:
+                    if (value <= 0) status = -EINVAL;
+                    else if (![domain hasGroup:value inSession:caller.session]) status = -EPERM;
+                    else { domain.foregroundGroup = value; status = 0; }
+                    break;
+                default: status = -EINVAL; break;
+            }
+        }
+    }
+    reply(status, output);
+}
 - (void)ensureProcessDomain {
     @synchronized (self) {
         if (self.processDomain) return;
@@ -246,7 +317,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     LogicalProcess *caller = self.process;
     if (!caller) return -EAGAIN;
     @synchronized (domain) {
-        if (!caller.admitted || caller.session != domain.terminalSession) return -ENOTTY;
+        if (!caller.admitted || caller.session != domain.terminalSession || domain.terminalStreams) return -ENOTTY;
         NSNumber *identity = @(device);
         if (domain.terminalDevice && ![domain.terminalDevice isEqual:identity]) return -ENOTTY;
         if (operation == AShellTTYGetForegroundGroup) {
@@ -665,11 +736,16 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
         if (error) return error;
         __weak RemotePane *weak = pane;
+        bool interactiveRoot = !request && options->tty && !options->separate_stderr && ashell_pane_secret_input_fd(options) < 0;
+        NSUUID *interactiveRequest = interactiveRoot ? NSUUID.UUID : nil;
         NSXPCConnection *connection = pane.connection;
+        __weak SpawnBroker *terminalOwner = interactiveRoot ? (SpawnBroker *)connection.exportedObject : nil;
         __weak NSXPCConnection *peer = connection;
         void (^controlLost)(void) = ^{
             RemotePane *lost = weak;
             lost.interrupted = YES;
+            ProcessDomain *terminalDomain = terminalOwner.processDomain;
+            if (terminalDomain) @synchronized (terminalDomain) { terminalDomain.terminalStreams = nil; }
             // Start retirement so the observer resolves even if the peer stays alive.
             if (lost.request) ashell_extension_disconnect(lost.connection);
         };
@@ -716,6 +792,24 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, pane.probeDirectory, env, adopt);
         } else if (request) {
             [pane.proxy preparePaneV1:request command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:adopt];
+        } else if (interactiveRoot) {
+            [pane.proxy prepareInteractivePaneV1:interactiveRequest command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows stockSSH:ashell_stock_ssh_enabled() reply:adopt];
+            if (!error && (workerPID <= 0 || connection.processIdentifier != workerPID || ![terminalOwner isKindOfClass:SpawnBroker.class])) error = EPROTO;
+            if (!error) {
+                terminalOwner.leaseConnection = connection;
+                terminalOwner.leaseRequest = interactiveRequest;
+                error = EPIPE;
+                [pane.proxy copyLogicalTerminalV1:interactiveRequest reply:^(int status, NSFileHandle *input, NSFileHandle *output) {
+                    if (status == ENOTTY) error = 0; // Preserve kernel tty fallback.
+                    else if (status) error = status;
+                    else if (input && output) error = [terminalOwner registerTerminal:fd input:input.fileDescriptor output:output.fileDescriptor];
+                    else error = EPROTO;
+                }];
+                if (!error) {
+                    error = EPIPE;
+                    [pane.proxy commitInteractivePaneV1:interactiveRequest reply:^(int status) { error = status; }];
+                }
+            }
         } else {
             [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:adopt];
         }

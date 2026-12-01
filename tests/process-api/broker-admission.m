@@ -5,6 +5,7 @@
 #include <dlfcn.h>
 #include <signal.h>
 #include <poll.h>
+#include <termios.h>
 #include <stdatomic.h>
 #include <sys/wait.h>
 #import <objc/runtime.h>
@@ -105,6 +106,20 @@ static NSXPCConnection *connect_broker(NSXPCListener *listener) {
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
+    if (ios_getenv("ASHELL_FIXTURE_TERMINAL")) {
+        int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
+        if (!control) return 94;
+        struct termios attrs;
+        int input = fileno(thread_stdin), output = fileno(thread_stdout);
+        if (control(input, 0, 0, &attrs) || !(attrs.c_lflag & ICANON) || attrs.c_cc[VINTR] != 3) return 95;
+        attrs.c_lflag &= ~ECHO;
+        if (control(input, 1, TCSANOW, &attrs) || control(output, 0, 0, &attrs) || (attrs.c_lflag & ECHO)) return 96;
+        int unrelated[2];
+        if (pipe(unrelated)) return 97;
+        int rejected = control(unrelated[0], 0, 0, &attrs);
+        close(unrelated[0]); close(unrelated[1]);
+        return rejected == -ENOTTY ? 0 : 98;
+    }
     int inherited = dup(fileno(thread_stdout));
     if (inherited < 0) return 90;
     atomic_store(&writer, inherited);
@@ -472,6 +487,7 @@ int main(int argc, char **argv) {
             indexedStart = dispatch_semaphore_create(0);
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
+        bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
@@ -495,7 +511,7 @@ int main(int argc, char **argv) {
             return 85;
         }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || indexedCommit || indexedRelease || groups || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || indexedCommit || indexedRelease || groups || legacy || logicalRoot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -566,6 +582,42 @@ int main(int argc, char **argv) {
         __block int decision = -1;
         __block NSFileHandle *output;
         __block NSFileHandle *errors;
+        if (logicalRoot) {
+            __block NSString *child;
+            __block NSFileHandle *terminal;
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_TERMINAL=1"]
+                           cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
+                code = result;
+                child = token;
+                terminal = stream;
+                assert(result || (stream && !stderrStream));
+            }];
+            assert(code == 0 && child);
+            __block int status = 0;
+            do {
+                [initial pollChild:child reply:^(int result, int value) { code = result; status = value; }];
+                if (!code) usleep(10000);
+            } while (!code);
+            assert(code == 1);
+            if (status == 94) {
+                [initial releaseChild:child];
+                puts("worker has no authenticated logical terminal callback");
+                return 80;
+            }
+            if (status) fprintf(stderr, "logical terminal fixture exited %d\n", status);
+            assert(status == 0);
+            // Even a real descriptor from this pane is not enough on a foreign connection.
+            EndpointDelegate *impostor __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
+            NSXPCListener *wrongPeer = listen(impostor, workerConnection.exportedObject, @protocol(AShellSpawnBrokerWire));
+            NSXPCConnection *foreignTerminal = connect_broker(wrongPeer);
+            [broker_proxy(foreignTerminal) streamTerminalV1:terminal operation:0 value:0 attributes:[NSData data] reply:^(int result, NSData *attributes) {
+                assert(result == -ENOTTY && !attributes.length);
+            }];
+            [foreignTerminal invalidate];
+            [initial releaseChild:child];
+            puts("process-worker-logical-root-terminal-ok");
+            return 0;
+        }
         if (legacy) {
             [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home]]
                            cols:80 rows:24 tty:NO separateStderr:YES secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {

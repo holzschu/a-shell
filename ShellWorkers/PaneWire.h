@@ -8,6 +8,8 @@
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
 // Copy the logical input/output identities before the owning lease is committed.
 - (void)copyLogicalTerminalV1:(NSUUID *)request reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
+- (void)prepareInteractivePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)commitInteractivePaneV1:(NSUUID *)request reply:(void (^)(int))reply;
 // Observe or request a cooperative pause on the owning committed guest lease.
 // SIGCONT returns whether the guest was parked when the pause was cleared.
 - (void)guestJobControlV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int, BOOL))reply;
@@ -70,6 +72,8 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
 - (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;
+// Pass the actual descriptor; callers cannot self-assert a stream identity.
+- (void)streamTerminalV1:(NSFileHandle *)descriptor operation:(int)operation value:(int)value attributes:(NSData *)attributes reply:(void (^)(int, NSData *))reply;
 // 0 probes the tracked lease; SIGTERM asks its executor to terminate. Indexed
 // guests support cooperative SIGSTOP and SIGCONT without stopping the worker.
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;

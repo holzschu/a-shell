@@ -8,6 +8,7 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <termios.h>
 #include <locale.h>
 #include <pthread.h>
 #include <signal.h>
@@ -140,6 +141,30 @@ static int check_documents_write(NSURL *documents, NSString *probe) {
 }
 
 static id<AShellSpawnBrokerWire> spawnBroker;
+
+__attribute__((used, visibility("default")))
+int ashell_worker_native_terminal_control(int fd, int operation, int value, struct termios *attributes) {
+    id<AShellSpawnBrokerWire> broker = spawnBroker;
+    if (!broker) return -ENOTTY;
+    struct stat info;
+    if (fstat(fd, &info)) return -errno;
+    if (!S_ISFIFO(info.st_mode) && !S_ISSOCK(info.st_mode)) return -ENOTTY;
+    if ((operation == AShellTTYGetAttributes || operation == AShellTTYSetAttributes) && !attributes) return -EFAULT;
+    int duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (duplicate < 0) return -errno;
+    NSFileHandle *descriptor = [[NSFileHandle alloc] initWithFileDescriptor:duplicate closeOnDealloc:YES];
+    NSData *input = operation == AShellTTYSetAttributes ? [NSData dataWithBytes:attributes length:sizeof(*attributes)] : [NSData data];
+    __block int result = -EPIPE;
+    [broker streamTerminalV1:descriptor operation:operation value:value attributes:input reply:^(int status, NSData *output) {
+        result = status;
+        if (!status && operation == AShellTTYGetAttributes) {
+            if (output.length != sizeof(*attributes)) result = -EPROTO;
+            else [output getBytes:attributes length:sizeof(*attributes)];
+        }
+    }];
+    [descriptor closeAndReturnError:NULL];
+    return result;
+}
 
 __attribute__((used, visibility("default"))) int ashell_worker_process_control(int operation, int target, int value) {
     @autoreleasepool {
@@ -299,7 +324,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     void *_pane;
     NSUUID *_request;
     __weak NSXPCConnection *_requestConnection;
-    BOOL _indexedGuest, _guestCommitted;
+    BOOL _indexedGuest, _guestCommitted, _interactivePrepared;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
@@ -452,6 +477,24 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     NSFileHandle *handle = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     NSFileHandle *errorHandle = !error && options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
     reply(error, handle, errorHandle, getpid());
+}
+- (void)prepareInteractivePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    if (!request) { reply(EINVAL, nil, nil, getpid()); return; }
+    [self startPane:request command:command cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:YES separateStderr:NO secretInput:nil stockSSH:stockSSH indexed:nil reply:^(int status, NSFileHandle *output, NSFileHandle *errors, int pid) {
+        if (!status) @synchronized (self) { _interactivePrepared = YES; }
+        reply(status, output, errors, pid);
+    }];
+}
+- (void)commitInteractivePaneV1:(NSUUID *)request reply:(void (^)(int))reply {
+    int error = ESRCH;
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    @synchronized (self) {
+        if (connection && connection == _requestConnection && [_request isEqual:request] && _interactivePrepared) {
+            error = ashell_worker_pane_commit(_pane);
+            if (!error) _interactivePrepared = NO;
+        }
+    }
+    reply(error);
 }
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply {
     BOOL prepared;

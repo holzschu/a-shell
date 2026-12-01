@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints ) ) && ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) && ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-resume COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-jobs COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-pause RED_FRAMEWORK GREEN_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root ) ) && ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) && ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --logical-root | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-resume COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-broker-jobs COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-pause RED_FRAMEWORK GREEN_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -91,6 +91,13 @@ if [[ ${7-} == --indexed ]]; then
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --logical-root ]]; then
+    run_row "$proof/red" logical-root-terminal 80 'worker has no authenticated logical terminal callback' logical-root-terminal
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    run_row "$proof/green" legacy 0 process-broker-legacy-ok legacy
+    run_row "$proof/green" groups 0 process-broker-foreground-ok groups
     exit 0
 fi
 if [[ ${7-} == --worker-endpoints ]]; then
