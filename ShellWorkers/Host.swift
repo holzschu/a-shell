@@ -76,8 +76,8 @@ final class ShellWorkerPool {
     static let shared = ShellWorkerPool()
     private enum Slot {
         case launching(UUID)
-        case connected(UUID, AppExtensionProcess, NSXPCConnection, ExecutorExitWatch?)
-        case retiring(UUID, ExecutorExitWatch?)
+        case connected(UUID, AppExtensionProcess, NSXPCConnection, (() -> Void)?)
+        case retiring(UUID, (() -> Void)?)
 
         var generation: UUID {
             switch self {
@@ -139,31 +139,42 @@ final class ShellWorkerPool {
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT), userInfo: [NSLocalizedDescriptionKey: "Shell worker discovery timed out"])
     }
 
-    func observe(_ connection: NSXPCConnection, pid: pid_t, onExit: ((Int32) -> Void)?) -> Int32 {
+    func observe(_ connection: NSXPCConnection, pid: pid_t, onExit: ((Int32) -> Void)?, registered: @escaping @Sendable (Int32) -> Void) {
         for (key, slot) in slots {
             guard case .connected(let generation, let process, let stored, nil) = slot, stored === connection else { continue }
-            do {
-                let exit = try ExecutorExitWatch(pid: pid) { [weak self] status in
-                    Task { @MainActor in
-                        guard let self, let current = self.slots[key], current.generation == generation else { return }
-                        let source: ExecutorExitWatch?
-                        switch current {
-                        case .connected(_, _, _, let value), .retiring(_, let value): source = value
-                        case .launching: return
-                        }
-                        source?.cancel()
-                        onExit?(status ?? -1)
-                        connection.invalidate()
-                        process.invalidate()
-                        self.slots.removeValue(forKey: key)
+            let finish: (Int32?) -> Void = { [weak self] status in
+                Task { @MainActor in
+                    guard let self, let current = self.slots[key], current.generation == generation else { return }
+                    let cancel: (() -> Void)?
+                    switch current {
+                    case .connected(_, _, _, let value), .retiring(_, let value): cancel = value
+                    case .launching: return
                     }
+                    cancel?()
+                    onExit?(status ?? -1)
+                    connection.invalidate()
+                    process.invalidate()
+                    self.slots.removeValue(forKey: key)
                 }
-                slots[key] = .connected(generation, process, connection, exit)
-                exit.start()
-                return 0
-            } catch { return Int32((error as NSError).code) }
+            }
+            if onExit == nil {
+                // Immediate launches still use their original liveness-only source.
+                let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+                slots[key] = .connected(generation, process, connection, { exit.cancel() })
+                exit.setEventHandler { finish(nil) }
+                exit.setRegistrationHandler { registered(0) }
+                exit.activate()
+            } else {
+                do {
+                    let exit = try ExecutorExitWatch(pid: pid, onExit: finish)
+                    slots[key] = .connected(generation, process, connection, { exit.cancel() })
+                    exit.start()
+                    registered(0)
+                } catch { registered(Int32((error as NSError).code)) }
+            }
+            return
         }
-        return ESRCH
+        registered(ESRCH)
     }
 
     func disconnect(_ connection: NSXPCConnection) {
@@ -180,7 +191,7 @@ final class ShellWorkerPool {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
                 guard case .retiring(let current, let source) = self.slots[key], current == generation else { return }
-                source?.cancel()
+                source?()
                 connection.invalidate()
                 process.invalidate()
                 self.slots.removeValue(forKey: key)
@@ -198,9 +209,10 @@ func shellExtensionObserve(_ connection: NSXPCConnection, _ pid: pid_t, _ onExit
     let registered = DispatchSemaphore(value: 0)
     let status = OSAllocatedUnfairLock(initialState: EPIPE)
     Task { @MainActor in
-        let result = ShellWorkerPool.shared.observe(connection, pid: pid, onExit: onExit)
-        status.withLock { $0 = result }
-        registered.signal()
+        ShellWorkerPool.shared.observe(connection, pid: pid, onExit: onExit) { result in
+            status.withLock { $0 = result }
+            registered.signal()
+        }
     }
     guard registered.wait(timeout: .now() + 1) == .success else { return ETIMEDOUT }
     return status.withLock { $0 }

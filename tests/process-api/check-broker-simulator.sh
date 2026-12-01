@@ -45,6 +45,7 @@ run_row "$proof/green" legacy 0 process-broker-legacy-ok legacy
 run_row "$proof/green" tracked 0 process-broker-admission-ok
 run_row "$proof/green" drop-worker-reply 0 process-broker-final-hop-status-ok drop-worker-reply
 run_row "$proof/green" drop-before-claim 0 process-broker-preclaim-release-ok drop-before-claim
+run_row "$proof/green" drop-after-claim 0 process-broker-claim-without-start-ok drop-after-claim
 run_row "$proof/green" invalid-completion 0 process-broker-preclaim-release-ok invalid-completion
 run_row "$proof/green" wrong-peer-pid 0 process-broker-peer-refusal-ok wrong-peer-pid
 run_row "$proof/green" executor-death 0 process-broker-executor-death-ok executor-death

@@ -474,7 +474,14 @@ static int read_completion(RemotePane *pane, int *status, struct rusage *usage, 
         if (!pane.completion) {
             unsigned char bytes[sizeof(record) + 1];
             ssize_t count = recv(pane.completionReader.fileDescriptor, bytes, sizeof(bytes), MSG_DONTWAIT);
-            if (count < 0) return (errno == EAGAIN || errno == EINTR) ? 0 : -errno;
+            // The sender can vanish before writing. Darwin then reports a
+            // reset, which is not a terminal record and must not mask the observer.
+            if (count < 0) {
+                switch (errno) {
+                    case EAGAIN: case EINTR: case ECONNRESET: case ENOTCONN: return 0;
+                    default: return -errno;
+                }
+            }
             if (count != sizeof(record)) return -EPROTO;
             pane.completion = [NSData dataWithBytes:bytes length:sizeof(record)];
         }

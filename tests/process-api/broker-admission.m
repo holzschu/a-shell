@@ -7,8 +7,8 @@
 #include <stdatomic.h>
 #include <sys/wait.h>
 
-// Foundation supplies both XPC connections. Only process allocation and
-// retirement (ExtensionFoundation in the app) are substituted on macOS.
+// Both connections use Foundation XPC. This Simulator fixture substitutes
+// worker allocation, retirement, observer callbacks, and worker termination in fault rows.
 // The command dictionary contains only the fixture; no UIKit alert should run.
 void display_alert(NSString *title, NSString *message) { (void)title; (void)message; abort(); }
 bool ashell_stock_ssh_enabled(void) { return false; }
@@ -101,6 +101,7 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 @property(nonatomic, strong) NSObject<AShellPaneWire> *worker;
 @property(nonatomic, copy) NSString *marker;
 @property(nonatomic) BOOL beforeClaim;
+@property(nonatomic) BOOL afterClaim;
 @property(nonatomic) BOOL invalidCompletion;
 @property(nonatomic) BOOL wrongPeerPID;
 @property(nonatomic) BOOL simulateExecutorDeath;
@@ -124,6 +125,16 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     assert(connection);
     if (self.beforeClaim) { [connection invalidate]; return; }
+    if (self.afterClaim) {
+        // Record permission over the real reverse wire, then drop the lease
+        // without handing that permission to the parked runner.
+        id<AShellSpawnBrokerWire> broker = [connection remoteObjectProxyWithErrorHandler:^(NSError *failure) { abort(); }];
+        [broker claimPaneCommitV1:request reply:^(int result) {
+            assert(result == 0);
+            [connection invalidate];
+        }];
+        return;
+    }
     if (self.invalidCompletion) {
         int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
         assert(fd >= 0);
@@ -136,8 +147,8 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
         for (unsigned i = 0; i < 100 && access(self.marker.fileSystemRepresentation, F_OK); i++) usleep(10000);
         assert(access(self.marker.fileSystemRepresentation, F_OK) == 0);
         if (self.simulateExecutorDeath) {
-            // The co-process fixture cannot kill just the worker. The real
-            // kqueue source is tested independently by worker-observer.swift.
+            // The co-process fixture cannot kill just the worker. This does
+            // not exercise the kqueue source in the host pool.
             assert(executorExit);
             executorExit(self.executorStatus);
             [connection invalidate];
@@ -165,11 +176,12 @@ int main(int argc, char **argv) {
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool dropWorkerReply = argc == 3 && strcmp(argv[2], "drop-worker-reply") == 0;
         bool dropBeforeClaim = argc == 3 && strcmp(argv[2], "drop-before-claim") == 0;
+        bool dropAfterClaim = argc == 3 && strcmp(argv[2], "drop-after-claim") == 0;
         bool invalidCompletion = argc == 3 && strcmp(argv[2], "invalid-completion") == 0;
         bool wrongPeerPID = argc == 3 && strcmp(argv[2], "wrong-peer-pid") == 0;
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool simulateExecutorDeath = missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || legacy || dropWorkerReply || dropBeforeClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        assert(argc == 2 || legacy || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -178,11 +190,12 @@ int main(int argc, char **argv) {
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
         NSObject<AShellPaneWire> *service = ashell_worker_service();
         id workerService = service;
-        if (dropWorkerReply || dropBeforeClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             DropCommitReply *fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
             fault.beforeClaim = dropBeforeClaim;
+            fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
             fault.wrongPeerPID = wrongPeerPID;
             fault.simulateExecutorDeath = simulateExecutorDeath;
@@ -285,6 +298,25 @@ int main(int argc, char **argv) {
             close(fd); close(err);
             const char *line = "process-broker-preclaim-release-ok\n";
             assert(write(STDOUT_FILENO, line, strlen(line)) == (ssize_t)strlen(line));
+            _Exit(0);
+        }
+        if (dropAfterClaim) {
+            [initial commitChildV1:request reply:^(int result) { code = result; }];
+            assert(code == 0);
+            [initial childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
+            assert(code == 0 && decision == AShellChildCommitted);
+            for (unsigned i = 0; i < 100; i++) {
+                [initial reapChildV1:request reply:^(int result, int value) { code = result; assert(result != 1); }];
+                if (code != 0) break;
+                usleep(10000);
+            }
+            fprintf(stderr, "claim-without-start wait: %d\n", code);
+            assert(code == -EPIPE);
+            [initial commitChildV1:request reply:^(int result) { code = result; }];
+            assert(code == 0);
+            assert(access(marker.fileSystemRepresentation, F_OK) != 0 && errno == ENOENT);
+            const char markerLine[] = "process-broker-claim-without-start-ok\n";
+            assert(write(STDOUT_FILENO, markerLine, sizeof(markerLine) - 1) == sizeof(markerLine) - 1);
             _Exit(0);
         }
         if (dropWorkerReply || simulateExecutorDeath) {

@@ -18,6 +18,8 @@
 
 NSObject<AShellPaneWire> *ashell_worker_service(void);
 
+// Committed records permission to run. Losing the lease before the runner
+// receives it can leave no command effects and no reportable wait status.
 enum { AShellChildPrepared = 1, AShellChildCommitted = 2 };
 enum { ASHELL_BROKER_REQUEST_LIMIT = 128 };
 
