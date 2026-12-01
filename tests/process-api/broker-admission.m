@@ -10,12 +10,18 @@
 #import <objc/runtime.h>
 #include "ProcessGrantWire.h"
 
+static dispatch_semaphore_t indexedEntry, indexedStart;
+
 // The fixture keeps the worker in a dylib; the extension exports this in MAIN.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
     assert(worker);
     int (*entry)(int, char **) = dlsym(worker, "ashell_run_indexed_wasmkit");
     assert(entry);
+    if (indexedEntry) {
+        dispatch_semaphore_signal(indexedEntry);
+        dispatch_semaphore_wait(indexedStart, DISPATCH_TIME_FOREVER);
+    }
     return entry(argc, argv);
 }
 
@@ -305,6 +311,31 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
     if (commit) {
         [broker commitChildV1:request reply:^(int result) { code = result; }];
         assert(code == 0);
+        if (indexedEntry) {
+            assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+            id<AShellPaneWire> owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            [owner guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
+                assert(result == 0 && !parked);
+            }];
+            dispatch_semaphore_signal(indexedStart);
+            __block BOOL parked = NO;
+            for (unsigned i = 0; !parked && i < 100; i++) {
+                [owner guestJobControlV1:request signal:0 reply:^(int result, BOOL observed) {
+                    assert(result == 0);
+                    parked = observed;
+                }];
+                if (!parked) usleep(10000);
+            }
+            if (!parked) {
+                puts("indexed guest did not reach a WASI checkpoint");
+                fflush(stdout);
+                _Exit(83);
+            }
+            assert(poll(&readable, 1, 100) == 0);
+            [owner guestJobControlV1:request signal:SIGCONT reply:^(int result, BOOL stillParked) {
+                assert(result == 0 && !stillParked);
+            }];
+        }
         assert(poll(&readable, 1, 2000) == 1);
         char byte;
         assert(read(channel[0], &byte, 1) == 1 && byte == 'P');
@@ -338,7 +369,7 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
         assert(code == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 126);
         [broker releaseChild:ordinary.UUIDString];
     }
-    puts(commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
+    puts(indexedEntry ? "process-indexed-guest-pause-ok" : commit ? "process-indexed-commit-ok" : "process-indexed-release-ok");
 }
 
 static int signalPipe[2];
@@ -367,7 +398,12 @@ static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
-        BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
+        BOOL indexedPause = argc == 3 && strcmp(argv[2], "indexed-pause") == 0;
+        BOOL indexedCommit = indexedPause || (argc == 3 && strcmp(argv[2], "indexed-commit") == 0);
+        if (indexedPause) {
+            indexedEntry = dispatch_semaphore_create(0);
+            indexedStart = dispatch_semaphore_create(0);
+        }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool legacy = argc == 3 && strcmp(argv[2], "legacy") == 0;
         bool groups = argc == 3 && strcmp(argv[2], "groups") == 0;

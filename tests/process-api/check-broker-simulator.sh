@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints ) ) && ( $# != 10 || ${7-} != --indexed ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints ) ) && ( $# != 10 || ${7-} != --indexed ) && ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --worker-endpoints | --indexed COMMAND_FRAMEWORK IMAGE CHECKPOINT | --indexed-pause RED_FRAMEWORK GREEN_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6
@@ -45,6 +45,14 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --indexed-pause ]]; then
+    indexed_image=${10} indexed_checkpoint=${11}
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$9" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" indexed-pause 83 'indexed guest did not reach a WASI checkpoint' indexed-pause
+    run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
+    exit 0
+fi
 if [[ ${7-} == --indexed ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     for row in red green; do
