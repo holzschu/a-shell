@@ -43,7 +43,9 @@ run_row() {
     xcrun simctl spawn "$sim" "$row/check" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
     printf '%s\n' "$status" > "$row/$mode.status"
     printf '%s/%s=%s\n' "${row##*/}" "$mode" "$status"
-    if [[ "$status" != "$expected" ]] || ! grep -Fx "$line" "$row/$mode.log"; then
+    local oracle="$row/$mode.log"
+    if [[ $mode == aot-host* && $expected != 0 ]]; then oracle="$home/Documents/host-aot.stderr"; fi
+    if [[ "$status" != "$expected" ]] || ! grep -Fx "$line" "$oracle"; then
         tail -30 "$row/$mode.log"
         return 1
     fi

@@ -97,9 +97,14 @@ static NSXPCConnection *connect_broker(NSXPCListener *listener) {
 }
 
 static int check_indexed_sender(void) {
-    int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *, size_t, int, int, int, void **, int *) = dlsym(RTLD_DEFAULT, "ashell_worker_submit_indexed_fork");
-    int (*reap)(void *, int *) = dlsym(RTLD_DEFAULT, "ashell_worker_reap_indexed_fork");
-    void (*release)(void *) = dlsym(RTLD_DEFAULT, "ashell_worker_release_indexed_fork");
+    // Host and extension export the same command ABI in different products.
+    // Resolve the extension's entry points explicitly in the co-process fixture.
+    void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+    assert(worker);
+    int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *, size_t, int, int, int, void **, int *) = dlsym(worker, "ashell_worker_submit_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(worker, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(worker, "ashell_worker_release_indexed_fork");
+    dlclose(worker);
     if (!submit || !reap || !release) { puts("indexed worker sender unavailable"); return 87; }
     char cwd[PATH_MAX], imagePath[PATH_MAX], checkpointPath[PATH_MAX];
     const char *home = getenv("ASHELL_FIXTURE_HOME");
@@ -438,7 +443,7 @@ int main(int argc, char **argv) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
             char session[] = "host-aot";
-            FILE *output = tmpfile(), *errors = tmpfile();
+            FILE *output = tmpfile(), *errors = fopen("host-aot.stderr", "w+");
             assert(output && errors);
             ios_switchSession(session);
             ios_setStreams(stdin, output, errors);
@@ -451,7 +456,8 @@ int main(int argc, char **argv) {
             rewind(output);
             rewind(errors);
             if (status) {
-                for (int c; (c = fgetc(errors)) != EOF;) fputc(c, stderr);
+                fclose(output);
+                fclose(errors);
                 return status;
             }
             assert(fgetc(output) == 'P' && fgetc(output) == EOF && fgetc(errors) == EOF);
