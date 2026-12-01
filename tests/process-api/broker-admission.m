@@ -171,6 +171,14 @@ static int check_indexed_sender(BOOL losePID) {
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
+    if (ios_getenv("ASHELL_FIXTURE_COMMAND_TTY")) {
+        void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
+        if (!framework) { fprintf(stderr, "%s\n", dlerror()); return 105; }
+        int (*run)(int, char **) = dlsym(framework, "wasmkit");
+        if (!run || access("tty-redirection.wasm", R_OK)) return 106;
+        char *guestArgs[] = {"wasmkit", "tty-redirection.wasm", NULL};
+        return run(2, guestArgs);
+    }
     if (ios_getenv("ASHELL_FIXTURE_TERMINAL")) {
         int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
         if (!control) return 94;
@@ -613,6 +621,7 @@ int main(int argc, char **argv) {
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
+        bool commandTTY = argc == 3 && strcmp(argv[2], "command-tty") == 0;
         BOOL aotPause = argc == 3 && strcmp(argv[2], "aot-indexed-pause-denied") == 0;
         if (aotPause) {
             indexedEntry = dispatch_semaphore_create(0);
@@ -647,7 +656,7 @@ int main(int argc, char **argv) {
             return 85;
         }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -786,10 +795,11 @@ int main(int argc, char **argv) {
         __block int decision = -1;
         __block NSFileHandle *output;
         __block NSFileHandle *errors;
-        if (logicalRoot) {
+        if (logicalRoot || commandTTY) {
             __block NSString *child;
             __block NSFileHandle *terminal;
-            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_TERMINAL=1"]
+            NSString *fixture = commandTTY ? @"ASHELL_FIXTURE_COMMAND_TTY=1" : @"ASHELL_FIXTURE_TERMINAL=1";
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], fixture]
                            cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
                 code = result;
                 child = token;
@@ -797,12 +807,43 @@ int main(int argc, char **argv) {
                 assert(result || (stream && !stderrStream));
             }];
             assert(code == 0 && child);
+            NSData *expected = [@"tty\ntty\n" dataUsingEncoding:NSUTF8StringEncoding];
+            NSMutableData *bytes = [NSMutableData data];
+            BOOL inputSent = NO;
             __block int status = 0;
-            do {
+            for (unsigned i = 0; !code && (!commandTTY || i < 300); ++i) {
+                if (commandTTY && !inputSent) {
+                    struct pollfd output = {.fd = terminal.fileDescriptor, .events = POLLIN};
+                    if (poll(&output, 1, 0) > 0 && (output.revents & POLLIN)) {
+                        char chunk[256];
+                        ssize_t count = read(output.fd, chunk, sizeof(chunk));
+                        if (count > 0) [bytes appendBytes:chunk length:(NSUInteger)count];
+                    }
+                    // Do not feed input to an already-failed baseline guest.
+                    if ([bytes isEqualToData:expected]) {
+                        [terminal writeData:[@"R\n" dataUsingEncoding:NSUTF8StringEncoding]];
+                        inputSent = YES;
+                    }
+                }
                 [initial pollChild:child reply:^(int result, int value) { code = result; status = value; }];
                 if (!code) usleep(10000);
-            } while (!code);
+            }
+            if (!code) {
+                [initial releaseChild:child];
+                return 108;
+            }
             assert(code == 1);
+            if (commandTTY) {
+                [bytes appendData:[terminal readDataToEndOfFile]];
+                [initial releaseChild:child];
+                if (status != 0) {
+                    fprintf(stderr, "command tty guest exit %d: %.*s\n", status, (int)bytes.length, (const char *)bytes.bytes);
+                    return status;
+                }
+                if (!inputSent || ![bytes isEqualToData:expected]) return 107;
+                puts("process-worker-command-tty-ok");
+                return 0;
+            }
             if (status == 94) {
                 [initial releaseChild:child];
                 puts("worker has no authenticated logical terminal callback");

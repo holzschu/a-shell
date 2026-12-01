@@ -2,7 +2,7 @@
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root ) ) &&
-      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) && ( $# != 9 || ${7-} != --command-tty ) &&
       ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
     printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
@@ -33,6 +33,9 @@ run_row() {
     shift 4
     home=$(mktemp -d "$row/home.XXXXXXXX")
     mkdir "$home/Documents"
+    if [[ $mode == command-tty ]]; then
+        cp "$command_tty_guest" "$home/Documents/tty-redirection.wasm"
+    fi
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
@@ -170,6 +173,14 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --command-tty ]]; then
+    command_tty_guest=$9
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" command-tty 1 'command tty guest exit 1: redirect /dev/tty: No such device or address' command-tty
+    run_row "$proof/green" command-tty 0 process-worker-command-tty-ok command-tty
     exit 0
 fi
 if [[ ${7-} == --logical-root ]]; then
