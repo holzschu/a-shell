@@ -218,6 +218,12 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         sigemptyset(&action.sa_mask);
         if (sigaction(SIGHUP, &action, NULL) || write(hangupPipe[1], "R", 1) != 1) return 97;
         if (strcmp(ios_getenv("ASHELL_FIXTURE_HANGUP"), "exit") == 0) return 0;
+        if (strcmp(ios_getenv("ASHELL_FIXTURE_HANGUP"), "read") == 0) {
+            // A terminal reader learns of the hangup from EINTR, so SIGHUP must reach this thread.
+            char byte;
+            ssize_t count = read(fileno(thread_stdin), &byte, 1);
+            if (count != -1 || errno != EINTR || !atomic_load(&hangups)) return 85;
+        }
         for (int i = 0; i < 500 && !atomic_load(&hangups); i++) usleep(10000);
         if (!atomic_load(&hangups)) return 86;
         // Like a real program, clean up outside the handler; close must allow time for it.
@@ -877,6 +883,7 @@ int main(int argc, char **argv) {
         if (paneHangup) {
             assert(pipe(hangupPipe) == 0);
             NSArray<NSString *> *hangupEnv = @[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_HANGUP=1"];
+            NSArray<NSString *> *readerEnv = @[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_HANGUP=read"];
             __block NSString *child;
             // Each broker owns one logical terminal, so the release pass uses a second broker.
             NSXPCConnection *second __attribute__((objc_precise_lifetime)) = connect_broker(other);
@@ -885,7 +892,7 @@ int main(int argc, char **argv) {
                 id<AShellSpawnBrokerWire> root = pass == 0 ? initial : broker_proxy(second);
                 atomic_store(&hangups, 0);
                 child = nil;
-                [root spawnChild:@"broker-admission-fixture" cwd:cwd env:hangupEnv
+                [root spawnChild:@"broker-admission-fixture" cwd:cwd env:readerEnv
                             cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
                     code = result;
                     child = token;

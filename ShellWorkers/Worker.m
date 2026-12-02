@@ -668,8 +668,11 @@ static BOOL paneCommandRunning(void *pane) {
         if (signal) [connection scheduleSendBarrierBlock:^{
             @synchronized (self) {
                 if (self->_pane && [self->_request isEqual:request] && (signal != SIGHUP || paneCommandRunning(self->_pane))) {
-                    if (signal == SIGTERM && self->_indexedGuest) resumeGuest();
-                    kill(getpid(), signal);
+                    if (signal == SIGHUP) ashell_pane_hangup(self->_pane);
+                    else {
+                        if (self->_indexedGuest) resumeGuest();
+                        kill(getpid(), signal);
+                    }
                 }
             }
         }];
