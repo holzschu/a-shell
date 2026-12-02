@@ -1,0 +1,7 @@
+{
+  "enabled": false,
+  "bind": "0.0.0.0",
+  "port": 8765,
+  "mutualTLS": false,
+  "token": "REPLACE_WITH_TOKEN_FROM_relay_status_OR_relay_tokens"
+}
