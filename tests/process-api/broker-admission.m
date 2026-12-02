@@ -169,9 +169,62 @@ static int check_indexed_sender(BOOL losePID) {
     return 0;
 }
 
+// The fixture command and host share one process, so the hangup witness is a pipe.
+static int hangupPipe[2] = {-1, -1};
+static atomic_int hangups;
+static void record_hangup(int signal) {
+    (void)signal;
+    atomic_fetch_add(&hangups, 1);
+}
+// Count hangup bytes that arrive within wait_ms; 0 reads only what is already there.
+static unsigned count_hangups(int wait_ms) {
+    unsigned count = 0;
+    struct pollfd receipt = {.fd = hangupPipe[0], .events = POLLIN};
+    for (;;) {
+        int ready = poll(&receipt, 1, wait_ms);
+        if (ready == -1 && errno == EINTR) continue;
+        if (ready != 1) return count;
+        char byte;
+        assert(read(hangupPipe[0], &byte, 1) == 1 && byte == 'H');
+        count++;
+    }
+}
+static bool await_hangup_ready(void) {
+    struct pollfd receipt = {.fd = hangupPipe[0], .events = POLLIN};
+    int ready;
+    do { ready = poll(&receipt, 1, 3000); } while (ready == -1 && errno == EINTR);
+    char byte;
+    return ready == 1 && read(hangupPipe[0], &byte, 1) == 1 && byte == 'R';
+}
+
+// Real pane close kills the worker process. With that substituted, retire the
+// shared service's pane the same way before the next pane is admitted.
+static void retire_fixture_pane(void) {
+    NSXPCConnection *service = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
+    service.remoteObjectInterface = ashell_pane_wire_interface();
+    [service resume];
+    id<AShellPaneWire> worker = [service synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+    [worker releasePane];
+    // A reply on the same connection orders it after releasePane.
+    [worker signalPaneV1:NSUUID.UUID signal:0 reply:^(int result) { assert(result == ESRCH); }];
+    [service invalidate];
+}
+
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
+    if (ios_getenv("ASHELL_FIXTURE_HANGUP")) {
+        struct sigaction action = {.sa_handler = record_hangup};
+        sigemptyset(&action.sa_mask);
+        if (sigaction(SIGHUP, &action, NULL) || write(hangupPipe[1], "R", 1) != 1) return 97;
+        if (strcmp(ios_getenv("ASHELL_FIXTURE_HANGUP"), "exit") == 0) return 0;
+        for (int i = 0; i < 500 && !atomic_load(&hangups); i++) usleep(10000);
+        if (!atomic_load(&hangups)) return 86;
+        // Like a real program, clean up outside the handler; close must allow time for it.
+        struct timespec cleanup = {0, 50 * 1000 * 1000};
+        nanosleep(&cleanup, NULL);
+        return write(hangupPipe[1], "H", 1) == 1 ? 0 : 98;
+    }
     if (ios_getenv("ASHELL_FIXTURE_HUP_MASK")) {
         sigset_t mask;
         assert(pthread_sigmask(0, NULL, &mask) == 0);
@@ -621,6 +674,7 @@ int main(int argc, char **argv) {
         bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
         bool hupMaskTTY = argc == 3 && strcmp(argv[2], "pane-hup-mask") == 0;
         bool hupMaskRedirected = argc == 3 && strcmp(argv[2], "redirected-hup-mask") == 0;
+        bool paneHangup = argc == 3 && strcmp(argv[2], "pane-hangup") == 0;
         BOOL aotPause = argc == 3 && strcmp(argv[2], "aot-indexed-pause-denied") == 0;
         if (aotPause) {
             indexedEntry = dispatch_semaphore_create(0);
@@ -655,7 +709,7 @@ int main(int argc, char **argv) {
             return 85;
         }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || hupMaskTTY || hupMaskRedirected || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -701,11 +755,12 @@ int main(int argc, char **argv) {
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        if (hostAOT || indexedSender || aot || indexedCommit || indexedRelease || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        // Pane close terminates the worker; substitute that boundary so the fixture survives it.
+        if (hostAOT || indexedSender || aot || indexedCommit || indexedRelease || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot;
+            fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot || paneHangup;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -819,6 +874,108 @@ int main(int argc, char **argv) {
         __block int decision = -1;
         __block NSFileHandle *output;
         __block NSFileHandle *errors;
+        if (paneHangup) {
+            assert(pipe(hangupPipe) == 0);
+            NSArray<NSString *> *hangupEnv = @[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_HANGUP=1"];
+            __block NSString *child;
+            // Each broker owns one logical terminal, so the release pass uses a second broker.
+            NSXPCConnection *second __attribute__((objc_precise_lifetime)) = connect_broker(other);
+            // Closing a logical terminal root hangs up its command before the worker is retired.
+            for (int pass = 0; pass < 2; pass++) {
+                id<AShellSpawnBrokerWire> root = pass == 0 ? initial : broker_proxy(second);
+                atomic_store(&hangups, 0);
+                child = nil;
+                [root spawnChild:@"broker-admission-fixture" cwd:cwd env:hangupEnv
+                            cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
+                    code = result;
+                    child = token;
+                }];
+                assert(code == 0 && child);
+                if (!await_hangup_ready()) { puts("hangup fixture command did not start"); return 95; }
+                if (pass == 0) {
+                    [root cancelChild:child reply:^(int result) { code = result; }];
+                    assert(code == 0);
+                } else {
+                    [root releaseChild:child];
+                    // Messages on one connection are serial: this reply follows the release.
+                    [root pollChild:child reply:^(int result, int value) { code = result; }];
+                }
+                unsigned during = count_hangups(0), late = count_hangups(500);
+                if (pass == 0) [root releaseChild:child];
+                retire_fixture_pane();
+                if (during + late == 0) {
+                    puts(pass == 0 ? "pane cancel did not hang up the logical terminal" : "pane release did not hang up the logical terminal");
+                    return pass == 0 ? 87 : 90;
+                }
+                if (!during) { puts("pane close did not wait for hangup cleanup"); return 88; }
+            }
+            // A root whose command already exited has nothing to hang up.
+            EndpointDelegate *exitedOwner __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
+            NSXPCListener *exitedListener __attribute__((objc_precise_lifetime)) = listen(exitedOwner, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
+            NSXPCConnection *third __attribute__((objc_precise_lifetime)) = connect_broker(exitedListener);
+            id<AShellSpawnBrokerWire> exitedRoot = broker_proxy(third);
+            atomic_store(&hangups, 0);
+            [exitedRoot spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_HANGUP=exit"]
+                              cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
+                code = result;
+                child = token;
+            }];
+            assert(code == 0 && child && await_hangup_ready());
+            do {
+                [exitedRoot pollChild:child reply:^(int result, int value) { code = result; }];
+                if (!code) usleep(10000);
+            } while (!code);
+            assert(code == 1);
+            [exitedRoot releaseChild:child];
+            [exitedRoot pollChild:child reply:^(int result, int value) { code = result; }];
+            usleep(200000);
+            retire_fixture_pane();
+            if (atomic_load(&hangups)) { puts("released exited pane with SIGHUP"); return 94; }
+            // A redirected pane has no terminal to hang up, even for its owner.
+            atomic_store(&hangups, 0);
+            NSUUID *redirected = NSUUID.UUID;
+            [initial prepareChildV1:redirected command:@"broker-admission-fixture" cwd:cwd env:hangupEnv
+                               cols:80 rows:24 tty:NO separateStderr:YES reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) { code = result; }];
+            assert(code == 0);
+            // The broker opens a new worker connection for each pane; that connection owns it.
+            id<AShellPaneWire> owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            [initial commitChildV1:redirected reply:^(int result) { code = result; }];
+            assert(code == 0 && await_hangup_ready());
+            [owner signalPaneV1:redirected signal:SIGHUP reply:^(int result) { code = result; }];
+            if (code != ENOTTY || count_hangups(200)) { puts("redirected pane accepted SIGHUP"); return 93; }
+            atomic_store(&hangups, 1); // Let the redirected command finish.
+            do {
+                [initial pollChild:redirected.UUIDString reply:^(int result, int value) { code = result; }];
+                if (!code) usleep(10000);
+            } while (!code);
+            assert(code == 1);
+            (void)count_hangups(0); // The released command's own cleanup byte.
+            [initial releaseChild:redirected.UUIDString];
+            retire_fixture_pane();
+            // Only the connection that owns a terminal pane can hang it up.
+            atomic_store(&hangups, 0);
+            NSUUID *terminalChild = NSUUID.UUID;
+            [initial prepareChildV1:terminalChild command:@"broker-admission-fixture" cwd:cwd env:hangupEnv
+                               cols:80 rows:24 tty:YES separateStderr:NO reply:^(int result, NSFileHandle *stream, NSFileHandle *stderrStream) { code = result; }];
+            assert(code == 0);
+            owner = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            NSXPCConnection *foreignWorker = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
+            foreignWorker.remoteObjectInterface = ashell_pane_wire_interface();
+            [foreignWorker resume];
+            id<AShellPaneWire> stranger = [foreignWorker synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            [owner copyLogicalTerminalV1:terminalChild reply:^(int result, NSFileHandle *input, NSFileHandle *out) { code = result; }];
+            assert(code == 0);
+            [initial commitChildV1:terminalChild reply:^(int result) { code = result; }];
+            assert(code == 0 && await_hangup_ready());
+            [stranger signalPaneV1:terminalChild signal:SIGHUP reply:^(int result) { code = result; }];
+            if (code != ESRCH || count_hangups(200)) { puts("foreign connection hung up the pane"); return 91; }
+            [owner signalPaneV1:terminalChild signal:SIGHUP reply:^(int result) { code = result; }];
+            if (code || count_hangups(1000) != 1) { puts("owner could not hang up the logical terminal"); return 92; }
+            [foreignWorker invalidate];
+            [initial releaseChild:terminalChild.UUIDString];
+            puts("process-pane-close-hangup-ok");
+            return 0;
+        }
         if (logicalRoot) {
             __block NSString *child;
             __block NSFileHandle *terminal;

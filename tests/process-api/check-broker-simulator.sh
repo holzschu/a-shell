@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --pane-hup-mask ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
       ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
@@ -65,6 +65,13 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --pane-hangup ]]; then
+    run_row "$proof/red" pane-hangup 87 'pane cancel did not hang up the logical terminal' pane-hangup
+    run_row "$proof/green" pane-hangup 0 process-pane-close-hangup-ok pane-hangup
+    run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    exit 0
+fi
 if [[ ${7-} == --pane-hup-mask ]]; then
     run_row "$proof/red" pane-hup-mask 84 'native command inherited blocked SIGHUP' pane-hup-mask
     run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask

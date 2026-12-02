@@ -51,6 +51,8 @@ For logical root terminal registration, pass `--logical-root`. The original pane
 
 Pass `--pane-hup-mask` to check inherited SIGHUP through the prepared worker pane API. The fixture starts a real native command from a thread with SIGHUP blocked. The baseline command exits 84; the logical-terminal candidate exits 0 and a redirected candidate still exits 84. This mode checks the command mask, not delivery on pane close.
 
+Pass `--pane-hangup` to check SIGHUP delivery when a logical terminal root is closed. The fixture command's SIGHUP handler only sets a flag; the command then spends 50 ms on cleanup before it reports. Cancelling the root, and separately releasing it, must let that cleanup finish before the call returns; the baseline exits 87. Releasing a root whose command already exited must not send SIGHUP. The fixture also checks that the worker refuses SIGHUP for a redirected pane with `ENOTTY` and for a foreign connection with `ESRCH`, and accepts it from the owning connection. ExtensionKit termination is substituted because the worker shares the fixture process, so this mode does not observe the default action, the early return when the worker exits, or forced termination of a command that ignores SIGHUP.
+
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
 ## Opt-in indexed Dash worker
