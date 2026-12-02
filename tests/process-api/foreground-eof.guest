@@ -1,0 +1,11 @@
+# Interactive Zsh fixture: Ctrl-D is EOF for this foreground read only.
+(
+    print -r yes > ready
+    IFS= read -r first
+    print -r -- "$?" > first.status
+)
+print -r yes > resumed
+IFS= read -r second
+print -r -- "$?" > second.status
+print -r -- "$second" > second.out
+exit 0
