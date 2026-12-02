@@ -723,26 +723,22 @@ extension SceneDelegate {
         case endOfTransmission: // also control-D: delete character after cursor
             // Stop standard input for the command:
             if (currentCommand != "") {
-                guard stdin_file_input != nil else {
-                    // no command running, maybe it ended without us knowing:
-                    printPrompt()
-                    return
-                }
-                if (javascriptRunning) {
-                    // send the current input to WebAssembly, then terminate the command:
-                    // Anything after the cursor is ignored
-                    webView?.evaluateJavaScript("inputString += '\(commandBeforeCursor + string)'; commandIsRunning;") { (result, error) in
-                        // if let error = error { print(error) }
-                        if let result = result as? Bool {
-                            if (!result) {
-                                self.endWebAssemblyCommand(error: 0, message: "")
-                            }
-                        }
-                    }
+                if javascriptRunning {
+                    // Queue one EOF event on the keyboard mailbox without closing
+                    // stdin or completing the command from the input callback.
+                    webView?.callAsyncJavaScript(
+                        "if (commandIsRunning) inputString += input;",
+                        arguments: ["input": commandBeforeCursor + string],
+                        in: nil, contentWorld: .page
+                    ) { _ in }
                     commandBeforeCursor = ""
                     commandAfterCursor = ""
                     return
                 } else {
+                    guard stdin_file_input != nil else {
+                        printPrompt()
+                        return
+                    }
                     if sftpEscapeControl()?(shellContext?.bytes, nil) == true {
                         // SFTP uses cooked input. Queue the unfinished line and EOF
                         // together so neither the app nor the worker can reorder them.

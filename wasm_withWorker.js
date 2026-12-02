@@ -80,19 +80,13 @@ function executeWebAssembly(bufferString, args, cwd, tty, env) {
 			wakeUpWorker(chunkSize);
 		} else if (e.data[0] == "keyboard") { // keyboard input
 			let length = Number(e.data[1]);
-			result = inputString.substring(0, length); // send what was asked
-			let chunkSize = result.length;
-			if (chunkSize > 2047) chunkSize = 2047;
-			let chunk = result.substring(0, chunkSize);
-			for (var i = 0; i < chunkSize; i++) {
-				sharedArray[i+1] = chunk.charCodeAt(i);
-				// cut after ^D if present, only send up to ^D
-				if (chunk.charCodeAt(i) == 4)
-					break;
-			}
-			chunkSize = chunk.length;
-			result = result.substring(chunkSize);
-			inputString = inputString.substring(chunkSize); // remove what's already been sent
+			let chunk = inputString.substring(0, Math.min(length, 2047));
+			const delimiter = chunk.indexOf('\x04');
+			if (delimiter !== -1) chunk = chunk.substring(0, delimiter + 1);
+			const chunkSize = chunk.length;
+			for (let i = 0; i < chunkSize; i++) sharedArray[i+1] = chunk.charCodeAt(i);
+			// Keep bytes after VEOF for the next read.
+			inputString = inputString.substring(chunkSize);
 			Atomics.store(sharedArray, 0, chunkSize + 1);
 			Atomics.notify(sharedArray, 0);
 		} else if (e.data[0] == "sendNextChunk") {

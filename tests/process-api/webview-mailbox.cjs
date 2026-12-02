@@ -8,9 +8,10 @@ const vm = require('node:vm');
 const args = process.argv.slice(2);
 const pipe = args[0] === '--pipe';
 const tty = args[0] === '--tty' || args[0] === '--tty-redirect' ? args[0] : null;
-if (pipe || tty) args.shift();
+const keyboardEOF = args[0] === '--keyboard-eof';
+if (pipe || tty || keyboardEOF) args.shift();
 const [resources, fixture, source = path.resolve(__dirname, '../..'), expectedStatus = '0', ...envArgs] = args;
-assert.ok(resources && fixture, 'Usage: node webview-mailbox.cjs [--pipe|--tty|--tty-redirect] APP_BUNDLE GUEST_WASM [SCRIPTS_DIR [EXIT_STATUS [NAME=value COMMAND ARG...]]]');
+assert.ok(resources && fixture, 'Usage: node webview-mailbox.cjs [--pipe|--tty|--tty-redirect|--keyboard-eof] APP_BUNDLE GUEST_WASM [SCRIPTS_DIR [EXIT_STATUS [NAME=value COMMAND ARG...]]]');
 assert.ok(envArgs.length === 0 || (!tty && envArgs.length >= 2 && /^[^=]+=/.test(envArgs[0])));
 const bundleRequire = createRequire(path.resolve(resources, 'wasm_worker_wasm.js'));
 const executeScript = (context, name) => vm.runInContext(fs.readFileSync(path.join(source, name), 'utf8'), context);
@@ -18,6 +19,7 @@ const executeScript = (context, name) => vm.runInContext(fs.readFileSync(path.jo
 let worker;
 let terminal;
 let promptFailed = false;
+let keyboardReads = 0;
 const calls = [];
 const output = [];
 const originalAttributes = Buffer.alloc(44);
@@ -83,7 +85,7 @@ const page = vm.createContext({
 });
 executeScript(page, 'wasm_withWorker.js');
 const guestArgs = tty === '--tty-redirect' ? ['probe', '-'] : ['probe', ...envArgs];
-page.executeWebAssembly(fs.readFileSync(fixture).toString('base64'), guestArgs, '/tmp', 0, { PATH: '/bin' });
+page.executeWebAssembly(fs.readFileSync(fixture).toString('base64'), guestArgs, '/tmp', keyboardEOF ? 1 : 0, { PATH: '/bin' });
 
 const guest = vm.createContext({
     WebAssembly,
@@ -96,6 +98,13 @@ const guest = vm.createContext({
     require: bundleRequire,
     self: {},
     postMessage(data) {
+        if (keyboardEOF && data[0] === 'keyboard') {
+            switch (++keyboardReads) {
+            case 1: page.inputString += '\x04B\n'; break;
+            case 3: page.inputString += 'A\x04C\n'; break;
+            default: assert.ok(keyboardReads <= 4, 'terminal read did not finish');
+            }
+        }
         worker.onmessage({ data });
         if (data[1]?.startsWith?.('ashell-process\n')) {
             // Model a late WebKit completion writing to the legacy response slot.
@@ -109,13 +118,21 @@ const guest = vm.createContext({
 executeScript(guest, 'wasm_worker_wasm.js');
 // Wasmer's CommonJS module lives outside the worker VM under Node.
 if (tty) globalThis.prompt = guest.prompt;
+if (keyboardEOF) globalThis.interactiveKeyboardInput = guest.interactiveKeyboardInput;
 try {
     guest.onmessage({ data: worker.args });
 } finally {
     if (tty) delete globalThis.prompt;
+    if (keyboardEOF) delete globalThis.interactiveKeyboardInput;
 }
 
 assert.deepEqual(terminal, { status: Number(expectedStatus), diagnostic: '' }, 'guest result after a late legacy reply');
+if (keyboardEOF) {
+    assert.equal(keyboardReads, 4, 'one keyboard request per read when input is queued');
+    assert.equal(page.inputString, '', 'all input bytes were delivered');
+    console.log('process-webview-keyboard-eof-ok');
+    process.exit(0);
+}
 if (tty) {
     assert.deepEqual(calls.map(request => request.operation), tty === '--tty-redirect' ? [0, 2] : [2, 2, 3, 3, 2, 0, 1, 0, 1, 1]);
     assert.deepEqual(attributes, originalAttributes);

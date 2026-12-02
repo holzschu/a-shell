@@ -53,6 +53,8 @@ Pass `--command-terminal` to check the native command terminal callback over rea
 
 Pass `--command-eof` to check a command's foreground input on a live broker pane. The fixture waits for the command to acquire its relay lease before sending Ctrl-D. The first read must report EOF, the command must still be waiting for a second read, and the next byte sent through the same pane must arrive unmodified. The legacy pipe baseline exits 113; the opt-in socket lease exits 0. This is a native broker fixture, not a WASI engine or installed app test.
 
+Compile `webview-keyboard-eof.c` with the WASI SDK, then run `node tests/process-api/webview-mailbox.cjs --keyboard-eof Resources_mini GUEST_WASM`. The actual page and worker scripts run a WASI guest through the keyboard mailbox: an empty Ctrl-D ends one read, bytes already queued after it remain available, and a Ctrl-D after pending input returns those bytes before the next read. Use `Resources` to check the full app's matching WASI bundle. This probe does not run the Swift Scene or WKWebView.
+
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
 ## Opt-in indexed Dash worker

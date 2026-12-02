@@ -71,27 +71,10 @@ function interactiveKeyboardInput(inputLength) {
 	postMessage(["keyboard", inputLength]);
 	// Freeze ourselves until the response is ready:
 	Atomics.wait(sharedArray, 0, 0);
-	result = '';
-	// Decode the response (by slices of 2047 bytes):
-	let length = sharedArray[0] - 1;
-	while (length >= 0) {
-		let bytes = new Int8Array(length);
-		for (let i = 0; i < length; i++) {
-			result += String.fromCharCode(sharedArray[i+1]);
-		}
-		if (length == 2047) {
-			// wait for the next chunk:
-			// Need to tell it to send the next chunk!
-			Atomics.store(sharedArray, 0, 0);
-			sharedArray[0] = 0;
-			postMessage(["sendNextChunk"]);
-			Atomics.wait(sharedArray, 0, 0, 10000);
-			length = sharedArray[0] - 1;
-		} else {
-			break;
-		}
-	}
-	// Need to base64-encode in case there are emojis or other utf-8 characters:
+	let result = '';
+	// Each keyboard request returns one bounded slice. The page keeps the tail.
+	const length = sharedArray[0] - 1;
+	for (let i = 0; i < length; i++) result += String.fromCharCode(sharedArray[i+1]);
 	return bytesToBase64(new TextEncoder().encode(result));
 }
 
