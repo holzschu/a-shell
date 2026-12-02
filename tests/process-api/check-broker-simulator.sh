@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) && ( $# != 9 || ${7-} != --command-tty ) &&
       ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
@@ -68,6 +68,11 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --command-eof ]]; then
+    run_row "$proof/red" command-eof 113 'Ctrl-D also ended the next foreground read' command-eof
+    run_row "$proof/green" command-eof 0 process-worker-command-eof-ok command-eof
+    exit 0
+fi
 if [[ ${7-} == --command-terminal ]]; then
     run_row "$proof/red" command-terminal 84 'worker has no command terminal attachment callback' command-terminal
     run_row "$proof/green" command-terminal 0 process-worker-command-terminal-ok command-terminal

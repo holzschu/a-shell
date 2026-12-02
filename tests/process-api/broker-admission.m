@@ -173,9 +173,51 @@ static int check_indexed_sender(BOOL losePID) {
     return 0;
 }
 
+static int command_eof_fixture(void) {
+    void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+    int (*begin)(FILE **, void **) = worker ? dlsym(worker, "ashell_pane_begin_foreground_terminal_input") : NULL;
+    ssize_t (*readTerminal)(void *, void *, size_t, unsigned char) = worker ? dlsym(worker, "ashell_pane_read_foreground_terminal") : NULL;
+    int (*end)(void *) = worker ? dlsym(worker, "ashell_pane_end_foreground_input") : NULL;
+    if (!begin && !readTerminal && worker) begin = dlsym(worker, "ashell_pane_begin_foreground_input");
+    else if (!begin || !readTerminal) return 111;
+    FILE *input = thread_stdin;
+    void *lease = NULL;
+    int admission = begin && end ? begin(&input, &lease) : ENOSYS;
+    if (admission || !lease) {
+        fprintf(stderr, "foreground input: admission=%d lease=%d\n", admission, lease != NULL);
+        return 111;
+    }
+    int fd = fileno(input);
+    char byte = 0;
+    fputs("ready\n", thread_stdout);
+    fflush(thread_stdout);
+    int status = 0;
+    if ((readTerminal ? readTerminal(lease, &byte, 1, 4) : read(fd, &byte, 1)) != 0) status = 112;
+    if (!status) {
+        fputs("first-eof\n", thread_stdout);
+        fflush(thread_stdout);
+        ssize_t count = readTerminal ? readTerminal(lease, &byte, 1, 4) : read(fd, &byte, 1);
+        if (count != 1) status = 113;
+        else if (byte != 'R') status = 116;
+    }
+    int error = end(lease);
+    return status ? status : error ? 114 : 0;
+}
+
+static BOOL expect_terminal_line(int fd, const char *expected) {
+    for (; *expected; expected++) {
+        struct pollfd next = {.fd = fd, .events = POLLIN};
+        char byte;
+        if (poll(&next, 1, 3000) != 1 || read(fd, &byte, 1) != 1 || byte != *expected)
+            return NO;
+    }
+    return YES;
+}
+
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
+    if (ios_getenv("ASHELL_FIXTURE_COMMAND_EOF")) return command_eof_fixture();
     if (ios_getenv("ASHELL_FIXTURE_COMMAND_TTY")) {
         void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
         if (!framework) { fprintf(stderr, "%s\n", dlerror()); return 105; }
@@ -683,6 +725,7 @@ int main(int argc, char **argv) {
             indexedStart = dispatch_semaphore_create(0);
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
+        bool commandEOF = argc == 3 && strcmp(argv[2], "command-eof") == 0;
         bool commandTTY = argc == 3 && strcmp(argv[2], "command-tty") == 0;
         bool commandTerminal = argc == 3 && strcmp(argv[2], "command-terminal") == 0;
         bool logicalRoot = commandTerminal || (argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0);
@@ -720,7 +763,7 @@ int main(int argc, char **argv) {
             return 85;
         }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || commandEOF || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -859,6 +902,50 @@ int main(int argc, char **argv) {
         __block int decision = -1;
         __block NSFileHandle *output;
         __block NSFileHandle *errors;
+        if (commandEOF) {
+            __block NSString *child;
+            __block NSFileHandle *terminal;
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd
+                env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_COMMAND_EOF=1"]
+                cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil
+                reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
+                    code = result; child = token; terminal = stream;
+                }];
+            assert(code == 0 && child && terminal);
+            int fd = terminal.fileDescriptor;
+            int result = 0;
+            if (!expect_terminal_line(fd, "ready\n")) result = 111;
+            if (!result) {
+                assert(write(fd, "\004", 1) == 1);
+                if (!expect_terminal_line(fd, "first-eof\n")) result = 112;
+            }
+            if (!result) {
+                for (unsigned i = 0; !result && i < 10; i++) {
+                    __block int ended;
+                    [initial pollChild:child reply:^(int ready, int status) { ended = ready; }];
+                    if (ended) result = 113;
+                    else usleep(10000);
+                }
+                if (!result) assert(write(fd, "R", 1) == 1);
+            }
+            if (!result) {
+                __block int status = 0;
+                for (unsigned i = 0; !code && i < 300; i++) {
+                    [initial pollChild:child reply:^(int ready, int value) { code = ready; status = value; }];
+                    if (!code) usleep(10000);
+                }
+                if (code != 1) result = 115;
+                else result = status;
+            }
+            if (result == 112) puts("Ctrl-D did not end the first foreground read as EOF");
+            if (result == 113) puts("Ctrl-D also ended the next foreground read");
+            if (result == 116) puts("the next foreground read returned the wrong input");
+            if (!result) puts("process-worker-command-eof-ok");
+            // This fixture embeds the worker in the observer process. Releasing
+            // the pane triggers extension termination, which can mask the result.
+            fflush(stdout);
+            _Exit(result);
+        }
         if (logicalRoot || commandTTY) {
             __block NSString *child;
             __block NSFileHandle *terminal;

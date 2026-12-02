@@ -19,6 +19,7 @@
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
 #include "ProcessGrant.h"
+#include "TerminalRead.h"
 
 // Darwin's native termios has machine-width fields; keep them off the guest wire.
 typedef struct {
@@ -159,6 +160,7 @@ typedef struct command_input {
     FILE *reader;
     pane_job *job;
     int writer;
+    bool keeps_input_open;
     void *registration;
     struct pane_input_relay *relay;
 } command_input;
@@ -219,7 +221,7 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && relay->interactive && relay->interactive();
-        if (foreground && !raw && byte == 4) {
+        if (foreground && !raw && !relay->command->keeps_input_open && byte == 4) {
             relay->command_eof = 1;
             continue;
         }
@@ -475,18 +477,18 @@ __attribute__((used, visibility("default"))) int ashell_pane_wait_editor_input(F
     return event.filter == EVFILT_USER ? 2 : 1;
 }
 
-__attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_input(FILE **input, void **token) {
+static int begin_foreground_input(FILE **input, void **token, bool keeps_input_open) {
     if (!input || !token || *token) return EINVAL;
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || !job->input_relay || *input != job->streams[0]) return 0;
     // Neither a condition wait nor cancellation during allocation may strand
-    // the relay mutex or an unregistered pipe. The relay owns the lease before
+    // the relay mutex or an unregistered endpoint. The relay owns the lease before
     // cancellation is restored, so outer cleanup can recover it.
     int cancellation;
     int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
     if (error) return error;
     int descriptors[2];
-    if (pipe(descriptors)) {
+    if (keeps_input_open ? socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) : pipe(descriptors)) {
         error = errno;
         pthread_setcancelstate(cancellation, NULL);
         return error;
@@ -498,6 +500,7 @@ __attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_in
         return ENOMEM;
     }
     command->writer = descriptors[1];
+    command->keeps_input_open = keeps_input_open;
     command->reader = fdopen(descriptors[0], "r");
     command->job = job;
     command->relay = job->input_relay;
@@ -529,6 +532,23 @@ __attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_in
     ios_settty(command->reader);
     pthread_setcancelstate(cancellation, NULL);
     return 0;
+}
+
+__attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_input(FILE **input, void **token) {
+    return begin_foreground_input(input, token, false);
+}
+
+// Opt in only when the consumer can interpret canonical VEOF on reads. Stock
+// commands and the editor keep their existing pipe and EOF semantics.
+__attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_terminal_input(FILE **input, void **token) {
+    return begin_foreground_input(input, token, true);
+}
+
+__attribute__((used, visibility("default"))) ssize_t ashell_pane_read_foreground_terminal(void *token,
+        void *buffer, size_t count, unsigned char eof) {
+    command_input *command = token;
+    if (!command || !command->keeps_input_open) { errno = EINVAL; return -1; }
+    return ashell_canonical_socket_read(fileno(command->reader), buffer, count, eof);
 }
 
 __attribute__((used, visibility("default"))) int ashell_pane_end_foreground_input(void *token) {
