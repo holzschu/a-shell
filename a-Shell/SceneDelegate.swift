@@ -942,6 +942,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var shellContext: NSData? = nil
     var stdin_file: UnsafeMutablePointer<FILE>? = nil
     var stdin_file_input: FileHandle? = nil
+    var commandTerminalInput: FileHandle? = nil
     var stdout_file: UnsafeMutablePointer<FILE>? = nil
     var tty_file: UnsafeMutablePointer<FILE>? = nil
     var tty_file_input: FileHandle? = nil
@@ -4363,6 +4364,30 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             ios_switchSession(self.shellContext?.bytes)
             let terminalContext = self.shellContext?.bytes
             ios_setContext(terminalContext)
+            let legacyInput = self.stdin_file
+            var terminalRegistration: UnsafeMutableRawPointer?
+            // Compound commands may share stdin with a reader that expects pipe EOF.
+            if actualCommand == "wasmkit", command.rangeOfCharacter(from: CharacterSet(charactersIn: "\n;|&")) == nil {
+                var fds: [Int32] = [-1, -1]
+                if socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 {
+                    if fds.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }),
+                       fcntl(fds[1], F_SETNOSIGPIPE, 1) == 0,
+                       let input = fdopen(fds[0], "r") {
+                        if let token = ashell_scene_register_command_input(fds[0]) {
+                            terminalRegistration = token
+                            self.stdin_file = input
+                            let writer = FileHandle(fileDescriptor: fds[1], closeOnDealloc: true)
+                            self.stdin_file_input = writer
+                            self.commandTerminalInput = writer
+                        } else {
+                            fclose(input)
+                            close(fds[1])
+                        }
+                    } else {
+                        fds.forEach { _ = close($0) }
+                    }
+                }
+            }
             // Intents running in the app (Execute Long Command) move the process directory, and ios_switchSession
             // restores this session's directory only when this thread switches sessions:
             let intentsBefore = intentSessionsState()
@@ -4474,8 +4499,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 // NSLog("Done executing command: \(command)")
                 // NSLog("Current directory: \(FileManager().currentDirectoryPath)")
             }
-            do {
+            if let terminalRegistration {
+                ashell_scene_unregister_command_input(terminalRegistration)
                 fclose(self.stdin_file)
+                try? self.commandTerminalInput?.close()
+                self.commandTerminalInput = nil
+            }
+            do {
+                fclose(legacyInput)
                 try stdin_pipe.fileHandleForReading.close()
                 try stdin_pipe.fileHandleForWriting.close()
             }

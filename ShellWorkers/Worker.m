@@ -60,6 +60,26 @@ static BOOL resumeGuest(void) {
     return wasParked;
 }
 
+int ashell_worker_promote_command_input(FILE *input);
+
+static void close_wasmkit_image(void *image) { dlclose(image); }
+
+__attribute__((used, visibility("default"))) int ashell_run_foreground_wasmkit(int argc, char **argv) {
+    void *image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+    if (!image) return 126;
+    int status = 126;
+    pthread_cleanup_push(close_wasmkit_image, image);
+    int (*run)(int, char **) = dlsym(image, "wasmkit");
+    if (run) {
+        // Promotion is optional. Before the swap the pipe remains in use;
+        // after the swap the relay keeps serving the socket.
+        (void)ashell_worker_promote_command_input(thread_stdin);
+        status = run(argc, argv);
+    }
+    pthread_cleanup_pop(1);
+    return status;
+}
+
 // ios_system dispatches the existing internal pane command. The parked pane
 // associates the preflight state with the matching resume function.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
@@ -507,6 +527,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    replaceCommand(@"wasmkit", @"ashell_run_foreground_wasmkit", true);
     // This process owns exactly one shell. Native Rust clients enumerate libc's
     // environment as well as ios_system's forked command environment.
     for (NSString *value in env) {

@@ -726,11 +726,17 @@ extension SceneDelegate {
                 if javascriptRunning {
                     // Queue one EOF event on the keyboard mailbox without closing
                     // stdin or completing the command from the input callback.
+                    let commandTimer = webAssemblyTimer
                     webView?.callAsyncJavaScript(
-                        "if (commandIsRunning) inputString += input;",
+                        "if (commandIsRunning) inputString += input; return commandIsRunning;",
                         arguments: ["input": commandBeforeCursor + string],
-                        in: nil, contentWorld: .page
-                    ) { _ in }
+                        in: nil, in: .page, completionHandler: { result in
+                            if case .success(let value) = result, (value as? Bool) == false,
+                               self.javascriptRunning, self.webAssemblyTimer === commandTimer {
+                                self.endWebAssemblyCommand(error: 0, message: "")
+                            }
+                        }
+                    )
                     commandBeforeCursor = ""
                     commandAfterCursor = ""
                     return
@@ -739,8 +745,9 @@ extension SceneDelegate {
                         printPrompt()
                         return
                     }
-                    if sftpEscapeControl()?(shellContext?.bytes, nil) == true {
-                        // SFTP uses cooked input. Queue the unfinished line and EOF
+                    if (commandTerminalInput != nil && commandTerminalInput === stdin_file_input) ||
+                        sftpEscapeControl()?(shellContext?.bytes, nil) == true {
+                        // Keep the live input open. Queue the unfinished line and EOF
                         // together so neither the app nor the worker can reorder them.
                         let input = Data((commandBeforeCursor + commandAfterCursor + string).utf8)
                         do {

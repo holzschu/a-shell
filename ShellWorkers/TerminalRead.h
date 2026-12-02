@@ -17,6 +17,7 @@ static inline ssize_t ashell_canonical_socket_read(int fd, void *buffer, size_t 
         if (n <= 0) return received ? (ssize_t)received : n;
         if (byte == eof) return (ssize_t)received;
         bytes[received++] = byte;
+        if (byte == '\n') break;
     }
     return (ssize_t)received;
 }

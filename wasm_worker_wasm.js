@@ -71,11 +71,10 @@ function interactiveKeyboardInput(inputLength) {
 	postMessage(["keyboard", inputLength]);
 	// Freeze ourselves until the response is ready:
 	Atomics.wait(sharedArray, 0, 0);
-	let result = '';
-	// Each keyboard request returns one bounded slice. The page keeps the tail.
-	const length = sharedArray[0] - 1;
-	for (let i = 0; i < length; i++) result += String.fromCharCode(sharedArray[i+1]);
-	return bytesToBase64(new TextEncoder().encode(result));
+	// The page bounds each request in UTF-8 bytes and keeps the tail.
+	const bytes = new Uint8Array(sharedArray[0] - 1);
+	for (let i = 0; i < bytes.length; i++) bytes[i] = sharedArray[i+1];
+	return bytesToBase64(bytes);
 }
 
 function prompt(string) {

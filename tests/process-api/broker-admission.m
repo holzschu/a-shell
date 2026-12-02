@@ -4,10 +4,12 @@
 #import "ios_system.h"
 #include <assert.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <poll.h>
 #include <termios.h>
 #include <stdatomic.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #import <objc/runtime.h>
 #include "ProcessGrantWire.h"
@@ -92,7 +94,7 @@ void ashell_extension_disconnect(NSXPCConnection *connection) {
 }
 @end
 
-static NSXPCListener *listen(EndpointDelegate *delegate, id service, Protocol *wire) {
+static NSXPCListener *listen_for_fixture(EndpointDelegate *delegate, id service, Protocol *wire) {
     delegate.service = service;
     delegate.wire = wire;
     NSXPCListener *listener = NSXPCListener.anonymousListener;
@@ -175,11 +177,12 @@ static int check_indexed_sender(BOOL losePID) {
 
 static int command_eof_fixture(void) {
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
-    int (*begin)(FILE **, void **) = worker ? dlsym(worker, "ashell_pane_begin_foreground_terminal_input") : NULL;
-    ssize_t (*readTerminal)(void *, void *, size_t, unsigned char) = worker ? dlsym(worker, "ashell_pane_read_foreground_terminal") : NULL;
+    int (*begin)(FILE **, void **) = worker ? dlsym(worker, "ashell_pane_begin_foreground_input") : NULL;
+    ssize_t (*checkedRead)(int, void *, size_t) = worker ? dlsym(worker, "ashell_command_terminal_read") : NULL;
+    int (*promote)(FILE *) = worker ? dlsym(worker, "ashell_worker_promote_command_input") : NULL;
     int (*end)(void *) = worker ? dlsym(worker, "ashell_pane_end_foreground_input") : NULL;
-    if (!begin && !readTerminal && worker) begin = dlsym(worker, "ashell_pane_begin_foreground_input");
-    else if (!begin || !readTerminal) return 111;
+    bool wasm = ios_getenv("ASHELL_FIXTURE_COMMAND_EOF_WASM") != NULL;
+    bool afterEOF = ios_getenv("ASHELL_FIXTURE_COMMAND_AFTER_EOF") != NULL;
     FILE *input = thread_stdin;
     void *lease = NULL;
     int admission = begin && end ? begin(&input, &lease) : ENOSYS;
@@ -187,19 +190,72 @@ static int command_eof_fixture(void) {
         fprintf(stderr, "foreground input: admission=%d lease=%d\n", admission, lease != NULL);
         return 111;
     }
-    int fd = fileno(input);
-    char byte = 0;
+    // Let the relay observe Ctrl-D on the stock pipe before entering the
+    // interpreter, so the production promotion must preserve an earlier EOF.
     fputs("ready\n", thread_stdout);
     fflush(thread_stdout);
+    if (promote || wasm) {
+        struct pollfd legacy = {.fd = fileno(input), .events = POLLHUP};
+        if (poll(&legacy, 1, 2000) != 1 || !(legacy.revents & POLLHUP) || (!wasm && promote(input))) {
+            end(lease); return 119;
+        }
+    }
+    if (wasm) {
+        int (*run)(int, char **) = worker ? dlsym(worker, "ashell_run_foreground_wasmkit") : NULL;
+        void *image = NULL;
+        if (!run && !promote) {
+            image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+            if (image) run = dlsym(image, "wasmkit");
+        }
+        FILE *saved = thread_stdin;
+        thread_stdin = input;
+        char *arguments[] = {"wasmkit", "command-terminal-eof.wasm", NULL};
+        int result = run ? run(2, arguments) : 117;
+        thread_stdin = saved;
+        if (image) dlclose(image);
+        int error = end(lease);
+        return result ? result : error ? 114 : 0;
+    }
+    int fd = fcntl(fileno(input), F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) { end(lease); return 117; }
+    char byte = 0;
+    if (checkedRead) {
+        int unrelated[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, unrelated)) {
+            close(fd); end(lease); return 117;
+        }
+        assert(write(unrelated[1], "U", 1) == 1);
+        ssize_t disposition = checkedRead(unrelated[0], &byte, 1);
+        bool preserved = disposition == -2 && read(unrelated[0], &byte, 1) == 1 && byte == 'U';
+        int (*control)(int, int, int, struct termios *) = dlsym(worker, "ashell_worker_native_terminal_control");
+        struct termios attributes;
+        if (!control || control(fd, AShellTTYGetAttributes, 0, &attributes) != -ENOTTY ||
+            control(fd, AShellTTYSetGroup, 1, NULL) != -ENOTTY) preserved = false;
+        close(unrelated[0]); close(unrelated[1]);
+        if (!preserved) { close(fd); end(lease); return 118; }
+    }
     int status = 0;
-    if ((readTerminal ? readTerminal(lease, &byte, 1, 4) : read(fd, &byte, 1)) != 0) status = 112;
+    if (ios_getenv("ASHELL_FIXTURE_COMMAND_LINE_EOF")) {
+        char line[8];
+        ssize_t count = checkedRead ? checkedRead(fd, line, sizeof(line)) : read(fd, line, sizeof(line));
+        if (count != 2 || memcmp(line, "x\n", 2)) status = 110;
+        struct pollfd eof = {.fd = fd, .events = POLLIN};
+        if (!status && poll(&eof, 1, 300) != 1) status = 120;
+    }
+    if (!status && (checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1)) != 0) status = 112;
+    if (!status && afterEOF) {
+        char line[8];
+        ssize_t count = checkedRead ? checkedRead(fd, line, sizeof(line)) : read(fd, line, sizeof(line));
+        if (count != 2 || memcmp(line, "x\n", 2)) status = 121;
+    }
     if (!status) {
         fputs("first-eof\n", thread_stdout);
         fflush(thread_stdout);
-        ssize_t count = readTerminal ? readTerminal(lease, &byte, 1, 4) : read(fd, &byte, 1);
+        ssize_t count = checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1);
         if (count != 1) status = 113;
         else if (byte != 'R') status = 116;
     }
+    close(fd);
     int error = end(lease);
     return status ? status : error ? 114 : 0;
 }
@@ -725,7 +781,10 @@ int main(int argc, char **argv) {
             indexedStart = dispatch_semaphore_create(0);
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
-        bool commandEOF = argc == 3 && strcmp(argv[2], "command-eof") == 0;
+        bool commandWasmEOF = argc == 3 && strcmp(argv[2], "command-wasm-eof") == 0;
+        bool commandLineEOF = argc == 3 && strcmp(argv[2], "command-line-eof") == 0;
+        bool commandAfterEOF = argc == 3 && strcmp(argv[2], "command-after-eof") == 0;
+        bool commandEOF = commandWasmEOF || commandLineEOF || commandAfterEOF || (argc == 3 && strcmp(argv[2], "command-eof") == 0);
         bool commandTTY = argc == 3 && strcmp(argv[2], "command-tty") == 0;
         bool commandTerminal = argc == 3 && strcmp(argv[2], "command-terminal") == 0;
         bool logicalRoot = commandTerminal || (argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0);
@@ -801,7 +860,7 @@ int main(int argc, char **argv) {
             workerService = fault;
         }
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
-        NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen(worker, workerService, @protocol(AShellPaneWire));
+        NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_for_fixture(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
         if (hostAOT) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
@@ -853,8 +912,8 @@ int main(int argc, char **argv) {
             fputs("tracked worker signal unavailable\n", stderr);
             return 87;
         }
-        NSXPCListener *listener = listen(owned, broker, @protocol(AShellSpawnBrokerWire));
-        NSXPCListener *other = listen(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
+        NSXPCListener *listener = listen_for_fixture(owned, broker, @protocol(AShellSpawnBrokerWire));
+        NSXPCListener *other = listen_for_fixture(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
         NSUUID *request = NSUUID.UUID;
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
@@ -905,8 +964,11 @@ int main(int argc, char **argv) {
         if (commandEOF) {
             __block NSString *child;
             __block NSFileHandle *terminal;
-            [initial spawnChild:@"broker-admission-fixture" cwd:cwd
-                env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_COMMAND_EOF=1"]
+            NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithArray:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_COMMAND_EOF=1"]];
+            if (commandWasmEOF) [environment addObject:@"ASHELL_FIXTURE_COMMAND_EOF_WASM=1"];
+            if (commandLineEOF) [environment addObject:@"ASHELL_FIXTURE_COMMAND_LINE_EOF=1"];
+            if (commandAfterEOF) [environment addObject:@"ASHELL_FIXTURE_COMMAND_AFTER_EOF=1"];
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:environment
                 cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil
                 reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
                     code = result; child = token; terminal = stream;
@@ -916,8 +978,16 @@ int main(int argc, char **argv) {
             int result = 0;
             if (!expect_terminal_line(fd, "ready\n")) result = 111;
             if (!result) {
-                assert(write(fd, "\004", 1) == 1);
-                if (!expect_terminal_line(fd, "first-eof\n")) result = 112;
+                const char *input = commandLineEOF ? "x\n\004" : commandAfterEOF ? "\004x\r" : "\004";
+                assert(write(fd, input, strlen(input)) == (ssize_t)strlen(input));
+                if (!expect_terminal_line(fd, "first-eof\n")) {
+                    __block int done = 0, status = 0;
+                    for (unsigned i = 0; !done && i < 100; i++) {
+                        [initial pollChild:child reply:^(int ready, int value) { done = ready; status = value; }];
+                        if (!done) usleep(10000);
+                    }
+                    result = done == 1 && status ? status : 124;
+                }
             }
             if (!result) {
                 for (unsigned i = 0; !result && i < 10; i++) {
@@ -940,6 +1010,8 @@ int main(int argc, char **argv) {
             if (result == 112) puts("Ctrl-D did not end the first foreground read as EOF");
             if (result == 113) puts("Ctrl-D also ended the next foreground read");
             if (result == 116) puts("the next foreground read returned the wrong input");
+            if (result == 120) puts("VEOF did not remain queued after the complete line");
+            if (result == 121) puts("Enter after VEOF was not delivered as a complete line");
             if (!result) puts("process-worker-command-eof-ok");
             // This fixture embeds the worker in the observer process. Releasing
             // the pane triggers extension termination, which can mask the result.
@@ -1017,7 +1089,7 @@ int main(int argc, char **argv) {
             assert(status == 0);
             // Even a real descriptor from this pane is not enough on a foreign connection.
             EndpointDelegate *impostor __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
-            NSXPCListener *wrongPeer = listen(impostor, workerConnection.exportedObject, @protocol(AShellSpawnBrokerWire));
+            NSXPCListener *wrongPeer = listen_for_fixture(impostor, workerConnection.exportedObject, @protocol(AShellSpawnBrokerWire));
             NSXPCConnection *foreignTerminal = connect_broker(wrongPeer);
             __block int rejected = EPIPE;
             [broker_proxy(foreignTerminal) streamTerminalV1:terminal operation:0 value:0 attributes:[NSData data] reply:^(int result, NSData *attributes) {

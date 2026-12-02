@@ -37,6 +37,7 @@ function executeWebAssembly(bufferString, args, cwd, tty, env) {
 	// create a webWorker to run webAssembly code:
 	wasmWorker.postMessage([bufferString, args, cwd, tty, env, sab]);
 	let result = "";
+	let keyboardBytes = new Uint8Array(0);
 	
 	// Dealing with communications with the system:
 	wasmWorker.onmessage =(e) => {
@@ -79,14 +80,23 @@ function executeWebAssembly(bufferString, args, cwd, tty, env) {
 			result = result.substring(chunkSize);
 			wakeUpWorker(chunkSize);
 		} else if (e.data[0] == "keyboard") { // keyboard input
-			let length = Number(e.data[1]);
-			let chunk = inputString.substring(0, Math.min(length, 2047));
-			const delimiter = chunk.indexOf('\x04');
-			if (delimiter !== -1) chunk = chunk.substring(0, delimiter + 1);
-			const chunkSize = chunk.length;
-			for (let i = 0; i < chunkSize; i++) sharedArray[i+1] = chunk.charCodeAt(i);
-			// Keep bytes after VEOF for the next read.
-			inputString = inputString.substring(chunkSize);
+			if (inputString.length) {
+				const next = new TextEncoder().encode(inputString);
+				const pending = new Uint8Array(keyboardBytes.length + next.length);
+				pending.set(keyboardBytes);
+				pending.set(next, keyboardBytes.length);
+				keyboardBytes = pending;
+				inputString = '';
+			}
+			const limit = Math.min(Number(e.data[1]), keyboardBytes.length, 2047);
+			let chunkSize = 0;
+			while (chunkSize < limit) {
+				const byte = keyboardBytes[chunkSize++];
+				sharedArray[chunkSize] = byte;
+				if (byte === 10 || byte === 4) break;
+			}
+			// Preserve an unread byte of a UTF-8 character or a later line/VEOF.
+			keyboardBytes = keyboardBytes.subarray(chunkSize);
 			Atomics.store(sharedArray, 0, chunkSize + 1);
 			Atomics.notify(sharedArray, 0);
 		} else if (e.data[0] == "sendNextChunk") {

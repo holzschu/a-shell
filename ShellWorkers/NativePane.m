@@ -160,7 +160,7 @@ typedef struct command_input {
     FILE *reader;
     pane_job *job;
     int writer;
-    bool keeps_input_open;
+    bool keeps_input_open, pending_veof;
     void *registration;
     struct pane_input_relay *relay;
 } command_input;
@@ -172,12 +172,13 @@ typedef struct pane_input_relay {
     int socket, editor_reader, editor_writer, wake[2], editor_events;
     int running, stop, error, input_eof, command_eof;
     int request, request_done, request_error;
+    int *promotion_endpoints;
     command_input *command, *requested_command;
     input_queue editor_queue, command_queue;
     int (*interactive)(void);
 } pane_input_relay;
 
-enum { INPUT_BEGIN = 1, INPUT_END, INPUT_RETIRE };
+enum { INPUT_BEGIN = 1, INPUT_END, INPUT_RETIRE, INPUT_PROMOTE };
 
 static int append_input(input_queue *queue, const void *bytes, size_t length) {
     if (length > sizeof(queue->bytes) - queue->length) return EOVERFLOW;
@@ -223,6 +224,7 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
         int raw = foreground && relay->interactive && relay->interactive();
         if (foreground && !raw && !relay->command->keeps_input_open && byte == 4) {
             relay->command_eof = 1;
+            relay->command->pending_veof = true;
             continue;
         }
         if (foreground && !raw && byte == '\r') byte = '\n';
@@ -251,6 +253,52 @@ static int change_input(pane_input_relay *relay) {
             error = route_input(relay, typeahead->bytes, typeahead->length);
         }
         free(typeahead);
+        if (error) return error;
+    } else if (relay->request == INPUT_PROMOTE) {
+        if (relay->command != command || command->keeps_input_open ||
+            (relay->command_eof && !command->pending_veof)) return EINVAL;
+        int *endpoints = relay->promotion_endpoints;
+        int fd = fileno(command->reader), available = 0;
+        if (ioctl(fd, FIONREAD, &available)) return errno;
+        size_t queued = relay->command_queue.length + relay->editor_queue.length + command->pending_veof;
+        if (available < 0 || queued + (size_t)available > sizeof(relay->command_queue.bytes)) return EOVERFLOW;
+        input_queue *pending = calloc(1, sizeof(*pending));
+        if (!pending) return ENOMEM;
+        int pipeReader = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        int error = pipeReader < 0 ? errno : 0;
+        if (!error && dup2(endpoints[0], fd) < 0) error = errno;
+        if (!error && fcntl(fd, F_SETFD, FD_CLOEXEC)) {
+            error = errno;
+            if (dup2(pipeReader, fd) >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        if (!error) {
+            // No guest is reading yet and this relay holds the only writer.
+            // The capacity check and descriptor swap precede any pipe read.
+            close_input_writer(&command->writer);
+            error = drain_input(pipeReader, pending);
+            // Capacity for the existing queues was checked before the swap.
+            // If draining failed, still deliver the bytes already collected.
+            (void)append_input(pending, relay->command_queue.bytes, relay->command_queue.length);
+            if (command->pending_veof) {
+                const unsigned char eof = 4;
+                (void)append_input(pending, &eof, 1);
+            }
+            if (!(relay->interactive && relay->interactive())) {
+                for (size_t i = 0; i < relay->editor_queue.length; i++) {
+                    if (relay->editor_queue.bytes[i] == '\r') relay->editor_queue.bytes[i] = '\n';
+                }
+            }
+            (void)append_input(pending, relay->editor_queue.bytes, relay->editor_queue.length);
+            command->writer = endpoints[1];
+            endpoints[1] = -1;
+            command->keeps_input_open = true;
+            command->pending_veof = false;
+            relay->command_eof = 0;
+            relay->editor_queue.length = 0;
+            relay->command_queue = *pending;
+        }
+        if (pipeReader >= 0) close(pipeReader);
+        free(pending);
         if (error) return error;
     } else if (relay->request == INPUT_END) {
         if (relay->command != command) return EINVAL;
@@ -281,11 +329,13 @@ static void *relay_input(void *cookie) {
     pthread_mutex_lock(&relay->mutex);
     while (!relay->stop && !relay->error) {
         if (relay->request) {
+            bool promote = relay->request == INPUT_PROMOTE;
             relay->request_error = change_input(relay);
             relay->request = 0;
             relay->request_done = 1;
             pthread_cond_broadcast(&relay->changed);
-            if (relay->request_error) { relay->error = relay->request_error; break; }
+            if (relay->request_error && !promote) relay->error = relay->request_error;
+            if (relay->error) break;
         }
         if (relay->command && (relay->command_eof || relay->input_eof) &&
             !relay->command_queue.length)
@@ -352,12 +402,13 @@ static void *relay_input(void *cookie) {
     return NULL;
 }
 
-static int request_input(pane_input_relay *relay, int request, command_input *command) {
+static int request_input(pane_input_relay *relay, int request, command_input *command, int *endpoints) {
     pthread_mutex_lock(&relay->mutex);
     int error = relay->running ? 0 : relay->error ? relay->error : EPIPE;
     if (!error) {
         relay->request = request;
         relay->requested_command = command;
+        relay->promotion_endpoints = endpoints;
         relay->request_done = 0;
         unsigned char wake = 1;
         ssize_t count;
@@ -366,6 +417,8 @@ static int request_input(pane_input_relay *relay, int request, command_input *co
         while (!error && !relay->request_done && relay->running)
             pthread_cond_wait(&relay->changed, &relay->mutex);
         if (!error) error = relay->request_done ? relay->request_error : relay->error ? relay->error : EPIPE;
+        relay->request = 0;
+        relay->promotion_endpoints = NULL;
     }
     pthread_mutex_unlock(&relay->mutex);
     return error;
@@ -477,7 +530,7 @@ __attribute__((used, visibility("default"))) int ashell_pane_wait_editor_input(F
     return event.filter == EVFILT_USER ? 2 : 1;
 }
 
-static int begin_foreground_input(FILE **input, void **token, bool keeps_input_open) {
+__attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_input(FILE **input, void **token) {
     if (!input || !token || *token) return EINVAL;
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || !job->input_relay || *input != job->streams[0]) return 0;
@@ -488,7 +541,7 @@ static int begin_foreground_input(FILE **input, void **token, bool keeps_input_o
     int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
     if (error) return error;
     int descriptors[2];
-    if (keeps_input_open ? socketpair(AF_UNIX, SOCK_STREAM, 0, descriptors) : pipe(descriptors)) {
+    if (pipe(descriptors)) {
         error = errno;
         pthread_setcancelstate(cancellation, NULL);
         return error;
@@ -500,7 +553,6 @@ static int begin_foreground_input(FILE **input, void **token, bool keeps_input_o
         return ENOMEM;
     }
     command->writer = descriptors[1];
-    command->keeps_input_open = keeps_input_open;
     command->reader = fdopen(descriptors[0], "r");
     command->job = job;
     command->relay = job->input_relay;
@@ -511,7 +563,7 @@ static int begin_foreground_input(FILE **input, void **token, bool keeps_input_o
         fcntl(descriptors[1], F_SETNOSIGPIPE, 1))) error = errno;
     if (!error && setvbuf(command->reader, NULL, _IONBF, 0)) error = EIO;
     if (!error) error = ashell_register_command_input(command->reader, &command->registration);
-    if (!error) error = request_input(command->relay, INPUT_BEGIN, command);
+    if (!error) error = request_input(command->relay, INPUT_BEGIN, command, NULL);
     if (error) {
         pthread_mutex_lock(&command->relay->mutex);
         if (!command->relay->running && command->relay->command == command)
@@ -534,22 +586,71 @@ static int begin_foreground_input(FILE **input, void **token, bool keeps_input_o
     return 0;
 }
 
-__attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_input(FILE **input, void **token) {
-    return begin_foreground_input(input, token, false);
+#ifndef ASHELL_HOST_PANE
+// Upgrade the stock Dash lease before the engine duplicates stdin. The exact
+// FILE comparison excludes redirects and later stages of a pipeline.
+__attribute__((used, visibility("default"))) int ashell_worker_promote_command_input(FILE *input) {
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!input || !job || ios_getContext() != job->key || !job->input_relay) return 0;
+    pane_input_relay *relay = job->input_relay;
+    pthread_mutex_lock(&relay->mutex);
+    command_input *command = relay->command;
+    bool matches = command && command->reader == input && !command->keeps_input_open;
+    pthread_mutex_unlock(&relay->mutex);
+    if (!matches) return 0;
+
+    int cancellation;
+    int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
+    if (error) return error;
+    int endpoints[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, endpoints) ||
+        fcntl(endpoints[0], F_SETFD, FD_CLOEXEC) || fcntl(endpoints[1], F_SETFD, FD_CLOEXEC) ||
+        fcntl(endpoints[1], F_SETFL, O_NONBLOCK) || fcntl(endpoints[1], F_SETNOSIGPIPE, 1)) error = errno;
+    if (!error) {
+        // The relay validates the lease and takes the writer under its mutex.
+        error = request_input(relay, INPUT_PROMOTE, command, endpoints);
+    }
+    if (endpoints[0] >= 0) close(endpoints[0]);
+    if (endpoints[1] >= 0) close(endpoints[1]);
+    pthread_setcancelstate(cancellation, NULL);
+    return error;
 }
 
-// Opt in only when the consumer can interpret canonical VEOF on reads. Stock
-// commands and the editor keep their existing pipe and EOF semantics.
-__attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_terminal_input(FILE **input, void **token) {
-    return begin_foreground_input(input, token, true);
+static bool matches_command_input(pane_job *job, const struct stat *candidate) {
+    pane_input_relay *relay = job->input_relay;
+    if (!relay) return false;
+    pthread_mutex_lock(&relay->mutex);
+    command_input *command = relay->command;
+    struct stat live;
+    bool matches = command && command->keeps_input_open &&
+        fstat(fileno(command->reader), &live) == 0 && S_ISSOCK(live.st_mode) &&
+        live.st_dev == candidate->st_dev && live.st_ino == candidate->st_ino;
+    pthread_mutex_unlock(&relay->mutex);
+    return matches;
 }
 
-__attribute__((used, visibility("default"))) ssize_t ashell_pane_read_foreground_terminal(void *token,
-        void *buffer, size_t count, unsigned char eof) {
-    command_input *command = token;
-    if (!command || !command->keeps_input_open) { errno = EINVAL; return -1; }
-    return ashell_canonical_socket_read(fileno(command->reader), buffer, count, eof);
+// A descriptor from the engine can be a duplicate of the live input, not its
+// fd number. Only the thread in the owning pane can use the live lease.
+__attribute__((used, visibility("default"))) ssize_t ashell_command_terminal_read(int fd,
+        void *buffer, size_t count) {
+    pane_job *job = atomic_load(&foreground_pane);
+    struct stat candidate;
+    if (!job || ios_getContext() != job->key || fstat(fd, &candidate) ||
+        !S_ISSOCK(candidate.st_mode) || !candidate.st_ino) return -2;
+    // Local input confers no terminal-control authority. Use the pane's
+    // registered output to query its terminal.
+    if (!matches_command_input(job, &candidate) || !job->streams[1]) return -2;
+    int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
+    if (!control) return -2;
+    struct termios attributes;
+    int result = control(fileno(job->streams[1]), AShellTTYGetAttributes, 0, &attributes);
+    if (result == -ENOTTY || (!result && !(attributes.c_lflag & ICANON))) return -2;
+    if (result) { errno = -result; return -1; }
+    // The engine owns fd for the duration of this read, so use it rather than
+    // borrowing the relay's FILE across the blocking call.
+    return ashell_canonical_socket_read(fd, buffer, count, attributes.c_cc[VEOF]);
 }
+#endif
 
 __attribute__((used, visibility("default"))) int ashell_pane_end_foreground_input(void *token) {
     command_input *command = token;
@@ -557,14 +658,14 @@ __attribute__((used, visibility("default"))) int ashell_pane_end_foreground_inpu
     int cancellation;
     int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
     if (error) return error;
-    error = request_input(command->relay, INPUT_END, command);
+    error = request_input(command->relay, INPUT_END, command, NULL);
     // Closing this command's writer unblocks cooked readers without touching
     // Dash. Borrow counts include asynchronous children through their cleanup.
     ashell_wait_owned_streams(command->registration);
     pane_job *job = command->job;
     baseline_streams(job, job->streams[0]);
     ios_settty(job->streams[0]);
-    int retired = request_input(command->relay, INPUT_RETIRE, command);
+    int retired = request_input(command->relay, INPUT_RETIRE, command, NULL);
     if (!error) error = retired;
     pthread_mutex_lock(&command->relay->mutex);
     if (!command->relay->running && command->relay->command == command)

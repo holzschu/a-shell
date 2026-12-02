@@ -102,7 +102,12 @@ const guest = vm.createContext({
             switch (++keyboardReads) {
             case 1: page.inputString += '\x04B\n'; break;
             case 3: page.inputString += 'A\x04C\n'; break;
-            default: assert.ok(keyboardReads <= 4, 'terminal read did not finish');
+            case 5: page.inputString += 'x\n\x04'; break;
+            case 7: page.inputString += 'y\n'; break;
+            case 8: page.inputString += '\x04'; break;
+            case 9: page.inputString += 'é\x04'; break;
+            case 11: page.inputString += 'é\n'; break;
+            default: assert.ok(keyboardReads <= 12, 'terminal read did not finish');
             }
         }
         worker.onmessage({ data });
@@ -128,7 +133,7 @@ try {
 
 assert.deepEqual(terminal, { status: Number(expectedStatus), diagnostic: '' }, 'guest result after a late legacy reply');
 if (keyboardEOF) {
-    assert.equal(keyboardReads, 4, 'one keyboard request per read when input is queued');
+    assert.equal(keyboardReads, 12, 'one keyboard request per read when input is queued');
     assert.equal(page.inputString, '', 'all input bytes were delivered');
     console.log('process-webview-keyboard-eof-ok');
     process.exit(0);
