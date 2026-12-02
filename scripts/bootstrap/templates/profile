@@ -1,0 +1,20 @@
+# Copy/merge into ~/Documents/.profile (a-Shell loads this on each new window).
+# Prefer: sh setup.sh  (writes the ASHELL_BOOTSTRAP block automatically)
+
+# --- ASHELL_BOOTSTRAP begin ---
+export PATH="$HOME/bin:$PATH"
+export EDITOR="${EDITOR:-vim}"
+export PYTHONUTF8=1
+
+if [ -f "$HOME/.secrets.env" ]; then
+  # shellcheck disable=SC1090
+  . "$HOME/.secrets.env"
+fi
+
+# showmarks lines look like: ~workspace: /path
+if command -v showmarks >/dev/null 2>&1; then
+  if showmarks 2>/dev/null | grep -q '~workspace:'; then
+    jump workspace >/dev/null 2>&1 || true
+  fi
+fi
+# --- ASHELL_BOOTSTRAP end ---

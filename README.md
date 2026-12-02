@@ -182,6 +182,8 @@ curl --cacert .relay-cert.pem --resolve "relay.local:8765:PHONE_IP" \
 
 For a Windows client (PowerShell + `curl.exe`), LAN enable helper for the phone, and optional mutual-TLS cert generation, see [`scripts/windows-relay/README.md`](scripts/windows-relay/README.md).
 
+To bootstrap a full a-Shell device environment (bookmarks checklist, `pkg`/`pip`, `.profile`, Shortcuts helpers, healthcheck), see [`scripts/bootstrap/README.md`](scripts/bootstrap/README.md).
+
 There is no execution timeout or client cancellation. A command such as `sleep 100000` that never exceeds the output limit keeps the command queue occupied until it finishes or the app process is restarted. A client disconnect or `relay off` closes the connection and discards queued requests; a command already running continues, subject to the output limit, and keeps its side effects. Avoid interactive or unbounded commands. Stopping and restarting relay does not run two commands concurrently. Relay executes with the app's file and network permissions; it is not a restricted shell.
 ## Independent shell workers
 
