@@ -1,0 +1,44 @@
+# WebView process regression
+
+Build the two plain Preview 1 controls and the process fixture:
+
+```sh
+wasm-tools parse tests/process-api/control.wat -o control.wasm
+wasm-tools parse tests/process-api/exit-three.wat -o exit-three.wasm
+wasm-tools parse tests/process-api/spawn-wait.wat -o spawn-wait.wasm
+```
+
+Copy the three modules, `check.sh` and a GNU `env` WASM payload built for `ashell_v1` into a fresh a-Shell Mini `Documents/process-check` directory. Name the GNU payload `gnu-env.wasm`. Use Mini with the isolated shell workers and an `ios_system` build that keeps a worker PID reserved until reap. In the app terminal, enter:
+
+```sh
+cd ~/Documents/process-check
+dash check.sh
+```
+
+The script saves stdout, stderr and exit status for each invocation. The plain WASI controls check stdout first and explicit exit 3 without a diagnostic last. The spawn fixture checks the encoded status of a Dash child that exits 7. GNU `env` must set a variable in another Dash child and return that child's exit 7. Both checks require exactly `process-worker-ok` on stdout and empty stderr. The script writes `0` to `result` only after all checks pass. On a shared Mac, verify that the app's `WasmServerPort` is free before launching it.
+
+To exercise the browser scripts off-device with a simulated host reply, run `node tests/process-api/webview-mailbox.cjs APP_BUNDLE spawn-wait.wasm`. The unpacked app supplies the Wasmer dependencies. This test checks that a late legacy reply cannot complete a process request and that a prompt error wakes the worker with an empty reply. It does not exercise the WebKit delegate or launch a worker.
+
+## Pipe and popen regression
+
+Compile `pipe-spawn.wat` and `pipe-io.wat` with `wasm-tools parse`. The first fixture aliases a pipe writer, redirects a Dash worker's stdout through it, and verifies the byte, EOF and encoded child exit status. The second checks binary I/O and `EPIPE` when the read end is closed. Run `dash pipe-check.sh` in a fresh Mini Documents subdirectory with `control.wasm`, `pipe-spawn.wasm`, `pipe-io.wasm` and `popen.wasm`. The pipe output pointer follows the C ABI: zero is `NULL` and returns `EFAULT`. Closing a child stdio slot without replacing it in the spawn actions returns `ENOTSUP`. If the guest already closed a stdio slot and the actions do not replace it, spawn returns `EBADF`.
+
+To build `popen.wasm`, use WASI SDK 34 and the [a-Shell process overlay at `fe39003b`](https://github.com/demrom/a-shell/tree/fe39003b48c2b9deac0048326d0be76a4e957c03/wasm-process). The overlay is not part of this change. Set `OVERLAY` to that checkout's `wasm-process` directory:
+
+```sh
+"$WASI_SDK_PATH/bin/clang" -O2 -std=c17 -Wall -Wextra -Werror \
+    -I "$OVERLAY/include" tests/process-api/popen.c "$OVERLAY/process.c" -o popen.wasm
+```
+
+The shell script verifies the direct ABI and overlay paths separately. To check the descriptor and spawn action requests with simulated WebKit replies, run `node tests/process-api/webview-mailbox.cjs --pipe APP_BUNDLE pipe-spawn.wasm`, replacing `APP_BUNDLE` with the path to a Mini app bundle.
+
+## Tracked worker admission
+
+On a disposable booted arm64 iOS Simulator, run the broker fixture against one built PID-safe `ios_system.framework`. The headers directory must contain `ios_spawn.h` and `ios_system/ios_system.h`. The product directory contains the Simulator framework. Pass an unmodified immediate-spawn checkout as `BASE` and this checkout as `CANDIDATE`.
+
+```sh
+bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_HEADERS" \
+    "$IOS_SYSTEM_PRODUCT_DIR" "$BASE" "$CANDIDATE" "$RECEIPTS"
+```
+
+The fixture drives the broker and worker over real Foundation XPC, using the real pane runner and duplicate output streams. It substitutes worker allocation, retirement, observer callbacks, and worker termination in fault rows. The reset row also substitutes the worker's completion descriptor. Both revisions must run the legacy command. The baseline lacks tracked admission; the candidate must admit a request once, retain the real completion after a dropped final reply, and refuse invalid descriptors or a mismatched peer. `tracked-signal` checks that the broker rejects a prepared or foreign lease and accepts SIGTERM and signal 0 on a committed lease. `death-unobserved-status` requires a SIGKILL fallback after confirmed death without a kernel status. `death-after-signal` requires a pending wait after transport loss, then a SIGTERM fallback after confirmed death. `observed-death-after-signal` requires a supplied raw SIGKILL to take precedence over the acknowledged SIGTERM. `death-pending-signal` holds the worker's reply and checks that a status-less wait stays pending without blocking. `death-lost-signal-reply` drops that reply by invalidating the worker connection; without a received acknowledgment, the fallback is SIGKILL. A signal-0 probe returns `EPIPE` after transport loss or observation expiry. `death-reset-completion` gives the worker a fixture socket and closes the real writer passed by the broker. The broker keeps its own reader and must wait for the observer before returning a status. After a terminal status, a second reap returns `ECHILD`. An observation deadline without confirmed death remains a transport error and never supplies a wait status. This fixture does not start a bundled worker extension or exercise kernel exit observation.
