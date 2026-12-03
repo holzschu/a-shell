@@ -1,5 +1,6 @@
 import ExtensionFoundation
 import Foundation
+import os
 
 @available(iOS 26.0, *)
 extension AppExtensionPoint {
@@ -30,6 +31,43 @@ enum ShellWorkerCapacity {
 @_cdecl("ashell_extension_capacity")
 func shellExtensionCapacity() -> Int32 { Int32(ShellWorkerCapacity.current) }
 
+// NOTE_EXIT without NOTE_EXITSTATUS proves death, not a wait status.
+final class ExecutorExitWatch {
+    private let source: DispatchSourceRead
+
+    init(pid: pid_t, onExit: @escaping (Int32?) -> Void) throws {
+        let queue = kqueue()
+        guard queue >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
+        func fail(_ error: Int32) -> NSError {
+            close(queue)
+            return NSError(domain: NSPOSIXErrorDomain, code: Int(error))
+        }
+        guard fcntl(queue, F_SETFD, FD_CLOEXEC) != -1 else { throw fail(errno) }
+        let statusFlag = UInt32(NOTE_EXITSTATUS)
+        var change = kevent(ident: UInt(pid), filter: Int16(EVFILT_PROC), flags: UInt16(EV_ADD | EV_ONESHOT),
+                            fflags: NOTE_EXIT | statusFlag, data: 0, udata: nil)
+        if kevent(queue, &change, 1, nil, 0, nil) == -1 {
+            let error = errno
+            guard error == EACCES || error == EPERM || error == EINVAL || error == ENOTSUP else { throw fail(error) }
+            change.fflags = NOTE_EXIT
+            guard kevent(queue, &change, 1, nil, 0, nil) != -1 else { throw fail(errno) }
+        }
+        source = DispatchSource.makeReadSource(fileDescriptor: queue, queue: .main)
+        source.setCancelHandler { close(queue) }
+        source.setEventHandler {
+            var event = kevent()
+            var deadline = timespec(tv_sec: 0, tv_nsec: 0)
+            guard kevent(queue, nil, 0, &event, 1, &deadline) == 1,
+                  event.ident == UInt(pid), event.fflags & NOTE_EXIT != 0 else { return }
+            let status = event.fflags & statusFlag != 0 && (0...0xffff).contains(event.data) ? Int32(event.data) : nil
+            onExit(status)
+        }
+    }
+
+    func start() { source.activate() }
+    func cancel() { source.cancel() }
+}
+
 // Process lifetime and discovery belong to MainActor. Blocking C ABI calls wait
 // only on the calling runner thread, never on the UI actor.
 @available(iOS 26.0, *)
@@ -38,8 +76,8 @@ final class ShellWorkerPool {
     static let shared = ShellWorkerPool()
     private enum Slot {
         case launching(UUID)
-        case connected(UUID, AppExtensionProcess, NSXPCConnection, DispatchSourceProcess?)
-        case retiring(UUID, DispatchSourceProcess?)
+        case connected(UUID, AppExtensionProcess, NSXPCConnection, ((Bool) -> Void)?)
+        case retiring(UUID, ((Bool) -> Void)?)
 
         var generation: UUID {
             switch self {
@@ -101,31 +139,45 @@ final class ShellWorkerPool {
         throw NSError(domain: NSPOSIXErrorDomain, code: Int(ETIMEDOUT), userInfo: [NSLocalizedDescriptionKey: "Shell worker discovery timed out"])
     }
 
-    func observe(_ connection: NSXPCConnection, pid: pid_t, registered: @escaping () -> Void) {
+    func observe(_ connection: NSXPCConnection, pid: pid_t, onExit: ((Int32) -> Void)?, registered: @escaping @Sendable (Int32) -> Void) {
         for (key, slot) in slots {
             guard case .connected(let generation, let process, let stored, nil) = slot, stored === connection else { continue }
-            let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
-            slots[key] = .connected(generation, process, connection, exit)
-            exit.setEventHandler { [weak self] in
+            let finish: (Int32?) -> Void = { [weak self] status in
                 Task { @MainActor in
                     guard let self, let current = self.slots[key], current.generation == generation else { return }
-                    let source: DispatchSourceProcess?
+                    let cancel: ((Bool) -> Void)?
                     switch current {
-                    case .connected(_, _, _, let value), .retiring(_, let value): source = value
+                    case .connected(_, _, _, let value), .retiring(_, let value): cancel = value
                     case .launching: return
                     }
-                    source?.cancel()
+                    cancel?(false)
+                    onExit?(status ?? -1)
                     connection.invalidate()
                     process.invalidate()
                     self.slots.removeValue(forKey: key)
                 }
             }
-            // Arm observation while the admitted process is still alive.
-            exit.setRegistrationHandler(handler: registered)
-            exit.resume()
+            if onExit == nil {
+                // Immediate launches still use their original liveness-only source.
+                let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
+                slots[key] = .connected(generation, process, connection, { _ in exit.cancel() })
+                exit.setEventHandler { finish(nil) }
+                exit.setRegistrationHandler { registered(0) }
+                exit.activate()
+            } else {
+                do {
+                    let exit = try ExecutorExitWatch(pid: pid, onExit: finish)
+                    slots[key] = .connected(generation, process, connection, { expired in
+                        exit.cancel()
+                        if expired { onExit?(-1) }
+                    })
+                    exit.start()
+                    registered(0)
+                } catch { registered(Int32((error as NSError).code)) }
+            }
             return
         }
-        registered()
+        registered(ESRCH)
     }
 
     func disconnect(_ connection: NSXPCConnection) {
@@ -142,7 +194,7 @@ final class ShellWorkerPool {
             Task { @MainActor in
                 try? await Task.sleep(for: .seconds(2))
                 guard case .retiring(let current, let source) = self.slots[key], current == generation else { return }
-                source?.cancel()
+                source?(true)
                 connection.invalidate()
                 process.invalidate()
                 self.slots.removeValue(forKey: key)
@@ -153,14 +205,20 @@ final class ShellWorkerPool {
 }
 
 @_cdecl("ashell_extension_observe")
-func shellExtensionObserve(_ connection: NSXPCConnection, _ pid: pid_t) {
-    if #available(iOS 26.0, *), pid > 0 {
-        let registered = DispatchSemaphore(value: 0)
-        Task { @MainActor in
-            ShellWorkerPool.shared.observe(connection, pid: pid) { registered.signal() }
+func shellExtensionObserve(_ connection: NSXPCConnection, _ pid: pid_t, _ onExit: (@convention(block) (Int32) -> Void)?) -> Int32 {
+    guard #available(iOS 26.0, *) else { return ENOTSUP }
+    guard pid > 0 else { return EINVAL }
+    guard !Thread.isMainThread else { return EDEADLK }
+    let registered = DispatchSemaphore(value: 0)
+    let status = OSAllocatedUnfairLock(initialState: EPIPE)
+    Task { @MainActor in
+        ShellWorkerPool.shared.observe(connection, pid: pid, onExit: onExit) { result in
+            status.withLock { $0 = result }
+            registered.signal()
         }
-        _ = registered.wait(timeout: .now() + 1)
     }
+    guard registered.wait(timeout: .now() + 1) == .success else { return ETIMEDOUT }
+    return status.withLock { $0 }
 }
 
 @_cdecl("ashell_extension_disconnect")
