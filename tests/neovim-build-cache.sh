@@ -1,5 +1,5 @@
 #!/bin/bash
-# Requires Xcode with the iPhoneOS SDK; no native build or internet access is needed.
+# Requires Xcode with macOS and iPhoneOS SDKs; no Neovim build or internet access is needed.
 set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/.." && pwd -P)
@@ -141,3 +141,93 @@ if [[ $status != 22 || -e $fixture/denied-cache/luajit.tar.gz ]] ||
   cat "$fixture/log" >&2
   exit 1
 fi
+
+# Use a real Makefile and the direct Xcode clang, which does not supply a
+# default macOS SDK. The tiny LuaJIT fixture compiles only a host executable.
+lj=luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac
+mkdir -p "$fixture/host-tools" "$fixture/host-sources/$lj/src" \
+  "$fixture/host-sources/neovim-0.12.6/cmake.deps"
+# Supply the upstream patch's line offset and context; this file isn't compiled.
+for ((i=1; i<40; i++)); do printf '\n'; done >"$fixture/host-sources/$lj/src/lib_os.c"
+cat >>"$fixture/host-sources/$lj/src/lib_os.c" <<'C'
+LJLIB_CF(os_execute)
+{
+#if LJ_NO_SYSTEM
+#if LJ_52
+  errno = ENOSYS;
+  return luaL_fileresult(L, 0, NULL);
+#endif
+}
+C
+printf '#include <stdio.h>\nint main(void) { return puts("host compiler works") < 0; }\n' \
+  >"$fixture/host-sources/$lj/src/host.c"
+cat >"$fixture/host-sources/$lj/src/Makefile" <<'MAKE'
+libluajit.a:
+	$(HOST_CC) host.c -o host-probe
+	./host-probe
+	touch $@ lua.h lauxlib.h lualib.h luaconf.h luajit.h
+MAKE
+cat >"$fixture/host-tools/clang" <<'BASH'
+#!/bin/bash
+if [[ $IMPLICIT_HOST_SDK == yes ]]; then
+  exec /usr/bin/clang "$@"
+fi
+exec "$(xcrun --sdk macosx --find clang)" "$@"
+BASH
+
+# Replace the expensive external CMake build with a local dependency fixture.
+# The host configure has no Luv by default and resolves the supplied prefix.
+cat >"$fixture/host-tools/cmake" <<'BASH'
+#!/bin/bash
+set -euo pipefail
+case "$1:$2" in
+  -S:*/cmake.deps)
+    test "$SDKROOT" = "$(xcrun --sdk macosx --show-sdk-path)"
+    mkdir -p "$4"
+    touch "$4/host-deps-configured"
+    ;;
+  --build:*/host-deps)
+    test -f "$2/host-deps-configured"
+    mkdir -p "$2/usr/lib" "$2/usr/include"
+    touch "$2/usr/lib/libluv.a" "$2/usr/include/luv.h"
+    ;;
+  -S:*)
+    prefix=
+    for arg; do
+      case "$arg" in -DDEPS_PREFIX=*) prefix=${arg#*=} ;; esac
+    done
+    if [[ -z $prefix || ! -f $prefix/lib/libluv.a || ! -f $prefix/include/luv.h ]]; then
+      echo 'Could NOT find Luv (missing: LUV_LIBRARY LUV_INCLUDE_DIR)' >&2
+      exit 1
+    fi
+    mkdir -p "$4"
+    touch "$4/host-configured"
+    ;;
+  --build:*/host)
+    test -f "$2/host-configured"
+    echo 'Host nlua0 fixture reached'
+    exit 42  # Stop at the host build; never enter the iOS dependency build.
+    ;;
+  *) exit 2 ;;
+esac
+BASH
+chmod +x "$fixture/host-tools/clang" "$fixture/host-tools/cmake"
+failures=0
+for implicit_sdk in yes no; do
+  host_cache="$fixture/host-cache-$implicit_sdk"
+  mkdir "$host_cache"
+  cp -R "$fixture/host-sources/." "$host_cache"
+  touch "$host_cache/source.tar.gz" "$host_cache/luajit.tar.gz"
+  status=0
+  /usr/bin/env -i HOME="$fixture/home" PATH="$fixture/host-tools:$fixture/tools:/usr/bin:/bin:/usr/sbin:/sbin" \
+    IMPLICIT_HOST_SDK="$implicit_sdk" NVIM_IOS_CACHE="$host_cache" \
+    NVIM_IOS_SDK=iphoneos NVIM_IOS_ARCH=arm64 NVIM_IOS_FRAMEWORKS="$fixture/sdk" \
+    /bin/bash "$repo/utils/a-shell/neovim-port/build.sh" native >"$fixture/log" 2>&1 || status=$?
+  if [[ $status != 42 ]] || ! grep -Fxq 'host compiler works' "$fixture/log" ||
+    ! grep -Fxq 'Host nlua0 fixture reached' "$fixture/log"; then
+    printf 'Expected host compilation and nlua0 with an implicit SDK of %s (exit %s).\n' "$implicit_sdk" "$status" >&2
+    cat "$fixture/log" >&2
+    failures=1
+  fi
+done
+exit "$failures"
