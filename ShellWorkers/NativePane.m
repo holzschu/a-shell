@@ -19,18 +19,84 @@
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
 
+// Darwin's native termios has machine-width fields; keep them off the guest wire.
+typedef struct {
+    uint32_t iflag, oflag, cflag, lflag;
+    uint8_t cc[20];
+    uint32_t ispeed, ospeed;
+} TerminalAttributes;
+_Static_assert(sizeof(TerminalAttributes) == ASHELL_TERMIOS_SIZE && NCCS == 20, "termios wire layout");
+
+static int terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device, int drained) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    struct stat info;
+    if (fstat(fd, &info) != 0) return -errno;
+    if (!S_ISCHR(info.st_mode)) return -ENOTTY;
+    struct termios native;
+    if (tcgetattr(fd, &native) != 0) {
+        // Character drivers such as /dev/null can use a different ioctl errno.
+        int error = errno;
+        return error == EINTR || error == EBADF ? -error : -ENOTTY;
+    }
+    if (operation >= AShellTTYGetGroup) {
+        if (!device) return -EFAULT;
+        *device = (uint32_t)info.st_rdev;
+        return 0;
+    }
+    if (!attributes) return -EFAULT;
+    if (operation == AShellTTYGetAttributes) {
+        TerminalAttributes result = {
+            .iflag = native.c_iflag, .oflag = native.c_oflag,
+            .cflag = native.c_cflag, .lflag = native.c_lflag,
+            .ispeed = cfgetispeed(&native), .ospeed = cfgetospeed(&native),
+        };
+        memcpy(result.cc, native.c_cc, sizeof(result.cc));
+        memcpy(attributes, &result, sizeof(result));
+        return 0;
+    }
+    if (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH) return -EINVAL;
+    TerminalAttributes input;
+    memcpy(&input, attributes, sizeof(input));
+    // Darwin does not know the broker's logical groups.
+    if ((native.c_lflag ^ input.lflag) & (ISIG | TOSTOP)) return -ENOTSUP;
+    native.c_iflag = input.iflag;
+    native.c_oflag = input.oflag;
+    native.c_cflag = input.cflag;
+    native.c_lflag = input.lflag;
+    memcpy(native.c_cc, input.cc, sizeof(input.cc));
+    if (cfsetispeed(&native, input.ispeed) || cfsetospeed(&native, input.ospeed)) return -errno;
+    if (drained) {
+        if (value == TCSAFLUSH && tcflush(fd, TCIFLUSH) != 0) return -errno;
+        value = TCSANOW;
+    }
+    return tcsetattr(fd, value, &native) == 0 ? 0 : -errno;
+}
+
+__attribute__((used, visibility("default")))
+int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device) {
+    return terminal_attributes(fd, operation, value, attributes, device, 0);
+}
+
+int ashell_terminal_set_drained(int fd, int action, void *attributes) {
+    return terminal_attributes(fd, AShellTTYSetAttributes, action, attributes, NULL, 1);
+}
+
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
 // Stock explicit-PID setter avoids the libc setenv fallback for the parent PID.
 extern int ios_setenv_pid(const char *, const char *, int, int);
 
+typedef enum { PANE_IMMEDIATE, PANE_PARKED, PANE_COMMITTED, PANE_ABORTED } pane_admission;
+
 typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t ready;
     unsigned refs;
+    pane_admission admission;
     int initialized, startup_error, done, status, completion_error;
     struct rusage usage;
     int usage_available;
+    int completion_writer;
     int peer_control, input_closed, is_pty;
     unsigned char eof_key;
     FILE *streams[3];
@@ -473,6 +539,7 @@ static void drop_reference(pane_job *job) {
     pthread_mutex_unlock(&job->mutex);
     if (!destroy) return;
     if (job->peer_control >= 0) close(job->peer_control);
+    if (job->completion_writer >= 0) close(job->completion_writer);
     if (job->env) {
         for (size_t i = 0; job->env[i]; i++) free(job->env[i]);
         free(job->env);
@@ -533,6 +600,17 @@ static void *run_pane(void *cookie) {
         else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
         if (!error) {
             ios_setWindowSize((int)job->cols, (int)job->rows, job->key);
+            pthread_mutex_lock(&job->mutex);
+            if (job->admission == PANE_PARKED) {
+                // ios_fork holds the PID mutex until command registration.
+                job->initialized = 1;
+                pthread_cond_broadcast(&job->ready);
+                while (job->admission == PANE_PARKED) pthread_cond_wait(&job->ready, &job->mutex);
+                if (job->admission == PANE_ABORTED) error = ECANCELED;
+            }
+            pthread_mutex_unlock(&job->mutex);
+        }
+        if (!error) {
             pid_t pid = ios_fork();
             // ios_fork allocates a private environment and holds stock pid_mtx until
             // command registration. Do not abort between allocation and ios_system.
@@ -585,6 +663,19 @@ static void *run_pane(void *cookie) {
         job->completion_error = error;
         job->initialized = 1;
         job->usage_available = getrusage(RUSAGE_SELF, &job->usage) == 0;
+        if (job->completion_writer >= 0) {
+            ashell_pane_completion record = {0};
+            record.result = error ? -error : 1;
+            record.status = job->status;
+            record.usage_available = job->usage_available;
+            if (record.usage_available) record.usage = job->usage;
+            // A terminal report cannot be held up by an unread output stream.
+            ssize_t sent;
+            do { sent = send(job->completion_writer, &record, sizeof(record), MSG_DONTWAIT); }
+            while (sent < 0 && errno == EINTR);
+            close(job->completion_writer);
+            job->completion_writer = -1;
+        }
         job->done = 1;
         NSLog(@"Shell pane lifecycle: exit key=%s status=%d error=%d", job->key, job->status, error);
         // Close the retained peer before announcing exit so output EOF is observable.
@@ -604,9 +695,9 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols,
     return ashell_pane_spawn_ex(command, cwd, cols, rows, envp, &options, fd_out, job_out);
 }
 
-int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows,
-                         const char *const *envp, ashell_pane_options *options,
-                         int *fd_out, void **job_out) {
+static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                      const char *const *envp, ashell_pane_options *options,
+                      int *fd_out, void **job_out, pane_admission admission) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
@@ -633,6 +724,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         pane_job *job = calloc(1, sizeof(*job));
         if (!job) { atomic_store(&pane_in_flight, 0); return ENOMEM; }
         job->peer_control = -1;
+        job->completion_writer = -1;
         error = pthread_mutex_init(&job->mutex, NULL);
         if (error) { free(job); atomic_store(&pane_in_flight, 0); return error; }
         error = pthread_cond_init(&job->ready, NULL);
@@ -643,6 +735,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             return error;
         }
         job->refs = 1;
+        job->admission = admission;
         job->cols = cols;
         job->rows = rows;
         snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
@@ -769,6 +862,45 @@ failed:
     }
 }
 
+int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                         const char *const *envp, ashell_pane_options *options,
+                         int *fd_out, void **job_out) {
+    return spawn_pane(command, cwd, cols, rows, envp, options, fd_out, job_out, PANE_IMMEDIATE);
+}
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
+                               unsigned rows, const char *const *envp, ashell_pane_options *options,
+                               int *fd_out, void **job_out) {
+    return spawn_pane(command, cwd, cols, rows, envp, options, fd_out, job_out, PANE_PARKED);
+}
+
+int ashell_worker_pane_commit(void *handle) {
+    return ashell_worker_pane_commit_reporting(handle, -1);
+}
+
+int ashell_worker_pane_commit_reporting(void *handle, int writer) {
+    if (!handle) { if (writer >= 0) close(writer); return EINVAL; }
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = 0;
+    switch (job->admission) {
+        case PANE_PARKED:
+            job->completion_writer = writer;
+            writer = -1;
+            job->admission = PANE_COMMITTED;
+            pthread_cond_broadcast(&job->ready);
+            break;
+        case PANE_COMMITTED: break;
+        case PANE_ABORTED: error = ECANCELED; break;
+        case PANE_IMMEDIATE: error = EINVAL; break;
+    }
+    pthread_mutex_unlock(&job->mutex);
+    if (writer >= 0) close(writer);
+    return error;
+}
+#endif
+
 int ashell_pane_poll(void *handle, int *status_out) {
     return ashell_pane_poll_usage(handle, status_out, NULL, NULL);
 }
@@ -871,14 +1003,18 @@ int ashell_pane_cancel(void *handle) {
     if (!handle) return EINVAL;
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
-    int error = job->done ? ESRCH : ENOTSUP;
+    int error = 0;
+    if (job->admission == PANE_PARKED) {
+        job->admission = PANE_ABORTED;
+        pthread_cond_broadcast(&job->ready);
+    } else if (job->admission != PANE_ABORTED) error = job->done ? ESRCH : ENOTSUP;
     pthread_mutex_unlock(&job->mutex);
     return error;
 }
 
 void ashell_pane_release(void *handle) {
     if (!handle) return;
-    ashell_pane_close_stdin(handle);
+    if (ashell_pane_cancel(handle)) ashell_pane_close_stdin(handle);
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
     NSLog(@"Shell pane lifecycle: release key=%s done=%d", job->key, job->done);
