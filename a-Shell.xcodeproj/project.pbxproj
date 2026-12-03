@@ -4758,6 +4758,8 @@
 				229D2476257931E4004A78AC /* Sources */,
 				229D2486257931E4004A78AC /* Frameworks */,
 				229D2488257931E4004A78AC /* Resources */,
+				F4A2D63EB5F44C25000A3200 /* Remove bundled Python bytecode */,
+				F4A2D63EB5F44C25000A1200 /* Remove CPython test packages */,
 				229D24A1257931E4004A78AC /* Embed Frameworks */,
 				22178EEF257BBB6E008EB2B4 /* Embed App Extensions */,
 			);
