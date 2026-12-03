@@ -18,20 +18,88 @@
 #include <unistd.h>
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "ProcessGrant.h"
+#include "TerminalRead.h"
+
+// Darwin's native termios has machine-width fields; keep them off the guest wire.
+typedef struct {
+    uint32_t iflag, oflag, cflag, lflag;
+    uint8_t cc[20];
+    uint32_t ispeed, ospeed;
+} TerminalAttributes;
+_Static_assert(sizeof(TerminalAttributes) == ASHELL_TERMIOS_SIZE && NCCS == 20, "termios wire layout");
+
+static int terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device, int drained) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    struct stat info;
+    if (fstat(fd, &info) != 0) return -errno;
+    if (!S_ISCHR(info.st_mode)) return -ENOTTY;
+    struct termios native;
+    if (tcgetattr(fd, &native) != 0) {
+        // Character drivers such as /dev/null can use a different ioctl errno.
+        int error = errno;
+        return error == EINTR || error == EBADF ? -error : -ENOTTY;
+    }
+    if (operation >= AShellTTYGetGroup) {
+        if (!device) return -EFAULT;
+        *device = (uint32_t)info.st_rdev;
+        return 0;
+    }
+    if (!attributes) return -EFAULT;
+    if (operation == AShellTTYGetAttributes) {
+        TerminalAttributes result = {
+            .iflag = native.c_iflag, .oflag = native.c_oflag,
+            .cflag = native.c_cflag, .lflag = native.c_lflag,
+            .ispeed = cfgetispeed(&native), .ospeed = cfgetospeed(&native),
+        };
+        memcpy(result.cc, native.c_cc, sizeof(result.cc));
+        memcpy(attributes, &result, sizeof(result));
+        return 0;
+    }
+    if (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH) return -EINVAL;
+    TerminalAttributes input;
+    memcpy(&input, attributes, sizeof(input));
+    // Darwin does not know the broker's logical groups.
+    if ((native.c_lflag ^ input.lflag) & (ISIG | TOSTOP)) return -ENOTSUP;
+    native.c_iflag = input.iflag;
+    native.c_oflag = input.oflag;
+    native.c_cflag = input.cflag;
+    native.c_lflag = input.lflag;
+    memcpy(native.c_cc, input.cc, sizeof(input.cc));
+    if (cfsetispeed(&native, input.ispeed) || cfsetospeed(&native, input.ospeed)) return -errno;
+    if (drained) {
+        if (value == TCSAFLUSH && tcflush(fd, TCIFLUSH) != 0) return -errno;
+        value = TCSANOW;
+    }
+    return tcsetattr(fd, value, &native) == 0 ? 0 : -errno;
+}
+
+__attribute__((used, visibility("default")))
+int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device) {
+    return terminal_attributes(fd, operation, value, attributes, device, 0);
+}
+
+int ashell_terminal_set_drained(int fd, int action, void *attributes) {
+    return terminal_attributes(fd, AShellTTYSetAttributes, action, attributes, NULL, 1);
+}
 
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
 // Stock explicit-PID setter avoids the libc setenv fallback for the parent PID.
 extern int ios_setenv_pid(const char *, const char *, int, int);
 
+typedef enum { PANE_IMMEDIATE, PANE_PARKED, PANE_COMMITTED, PANE_ABORTED } pane_admission;
+
 typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t ready;
     unsigned refs;
+    pane_admission admission;
     int initialized, startup_error, done, status, completion_error;
     struct rusage usage;
     int usage_available;
-    int peer_control, input_closed, is_pty;
+    int completion_writer;
+    int peer_control, input_closed, is_pty, logical_terminal;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -42,6 +110,12 @@ typedef struct {
     char key[64];
     char *command, *cwd, *previous_cwd;
     char **env;
+    char **indexed_argv;
+    int (*start_registered)(const char *, char *const []);
+    ashell_owned_process_grant indexed_grant;
+    void *indexed_state;
+    void (*release_indexed)(void *);
+    ashell_indexed_run run_indexed;
     unsigned cols, rows;
     struct pane_input_relay *input_relay;
 } pane_job;
@@ -54,7 +128,24 @@ static _Atomic(pane_job *) foreground_pane;
 // which can be a shell blocked in ios_waitpid rather than the running command.
 static _Atomic int foreground_command_pid;
 
-__attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
+#ifndef ASHELL_HOST_PANE
+void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
+    if (!grant || !run) return NULL;
+    *grant = NULL;
+    *run = NULL;
+    bool (*is_registered_root)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
+    // The typed root's runner owns the pane reference until ios_waitpid.
+    if (!is_registered_root || !is_registered_root()) return NULL;
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!job || !job->indexed_state || ios_getContext() != job->key) return NULL;
+    *grant = &job->indexed_grant;
+    *run = job->run_indexed;
+    return job->indexed_state;
+}
+#endif
+
+// ios_system owns the Dash entry point and calls this pane-local mirror.
+__attribute__((used, visibility("default"))) int herdr_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || ios_getContext() != job->key) return 0;
     return atomic_exchange(&foreground_command_pid, pid);
@@ -69,6 +160,7 @@ typedef struct command_input {
     FILE *reader;
     pane_job *job;
     int writer;
+    bool keeps_input_open, pending_veof;
     void *registration;
     struct pane_input_relay *relay;
 } command_input;
@@ -80,12 +172,13 @@ typedef struct pane_input_relay {
     int socket, editor_reader, editor_writer, wake[2], editor_events;
     int running, stop, error, input_eof, command_eof;
     int request, request_done, request_error;
+    int *promotion_endpoints;
     command_input *command, *requested_command;
     input_queue editor_queue, command_queue;
     int (*interactive)(void);
 } pane_input_relay;
 
-enum { INPUT_BEGIN = 1, INPUT_END, INPUT_RETIRE };
+enum { INPUT_BEGIN = 1, INPUT_END, INPUT_RETIRE, INPUT_PROMOTE };
 
 static int append_input(input_queue *queue, const void *bytes, size_t length) {
     if (length > sizeof(queue->bytes) - queue->length) return EOVERFLOW;
@@ -129,8 +222,9 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && relay->interactive && relay->interactive();
-        if (foreground && !raw && byte == 4) {
+        if (foreground && !raw && !relay->command->keeps_input_open && byte == 4) {
             relay->command_eof = 1;
+            relay->command->pending_veof = true;
             continue;
         }
         if (foreground && !raw && byte == '\r') byte = '\n';
@@ -159,6 +253,52 @@ static int change_input(pane_input_relay *relay) {
             error = route_input(relay, typeahead->bytes, typeahead->length);
         }
         free(typeahead);
+        if (error) return error;
+    } else if (relay->request == INPUT_PROMOTE) {
+        if (relay->command != command || command->keeps_input_open ||
+            (relay->command_eof && !command->pending_veof)) return EINVAL;
+        int *endpoints = relay->promotion_endpoints;
+        int fd = fileno(command->reader), available = 0;
+        if (ioctl(fd, FIONREAD, &available)) return errno;
+        size_t queued = relay->command_queue.length + relay->editor_queue.length + command->pending_veof;
+        if (available < 0 || queued + (size_t)available > sizeof(relay->command_queue.bytes)) return EOVERFLOW;
+        input_queue *pending = calloc(1, sizeof(*pending));
+        if (!pending) return ENOMEM;
+        int pipeReader = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+        int error = pipeReader < 0 ? errno : 0;
+        if (!error && dup2(endpoints[0], fd) < 0) error = errno;
+        if (!error && fcntl(fd, F_SETFD, FD_CLOEXEC)) {
+            error = errno;
+            if (dup2(pipeReader, fd) >= 0) (void)fcntl(fd, F_SETFD, FD_CLOEXEC);
+        }
+        if (!error) {
+            // No guest is reading yet and this relay holds the only writer.
+            // The capacity check and descriptor swap precede any pipe read.
+            close_input_writer(&command->writer);
+            error = drain_input(pipeReader, pending);
+            // Capacity for the existing queues was checked before the swap.
+            // If draining failed, still deliver the bytes already collected.
+            (void)append_input(pending, relay->command_queue.bytes, relay->command_queue.length);
+            if (command->pending_veof) {
+                const unsigned char eof = 4;
+                (void)append_input(pending, &eof, 1);
+            }
+            if (!(relay->interactive && relay->interactive())) {
+                for (size_t i = 0; i < relay->editor_queue.length; i++) {
+                    if (relay->editor_queue.bytes[i] == '\r') relay->editor_queue.bytes[i] = '\n';
+                }
+            }
+            (void)append_input(pending, relay->editor_queue.bytes, relay->editor_queue.length);
+            command->writer = endpoints[1];
+            endpoints[1] = -1;
+            command->keeps_input_open = true;
+            command->pending_veof = false;
+            relay->command_eof = 0;
+            relay->editor_queue.length = 0;
+            relay->command_queue = *pending;
+        }
+        if (pipeReader >= 0) close(pipeReader);
+        free(pending);
         if (error) return error;
     } else if (relay->request == INPUT_END) {
         if (relay->command != command) return EINVAL;
@@ -189,11 +329,13 @@ static void *relay_input(void *cookie) {
     pthread_mutex_lock(&relay->mutex);
     while (!relay->stop && !relay->error) {
         if (relay->request) {
+            bool promote = relay->request == INPUT_PROMOTE;
             relay->request_error = change_input(relay);
             relay->request = 0;
             relay->request_done = 1;
             pthread_cond_broadcast(&relay->changed);
-            if (relay->request_error) { relay->error = relay->request_error; break; }
+            if (relay->request_error && !promote) relay->error = relay->request_error;
+            if (relay->error) break;
         }
         if (relay->command && (relay->command_eof || relay->input_eof) &&
             !relay->command_queue.length)
@@ -260,12 +402,13 @@ static void *relay_input(void *cookie) {
     return NULL;
 }
 
-static int request_input(pane_input_relay *relay, int request, command_input *command) {
+static int request_input(pane_input_relay *relay, int request, command_input *command, int *endpoints) {
     pthread_mutex_lock(&relay->mutex);
     int error = relay->running ? 0 : relay->error ? relay->error : EPIPE;
     if (!error) {
         relay->request = request;
         relay->requested_command = command;
+        relay->promotion_endpoints = endpoints;
         relay->request_done = 0;
         unsigned char wake = 1;
         ssize_t count;
@@ -274,6 +417,8 @@ static int request_input(pane_input_relay *relay, int request, command_input *co
         while (!error && !relay->request_done && relay->running)
             pthread_cond_wait(&relay->changed, &relay->mutex);
         if (!error) error = relay->request_done ? relay->request_error : relay->error ? relay->error : EPIPE;
+        relay->request = 0;
+        relay->promotion_endpoints = NULL;
     }
     pthread_mutex_unlock(&relay->mutex);
     return error;
@@ -390,7 +535,7 @@ __attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_in
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || !job->input_relay || *input != job->streams[0]) return 0;
     // Neither a condition wait nor cancellation during allocation may strand
-    // the relay mutex or an unregistered pipe. The relay owns the lease before
+    // the relay mutex or an unregistered endpoint. The relay owns the lease before
     // cancellation is restored, so outer cleanup can recover it.
     int cancellation;
     int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
@@ -418,7 +563,7 @@ __attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_in
         fcntl(descriptors[1], F_SETNOSIGPIPE, 1))) error = errno;
     if (!error && setvbuf(command->reader, NULL, _IONBF, 0)) error = EIO;
     if (!error) error = ashell_register_command_input(command->reader, &command->registration);
-    if (!error) error = request_input(command->relay, INPUT_BEGIN, command);
+    if (!error) error = request_input(command->relay, INPUT_BEGIN, command, NULL);
     if (error) {
         pthread_mutex_lock(&command->relay->mutex);
         if (!command->relay->running && command->relay->command == command)
@@ -441,20 +586,86 @@ __attribute__((used, visibility("default"))) int ashell_pane_begin_foreground_in
     return 0;
 }
 
+#ifndef ASHELL_HOST_PANE
+// Upgrade the stock Dash lease before the engine duplicates stdin. The exact
+// FILE comparison excludes redirects and later stages of a pipeline.
+__attribute__((used, visibility("default"))) int ashell_worker_promote_command_input(FILE *input) {
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!input || !job || ios_getContext() != job->key || !job->input_relay) return 0;
+    pane_input_relay *relay = job->input_relay;
+    pthread_mutex_lock(&relay->mutex);
+    command_input *command = relay->command;
+    bool matches = command && command->reader == input && !command->keeps_input_open;
+    pthread_mutex_unlock(&relay->mutex);
+    if (!matches) return 0;
+
+    int cancellation;
+    int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
+    if (error) return error;
+    int endpoints[2] = {-1, -1};
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, endpoints) ||
+        fcntl(endpoints[0], F_SETFD, FD_CLOEXEC) || fcntl(endpoints[1], F_SETFD, FD_CLOEXEC) ||
+        fcntl(endpoints[1], F_SETFL, O_NONBLOCK) || fcntl(endpoints[1], F_SETNOSIGPIPE, 1)) error = errno;
+    if (!error) {
+        // The relay validates the lease and takes the writer under its mutex.
+        error = request_input(relay, INPUT_PROMOTE, command, endpoints);
+    }
+    if (endpoints[0] >= 0) close(endpoints[0]);
+    if (endpoints[1] >= 0) close(endpoints[1]);
+    pthread_setcancelstate(cancellation, NULL);
+    return error;
+}
+
+static bool matches_command_input(pane_job *job, const struct stat *candidate) {
+    pane_input_relay *relay = job->input_relay;
+    if (!relay) return false;
+    pthread_mutex_lock(&relay->mutex);
+    command_input *command = relay->command;
+    struct stat live;
+    bool matches = command && command->keeps_input_open &&
+        fstat(fileno(command->reader), &live) == 0 && S_ISSOCK(live.st_mode) &&
+        live.st_dev == candidate->st_dev && live.st_ino == candidate->st_ino;
+    pthread_mutex_unlock(&relay->mutex);
+    return matches;
+}
+
+// A descriptor from the engine can be a duplicate of the live input, not its
+// fd number. Only the thread in the owning pane can use the live lease.
+__attribute__((used, visibility("default"))) ssize_t ashell_command_terminal_read(int fd,
+        void *buffer, size_t count) {
+    pane_job *job = atomic_load(&foreground_pane);
+    struct stat candidate;
+    if (!job || ios_getContext() != job->key || fstat(fd, &candidate) ||
+        !S_ISSOCK(candidate.st_mode) || !candidate.st_ino) return -2;
+    // Local input confers no terminal-control authority. Use the pane's
+    // registered output to query its terminal.
+    if (!matches_command_input(job, &candidate) || !job->streams[1]) return -2;
+    int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
+    if (!control) return -2;
+    struct termios attributes;
+    int result = control(fileno(job->streams[1]), AShellTTYGetAttributes, 0, &attributes);
+    if (result == -ENOTTY || (!result && !(attributes.c_lflag & ICANON))) return -2;
+    if (result) { errno = -result; return -1; }
+    // The engine owns fd for the duration of this read, so use it rather than
+    // borrowing the relay's FILE across the blocking call.
+    return ashell_canonical_socket_read(fd, buffer, count, attributes.c_cc[VEOF]);
+}
+#endif
+
 __attribute__((used, visibility("default"))) int ashell_pane_end_foreground_input(void *token) {
     command_input *command = token;
     if (!command) return EINVAL;
     int cancellation;
     int error = pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
     if (error) return error;
-    error = request_input(command->relay, INPUT_END, command);
+    error = request_input(command->relay, INPUT_END, command, NULL);
     // Closing this command's writer unblocks cooked readers without touching
     // Dash. Borrow counts include asynchronous children through their cleanup.
     ashell_wait_owned_streams(command->registration);
     pane_job *job = command->job;
     baseline_streams(job, job->streams[0]);
     ios_settty(job->streams[0]);
-    int retired = request_input(command->relay, INPUT_RETIRE, command);
+    int retired = request_input(command->relay, INPUT_RETIRE, command, NULL);
     if (!error) error = retired;
     pthread_mutex_lock(&command->relay->mutex);
     if (!command->relay->running && command->relay->command == command)
@@ -473,10 +684,17 @@ static void drop_reference(pane_job *job) {
     pthread_mutex_unlock(&job->mutex);
     if (!destroy) return;
     if (job->peer_control >= 0) close(job->peer_control);
+    if (job->completion_writer >= 0) close(job->completion_writer);
     if (job->env) {
         for (size_t i = 0; job->env[i]; i++) free(job->env[i]);
         free(job->env);
     }
+    if (job->indexed_argv) {
+        for (size_t i = 0; job->indexed_argv[i]; i++) free(job->indexed_argv[i]);
+        free(job->indexed_argv);
+    }
+    if (job->indexed_state) job->release_indexed(job->indexed_state);
+    ashell_close_process_grant(&job->indexed_grant);
     free(job->command);
     free(job->cwd);
     free(job->previous_cwd);
@@ -518,6 +736,9 @@ static void *run_pane(void *cookie) {
         ios_setContext(job->key);
         baseline_streams(job, job->streams[0]);
         ios_settty(job->streams[0]);
+        // The relay owns reads from the socket; command input comes from its pipe.
+        void (*setSplitCommandTTY)(FILE *, FILE *) = job->logical_terminal ? dlsym(RTLD_DEFAULT, "ios_setSplitCommandTTY") : NULL;
+        if (setSplitCommandTTY) setSplitCommandTTY(job->streams[0], job->streams[1]);
         if (job->set_secret_input) job->set_secret_input(job->secret_input);
         thread_stdin = job->streams[0];
         thread_stdout = job->streams[1];
@@ -533,6 +754,17 @@ static void *run_pane(void *cookie) {
         else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
         if (!error) {
             ios_setWindowSize((int)job->cols, (int)job->rows, job->key);
+            pthread_mutex_lock(&job->mutex);
+            if (job->admission == PANE_PARKED) {
+                // ios_fork holds the PID mutex until command registration.
+                job->initialized = 1;
+                pthread_cond_broadcast(&job->ready);
+                while (job->admission == PANE_PARKED) pthread_cond_wait(&job->ready, &job->mutex);
+                if (job->admission == PANE_ABORTED) error = ECANCELED;
+            }
+            pthread_mutex_unlock(&job->mutex);
+        }
+        if (!error) {
             pid_t pid = ios_fork();
             // ios_fork allocates a private environment and holds stock pid_mtx until
             // command registration. Do not abort between allocation and ios_system.
@@ -556,16 +788,24 @@ static void *run_pane(void *cookie) {
             pthread_mutex_unlock(&job->mutex);
             NSLog(@"Shell pane lifecycle: ready key=%s pid=%d pty=%d", job->key, pid, job->is_pty);
             atomic_store(&foreground_pane, job);
-            ios_system(job->command);
+            if (job->start_registered) {
+                atomic_store(&foreground_command_pid, pid);
+                if (error) ios_system(NULL); // Settle the PID reservation without dispatch.
+                else error = job->start_registered(job->command, job->indexed_argv);
+            } else {
+                ios_system(job->command);
+            }
             // ios_system may return before detached children finish when the app sets
             // joinMainThread=false. Stock wait understands allocated-but-not-started IDs.
             ios_waitpid(pid);
             ashell_wait_owned_streams(job->registration);
             atomic_store(&foreground_pane, NULL);
+            if (job->start_registered) atomic_store(&foreground_command_pid, 0);
             job->status = ios_getCommandStatus();
             ios_releaseThreadId(pid);
         }
         pthread_mutex_lock(&job->mutex);
+        if (setSplitCommandTTY) setSplitCommandTTY(NULL, NULL);
         int stream_error = close_streams(job);
         if (!error) error = stream_error;
         // Restore the extension process cwd before publishing completion.
@@ -585,6 +825,19 @@ static void *run_pane(void *cookie) {
         job->completion_error = error;
         job->initialized = 1;
         job->usage_available = getrusage(RUSAGE_SELF, &job->usage) == 0;
+        if (job->completion_writer >= 0) {
+            ashell_pane_completion record = {0};
+            record.result = error ? -error : 1;
+            record.status = job->status;
+            record.usage_available = job->usage_available;
+            if (record.usage_available) record.usage = job->usage;
+            // A terminal report cannot be held up by an unread output stream.
+            ssize_t sent;
+            do { sent = send(job->completion_writer, &record, sizeof(record), MSG_DONTWAIT); }
+            while (sent < 0 && errno == EINTR);
+            close(job->completion_writer);
+            job->completion_writer = -1;
+        }
         job->done = 1;
         NSLog(@"Shell pane lifecycle: exit key=%s status=%d error=%d", job->key, job->status, error);
         // Close the retained peer before announcing exit so output EOF is observable.
@@ -604,9 +857,16 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols,
     return ashell_pane_spawn_ex(command, cwd, cols, rows, envp, &options, fd_out, job_out);
 }
 
-int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows,
-                         const char *const *envp, ashell_pane_options *options,
-                         int *fd_out, void **job_out) {
+typedef struct {
+    const char *const *argv;
+    const ashell_process_grant_slot *slots;
+    size_t count;
+    int cwd;
+} indexed_preparation;
+
+static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                      const char *const *envp, ashell_pane_options *options,
+                      int *fd_out, void **job_out, pane_admission admission, const indexed_preparation *indexed) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
@@ -627,12 +887,30 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             if (!equals || equals == envp[env_count]) return EINVAL;
             if (![@(envp[env_count]) length]) return EILSEQ;
         }
+        int (*start_registered)(const char *, char *const []) = NULL;
+        bool (*is_registered_root)(void) = NULL;
+        size_t argc = 0;
+        if (indexed) {
+            if (!indexed->argv || !indexed->argv[0] || !indexed->argv[1]) return EINVAL;
+            for (; indexed->argv[argc]; argc++) {
+                if (argc == 256) return E2BIG;
+                if (![NSString stringWithUTF8String:indexed->argv[argc]]) return EILSEQ;
+            }
+            int (*check)(const char *) = dlsym(RTLD_DEFAULT, "ios_check_registered_worker_image");
+            start_registered = dlsym(RTLD_DEFAULT, "ios_start_registered_worker_root");
+            is_registered_root = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
+            if (!check || !start_registered || !is_registered_root) return ENOTSUP;
+            int error = check(command);
+            if (error) return error;
+        }
         int expected = 0;
         if (!atomic_compare_exchange_strong(&pane_in_flight, &expected, 1)) return EBUSY;
         int error = ENOMEM, peer = -1, child = -1, err_child = -1;
         pane_job *job = calloc(1, sizeof(*job));
         if (!job) { atomic_store(&pane_in_flight, 0); return ENOMEM; }
         job->peer_control = -1;
+        job->completion_writer = -1;
+        job->indexed_grant.cwd = -1;
         error = pthread_mutex_init(&job->mutex, NULL);
         if (error) { free(job); atomic_store(&pane_in_flight, 0); return error; }
         error = pthread_cond_init(&job->ready, NULL);
@@ -643,6 +921,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             return error;
         }
         job->refs = 1;
+        job->admission = admission;
         job->cols = cols;
         job->rows = rows;
         snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
@@ -656,6 +935,17 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         for (size_t i = 0; i < env_count; i++) {
             job->env[i] = strdup(envp[i]);
             if (!job->env[i]) goto failed;
+        }
+        if (indexed) {
+            job->start_registered = start_registered;
+            job->indexed_argv = calloc(argc + 1, sizeof(*job->indexed_argv));
+            if (!job->indexed_argv) goto failed;
+            for (size_t i = 0; i < argc; i++) {
+                job->indexed_argv[i] = strdup(indexed->argv[i]);
+                if (!job->indexed_argv[i]) goto failed;
+            }
+            error = ashell_copy_exact_process_grant(indexed->slots, indexed->count, indexed->cwd, &job->indexed_grant);
+            if (error) goto failed;
         }
         int fds[2];
         int wants_pty = 0;
@@ -736,6 +1026,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             job->session_err = fopen("/dev/null", "w");
             if (!job->session_in || !job->session_out || !job->session_err) { error = errno; goto failed; }
         }
+        job->logical_terminal = !indexed && admission == PANE_PARKED && options->tty && !options->separate_stderr && !job->is_pty;
         if (!job->is_pty) error = prepare_input_relay(job);
         if (!error) error = ashell_register_owned_streams(job->streams[0], job->streams[1], job->streams[2], &job->registration);
         if (error) goto failed;
@@ -769,6 +1060,66 @@ failed:
     }
 }
 
+int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                         const char *const *envp, ashell_pane_options *options,
+                         int *fd_out, void **job_out) {
+    return spawn_pane(command, cwd, cols, rows, envp, options, fd_out, job_out, PANE_IMMEDIATE, NULL);
+}
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
+                               unsigned rows, const char *const *envp, ashell_pane_options *options,
+                               int *fd_out, void **job_out) {
+    return spawn_pane(command, cwd, cols, rows, envp, options, fd_out, job_out, PANE_PARKED, NULL);
+}
+
+int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
+    unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
+    int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
+    ashell_pane_options *options, int *fd_out, void **job_out) {
+    if (fd_out) *fd_out = -1;
+    if (job_out) *job_out = NULL;
+    if (!state || !release_state || !run) return EINVAL;
+    indexed_preparation indexed = {argv, slots, count, working_directory};
+    int error = spawn_pane("wasmkit-indexed-root", cwd, cols, rows, envp, options, fd_out, job_out, PANE_PARKED, &indexed);
+    if (error) return error;
+    // The parked runner cannot observe engine state before commit. The caller
+    // has not received a pane handle yet, so it cannot commit or release it.
+    pane_job *job = *job_out;
+    pthread_mutex_lock(&job->mutex);
+    job->indexed_state = state;
+    job->release_indexed = release_state;
+    job->run_indexed = run;
+    pthread_mutex_unlock(&job->mutex);
+    return 0;
+}
+
+int ashell_worker_pane_commit(void *handle) {
+    return ashell_worker_pane_commit_reporting(handle, -1);
+}
+
+int ashell_worker_pane_commit_reporting(void *handle, int writer) {
+    if (!handle) { if (writer >= 0) close(writer); return EINVAL; }
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = 0;
+    switch (job->admission) {
+        case PANE_PARKED:
+            job->completion_writer = writer;
+            writer = -1;
+            job->admission = PANE_COMMITTED;
+            pthread_cond_broadcast(&job->ready);
+            break;
+        case PANE_COMMITTED: break;
+        case PANE_ABORTED: error = ECANCELED; break;
+        case PANE_IMMEDIATE: error = EINVAL; break;
+    }
+    pthread_mutex_unlock(&job->mutex);
+    if (writer >= 0) close(writer);
+    return error;
+}
+#endif
+
 int ashell_pane_poll(void *handle, int *status_out) {
     return ashell_pane_poll_usage(handle, status_out, NULL, NULL);
 }
@@ -787,6 +1138,31 @@ int ashell_pane_poll_usage(void *handle, int *status_out, struct rusage *usage_o
     pthread_mutex_unlock(&job->mutex);
     return result;
 }
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output) {
+    *input = *output = -1;
+    if (!handle) return ESRCH;
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = job->admission == PANE_PARKED && !job->done ? 0 : ESRCH;
+    if (!error && !job->logical_terminal) error = ENOTTY;
+    if (!error) {
+        *input = fcntl(fileno(job->streams[0]), F_DUPFD_CLOEXEC, 0);
+        if (*input < 0) error = errno;
+        else {
+            *output = fcntl(fileno(job->streams[1]), F_DUPFD_CLOEXEC, 0);
+            if (*output < 0) {
+                error = errno;
+                close(*input);
+                *input = -1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&job->mutex);
+    return error;
+}
+#endif
 
 int ashell_pane_resize(void *handle, unsigned cols, unsigned rows) {
     if (!handle || !cols || cols > 9999 || !rows || rows > 9999) return EINVAL;
@@ -871,14 +1247,18 @@ int ashell_pane_cancel(void *handle) {
     if (!handle) return EINVAL;
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
-    int error = job->done ? ESRCH : ENOTSUP;
+    int error = 0;
+    if (job->admission == PANE_PARKED) {
+        job->admission = PANE_ABORTED;
+        pthread_cond_broadcast(&job->ready);
+    } else if (job->admission != PANE_ABORTED) error = job->done ? ESRCH : ENOTSUP;
     pthread_mutex_unlock(&job->mutex);
     return error;
 }
 
 void ashell_pane_release(void *handle) {
     if (!handle) return;
-    ashell_pane_close_stdin(handle);
+    if (ashell_pane_cancel(handle)) ashell_pane_close_stdin(handle);
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
     NSLog(@"Shell pane lifecycle: release key=%s done=%d", job->key, job->done);

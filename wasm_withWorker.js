@@ -37,12 +37,31 @@ function executeWebAssembly(bufferString, args, cwd, tty, env) {
 	// create a webWorker to run webAssembly code:
 	wasmWorker.postMessage([bufferString, args, cwd, tty, env, sab]);
 	let result = "";
+	let keyboardBytes = new Uint8Array(0);
 	
 	// Dealing with communications with the system:
 	wasmWorker.onmessage =(e) => {
 		// system calls go through the "prompt()" command
 		// Easiest way to make it synchronous
-		if (e.data[0] == "prompt") {
+		if (e.data[0] == "processPrompt") {
+			// Process replies are bounded and use a separate mailbox from legacy I/O.
+			const buffer = e.data[2];
+			const status = new Int32Array(buffer, 0, 1);
+			const bytes = new Uint8Array(buffer, 4);
+			let length = 0;
+			try {
+				const reply = new TextEncoder().encode(prompt(e.data[1]) ?? "");
+				if (reply.length <= bytes.length) {
+					bytes.set(reply);
+					length = reply.length;
+				}
+			} catch {
+				// An empty reply is decoded as EIO by the worker.
+			} finally {
+				Atomics.store(status, 0, length + 1);
+				Atomics.notify(status, 0);
+			}
+		} else if (e.data[0] == "prompt") {
 			sharedArray[0] = 0;
 			Atomics.store(sharedArray, 0, 0);
 			result = prompt(e.data[1]);
@@ -61,20 +80,23 @@ function executeWebAssembly(bufferString, args, cwd, tty, env) {
 			result = result.substring(chunkSize);
 			wakeUpWorker(chunkSize);
 		} else if (e.data[0] == "keyboard") { // keyboard input
-			let length = Number(e.data[1]);
-			result = inputString.substring(0, length); // send what was asked
-			let chunkSize = result.length;
-			if (chunkSize > 2047) chunkSize = 2047;
-			let chunk = result.substring(0, chunkSize);
-			for (var i = 0; i < chunkSize; i++) {
-				sharedArray[i+1] = chunk.charCodeAt(i);
-				// cut after ^D if present, only send up to ^D
-				if (chunk.charCodeAt(i) == 4)
-					break;
+			if (inputString.length) {
+				const next = new TextEncoder().encode(inputString);
+				const pending = new Uint8Array(keyboardBytes.length + next.length);
+				pending.set(keyboardBytes);
+				pending.set(next, keyboardBytes.length);
+				keyboardBytes = pending;
+				inputString = '';
 			}
-			chunkSize = chunk.length;
-			result = result.substring(chunkSize);
-			inputString = inputString.substring(chunkSize); // remove what's already been sent
+			const limit = Math.min(Number(e.data[1]), keyboardBytes.length, 2047);
+			let chunkSize = 0;
+			while (chunkSize < limit) {
+				const byte = keyboardBytes[chunkSize++];
+				sharedArray[chunkSize] = byte;
+				if (byte === 10 || byte === 4) break;
+			}
+			// Preserve an unread byte of a UTF-8 character or a later line/VEOF.
+			keyboardBytes = keyboardBytes.subarray(chunkSize);
 			Atomics.store(sharedArray, 0, chunkSize + 1);
 			Atomics.notify(sharedArray, 0);
 		} else if (e.data[0] == "sendNextChunk") {
