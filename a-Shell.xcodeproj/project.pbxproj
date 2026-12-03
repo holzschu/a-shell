@@ -25,6 +25,12 @@
 		188B14A9B070A4E709C1A447 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		1C7B8B3BAEF7289AACBD231D /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		210223C3B93B2D495C96B792 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		AF5930000000000000000120 /* TermTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF5920000000000000000001 /* TermTerminal.swift */; };
+		AF5930000000000000000110 /* TermTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF5920000000000000000001 /* TermTerminal.swift */; };
+		AF5930000000000000000100 /* TermTerminal.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF5920000000000000000001 /* TermTerminal.swift */; };
+		AF5930000000000000000020 /* Term.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF5920000000000000000000 /* Term.swift */; };
+		AF5930000000000000000010 /* Term.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF5920000000000000000000 /* Term.swift */; };
+		AF5930000000000000000000 /* Term.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF5920000000000000000000 /* Term.swift */; };
 		2200010030F7400000000001 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2200010030F7400000000003 /* PhotosUI.framework */; };
 		2200010030F7400000000002 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2200010030F7400000000003 /* PhotosUI.framework */; };
 		2200010030F7400000000004 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2200010030F7400000000003 /* PhotosUI.framework */; };
@@ -2324,6 +2330,8 @@
 		6340626F325A4F91A38BF63C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		070AE9F6D58955EE5B3B2FB9 /* Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Worker.swift; path = "$(DERIVED_FILE_DIR)/Worker.swift"; sourceTree = "<absolute>"; };
 		0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShellWorkers/Worker.xcconfig; sourceTree = SOURCE_ROOT; };
+		AF5920000000000000000001 /* TermTerminal.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TermTerminal.swift; sourceTree = "<group>"; };
+		AF5920000000000000000000 /* Term.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Term.swift; sourceTree = "<group>"; };
 		0D42108A37D6DADFD0F492BE /* ExecuteLongCommandIntent.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExecuteLongCommandIntent.swift; sourceTree = "<group>"; };
 		11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/RemotePane.m; sourceTree = SOURCE_ROOT; };
 		11189940A2AF26A6542BDEB0 /* codex/home.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = codex/home.m; sourceTree = SOURCE_ROOT; };
@@ -3578,6 +3586,8 @@
 				707000000000000000000001 /* TerminalFont.swift */,
 				22984EEF22C93DBC00069497 /* SceneDelegate.swift */,
 				F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */,
+				AF5920000000000000000000 /* Term.swift */,
+				AF5920000000000000000001 /* TermTerminal.swift */,
 				224754D42EFBDF2C007C35FE /* SceneDelegate+TerminalView.swift */,
 				22984EF122C93DBC00069497 /* ContentView.swift */,
 				2208ACC822D24703003985D6 /* WkWebViewExtension.swift */,
@@ -5618,6 +5628,8 @@
 				224A90402ADD0999006DB9CC /* Intents.intentdefinition in Sources */,
 				227814F530A85966003A4910 /* ProgressCommand.swift in Sources */,
 				224A90412ADD0999006DB9CC /* UIColor+hexString.swift in Sources */,
+				AF5930000000000000000010 /* Term.swift in Sources */,
+				AF5930000000000000000110 /* TermTerminal.swift in Sources */,
 				224754D62EFBDF48007C35FE /* SceneDelegate+TerminalView.swift in Sources */,
 				22068CC82F51CE47004307F7 /* TerminalView+KeyCommands.swift in Sources */,
 				224A90422ADD0999006DB9CC /* UIViewController+showAlert.swift in Sources */,
@@ -5656,6 +5668,8 @@
 				22068CC62F51C11A004307F7 /* TerminalView+KeyCommands.swift in Sources */,
 				2291286722D9DAC40004A5EA /* UIColor+hexString.swift in Sources */,
 				226AD81E23436B7A00E5D672 /* UIViewController+showAlert.swift in Sources */,
+				AF5930000000000000000000 /* Term.swift in Sources */,
+				AF5930000000000000000100 /* TermTerminal.swift in Sources */,
 				224754D52EFBDF48007C35FE /* SceneDelegate+TerminalView.swift in Sources */,
 				6BD953662BFFCC0C00C2508F /* PutFileIntentHandler.swift in Sources */,
 				22BF62292314223D00FEA585 /* WKWebView+KeyCommands.swift in Sources */,
@@ -5685,6 +5699,8 @@
 				707000000000000000000003 /* TerminalFont.swift in Sources */,
 				229D2478257931E4004A78AC /* AppDelegate.swift in Sources */,
 				223A1C1D2A5EDCA700B1B9AD /* Tips.swift in Sources */,
+				AF5930000000000000000020 /* Term.swift in Sources */,
+				AF5930000000000000000120 /* TermTerminal.swift in Sources */,
 				224754D72EFBDF48007C35FE /* SceneDelegate+TerminalView.swift in Sources */,
 				229D2479257931E4004A78AC /* SceneDelegate.swift in Sources */,
 				F4276B2BA7C245A48B6E2823 /* InteractiveCommandRestoration.swift in Sources */,
