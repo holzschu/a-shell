@@ -19,6 +19,7 @@ esac
 # CMake ExternalProjects inherit the target through the toolchain environment.
 export NVIM_IOS_SDK=$sdk_name NVIM_IOS_ARCH=$arch
 sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
+host_sdk=$(xcrun --sdk macosx --show-sdk-path)
 cc=(xcrun --sdk "$sdk_name" clang -target "$target" -isysroot "$sdk")
 
 fetch() {
@@ -26,7 +27,7 @@ fetch() {
   mkdir -p "$cache"
   if [[ ! -f $cache/$name.tar.gz ]]; then
     echo "Fetch $name"
-    curl -fLsS --retry 2 --connect-timeout 15 --max-time 180 "$url" -o "$cache/$name.tar.gz.part"
+    curl -q -fLsS --retry 2 --connect-timeout 15 --max-time 180 "$url" -o "$cache/$name.tar.gz.part"
     echo "$sha  $cache/$name.tar.gz.part" | shasum -a 256 -c -
     mv "$cache/$name.tar.gz.part" "$cache/$name.tar.gz"
   fi
@@ -64,7 +65,7 @@ native() {
   fetch https://github.com/luajit/luajit/archive/fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac.tar.gz luajit e60cd2f3057aa39d33d1c895a20087ab54494d9a1ca45aa488ff0378af42df48 luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac
   local lj=$cache/luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac
   apply_patch "$lj" luajit.patch
-  nice -n 15 make -C "$lj/src" -j4 libluajit.a HOST_CC=clang TARGET_SYS=iOS BUILDMODE=static "CC=clang -target $target -isysroot $sdk" "TARGET_FLAGS=-DLUAJIT_DISABLE_JIT -Dexit=nvim_port_exit -include $here/stdio.h"
+  nice -n 15 make -C "$lj/src" -j4 libluajit.a HOST_CC="clang -isysroot $host_sdk" TARGET_SYS=iOS BUILDMODE=static "CC=clang -target $target -isysroot $sdk" "TARGET_FLAGS=-DLUAJIT_DISABLE_JIT -Dexit=nvim_port_exit -include $here/stdio.h"
   mkdir -p "$cache/deps/usr/include/luajit-2.1" "$cache/deps/usr/lib"
   cp "$lj/src/libluajit.a" "$cache/deps/usr/lib/libluajit-5.1.a"
   cp "$lj"/src/lua.h "$lj"/src/lauxlib.h "$lj"/src/lualib.h "$lj"/src/luaconf.h "$lj"/src/luajit.h "$cache/deps/usr/include/luajit-2.1/"
