@@ -3,6 +3,8 @@
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd -P)
 cache=${NVIM_IOS_CACHE:-$HOME/.cache/a-shell-ports/nvim12}
+# CMake compiles dependencies from their own build directories.
+[[ $cache = /* ]] || cache=$PWD/$cache
 export CCACHE_DIR="$cache/ccache"
 sdk_name=${NVIM_IOS_SDK:-iphonesimulator}
 arch=${NVIM_IOS_ARCH:-arm64}
@@ -36,7 +38,10 @@ fetch() {
 apply_patch() {
   local root=$1 name=$2
   if patch -s -f -F0 -R --dry-run -p1 -d "$root" <"$here/$name" >/dev/null 2>&1; then return; fi
-  patch -s -f -F0 --dry-run -p1 -d "$root" <"$here/$name" >/dev/null
+  if ! patch -s -f -F0 --dry-run -p1 -d "$root" <"$here/$name" >&2; then
+    echo "Cannot apply $name to $root" >&2
+    return 1
+  fi
   echo "Apply $name"
   patch --no-backup-if-mismatch -s -f -F0 -p1 -d "$root" <"$here/$name"
 }
@@ -44,13 +49,16 @@ apply_patch() {
 native() {
   local tool ios_frameworks
   ios_frameworks=${NVIM_IOS_FRAMEWORKS:?Set NVIM_IOS_FRAMEWORKS to the worker-capable ios_system framework directory}
+  [[ $ios_frameworks = /* ]] || ios_frameworks=$PWD/$ios_frameworks
   # The bundled Make/CMake compiler flag variables are shell word lists.
   if [[ $here = *[[:space:]]* || $cache = *[[:space:]]* || $ios_frameworks = *[[:space:]]* || $sdk = *[[:space:]]* ]]; then
     echo 'The recipe, cache, ios_system framework and SDK paths must not contain whitespace' >&2
     return 1
   fi
-  [[ -f $ios_frameworks/ios_system.framework/Headers/ios_spawn.h ]] || { echo 'Missing ios_spawn.h' >&2; return 1; }
-  for tool in cmake ninja luajit perl; do command -v "$tool" >/dev/null; done
+  [[ -f $ios_frameworks/ios_system.framework/Headers/ios_spawn.h ]] || { echo "Missing $ios_frameworks/ios_system.framework/Headers/ios_spawn.h" >&2; return 1; }
+  for tool in cmake ninja luajit perl; do
+    command -v "$tool" >/dev/null || { echo "Missing required build tool: $tool (check PATH)" >&2; return 1; }
+  done
   [[ $(df -k /System/Volumes/Data | tail -1 | awk '{print $4}') -ge 8388608 ]] || { echo 'At least 8 GiB free on the data volume is required' >&2; return 1; }
   fetch https://codeload.github.com/neovim/neovim/tar.gz/refs/tags/v0.12.6 source 8629fdc5eb951daf89a76f68cad12f2f1e03fab0d539150ba3fe6d177d254b7f neovim-0.12.6
   fetch https://github.com/luajit/luajit/archive/fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac.tar.gz luajit e60cd2f3057aa39d33d1c895a20087ab54494d9a1ca45aa488ff0378af42df48 luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac
@@ -96,7 +104,14 @@ native() {
 }
 
 payload() {
-  local output=${1:?Owned payload directory required} image
+  local output=${1:?Owned payload directory required} image binary
+  for image in Nvim NvimCommand; do
+    binary="$cache/$image.framework/$image"
+    if [[ ! -f $binary || ! -s $binary ]]; then
+      echo "Missing $binary; run 'build.sh native' with the same cache, SDK and architecture first." >&2
+      return 1
+    fi
+  done
   mkdir -p "$output/Frameworks" "$output/bin"
   for image in Nvim NvimCommand; do
     rsync -a --delete "$cache/$image.framework/" "$output/Frameworks/$image.framework/"
