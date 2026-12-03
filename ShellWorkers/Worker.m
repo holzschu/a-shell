@@ -26,12 +26,41 @@ __attribute__((used, visibility("default"))) int clear(int argc, char **argv) {
     return fputs("\033[H\033[2J", thread_stdout) == EOF || fflush(thread_stdout) == EOF ? 1 : 0;
 }
 
+static NSString *app_group_identifier(void) {
+    NSBundle *app = [NSBundle bundleWithURL:NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent];
+    return [app objectForInfoDictionaryKey:@"AppGroupIdentifier"];
+}
+
 // Query the extension's real entitlement through Foundation. The containing
 // app's existing metadata names the shared container; no path is manufactured.
 __attribute__((used, visibility("default"))) int ashell_worker_has_shared_container(void) {
-    NSBundle *app = [NSBundle bundleWithURL:NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent];
-    NSString *group = [app objectForInfoDictionaryKey:@"AppGroupIdentifier"];
+    NSString *group = app_group_identifier();
     return group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group] != nil;
+}
+
+static NSString *const workerBookmarkKey = @"ashellWorkerBookmarkNames";
+
+// List the pane's startup snapshot. Only the app resolves and refreshes
+// security-scoped bookmarks; listing a name does not grant access to its path.
+__attribute__((used, visibility("default"))) int showmarks(int argc, char **argv) {
+    NSDictionary<NSString *, NSString *> *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:workerBookmarkKey];
+    if (argc <= 1) {
+        for (NSString *name in [names.allKeys sortedArrayUsingSelector:@selector(compare:)])
+            fprintf(thread_stdout, "~%s: %s\n", name.UTF8String, names[name].UTF8String);
+    } else {
+        for (int i = 1; i < argc; i++) {
+            if (!argv[i]) return 0;
+            NSString *name = [NSString stringWithUTF8String:argv[i]];
+            NSString *path = name ? names[name] : nil;
+            if (path) {
+                fprintf(thread_stdout, "~%s: %s\n", argv[i], path.UTF8String);
+            } else {
+                fprintf(thread_stderr, "%s: not found", argv[i]);
+                if (i == 1) fprintf(thread_stderr, "Usage: %s (show all bookmarks) \n%s shortName (show bookmark for shortName)\n", argv[0], argv[0]);
+            }
+        }
+    }
+    return 0;
 }
 
 static int check_directory(NSURL *url) {
@@ -275,6 +304,19 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    NSString *group = app_group_identifier();
+    if (group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group]) {
+        NSUserDefaults *sharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:group];
+        NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+        [[sharedDefaults dictionaryForKey:@"bookmarkNames"] enumerateKeysAndObjectsUsingBlock:^(id name, id path, BOOL *stop) {
+            if ([name isKindOfClass:NSString.class] && [path isKindOfClass:NSString.class]) names[name] = path;
+        }];
+        // ios_system expects string paths in standard defaults. Register only
+        // the validated names, in memory under a worker-specific key.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{workerBookmarkKey: names}];
+        ios_setBookmarkDictionaryName(workerBookmarkKey);
+        replaceCommand(@"showmarks", @"showmarks", true);
+    }
     // This process owns exactly one shell. Native Rust clients enumerate libc's
     // environment as well as ios_system's forked command environment.
     for (NSString *value in env) {
