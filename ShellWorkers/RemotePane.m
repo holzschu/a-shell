@@ -8,11 +8,35 @@
 #include <poll.h>
 #include <stdatomic.h>
 #include <stdbool.h>
+#include <limits.h>
 #include <unistd.h>
+#include <sys/socket.h>
+#include <sys/wait.h>
+
+// The Simulator loads both the host and the worker into one process. Give
+// their private receipt classes different Objective-C runtime names.
+#define BrokerRemoteChild HostIndexedChild
+#include "IndexedForkSender.h"
+#undef BrokerRemoteChild
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, int continuation, void **job, int *pid) {
+    return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
+    return reap_indexed_fork(job, status);
+}
+
+__attribute__((used, visibility("default"))) void ashell_worker_release_indexed_fork(void *job) {
+    release_indexed_fork(job);
+}
 
 extern void ashell_extension_connect(const char *, void (^)(NSXPCConnection *, NSError *));
 extern void ashell_extension_disconnect(NSXPCConnection *);
-extern void ashell_extension_observe(NSXPCConnection *, pid_t);
+extern int ashell_extension_observe(NSXPCConnection *, pid_t, void (^)(int));
 extern int ashell_extension_capacity(void);
 extern bool ashell_stock_ssh_enabled(void);
 
@@ -33,6 +57,11 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, strong) NSFileHandle *errorOutput;
 @property(atomic) BOOL interrupted;
 @property(atomic) BOOL cancelled;
+@property(atomic) int executorExit; // 0 pending, -1 no wait status, otherwise kernel status + 1
+@property(nonatomic, strong) NSUUID *request;
+@property(nonatomic, strong) NSFileHandle *completionReader;
+@property(nonatomic, strong) NSFileHandle *completionWriter;
+@property(nonatomic, strong) NSData *completion;
 @property(nonatomic, strong) NSMutableArray<NSURL *> *directories;
 @property(nonatomic, copy) NSString *probeDirectory;
 @end
@@ -51,10 +80,49 @@ static void log_host_library(const char *phase) {
 }
 @end
 
+// Logical IDs never alias a recycled worker PID or an unrelated scope.
+static int reserve_process_id(void) {
+    static atomic_int next = 1;
+    int pid = atomic_load_explicit(&next, memory_order_relaxed);
+    while (pid < INT_MAX) {
+        if (atomic_compare_exchange_weak_explicit(&next, &pid, pid + 1, memory_order_relaxed, memory_order_relaxed)) return pid;
+    }
+    return 0;
+}
+
+@interface LogicalProcess : NSObject
+@property(nonatomic) int pid, parentPID, group, session;
+@property(nonatomic) BOOL admitted;
+@end
+@implementation LogicalProcess
+@end
+
+@interface ProcessDomain : NSObject
+@property(nonatomic, strong, readonly) NSMapTable<NSNumber *, LogicalProcess *> *processes;
+@property(nonatomic) int terminalSession, foregroundGroup;
+@property(nonatomic, strong) NSNumber *terminalDevice;
+- (BOOL)hasGroup:(int)group inSession:(int)session;
+@end
+@implementation ProcessDomain
+- (instancetype)init {
+    if ((self = [super init])) _processes = [NSMapTable strongToWeakObjectsMapTable];
+    return self;
+}
+- (BOOL)hasGroup:(int)group inSession:(int)session {
+    for (LogicalProcess *member in self.processes.objectEnumerator)
+        if (member.admitted && member.group == group && member.session == session) return YES;
+    return NO;
+}
+@end
+
 // A connection owns its descendants; invalidation releases the whole subtree.
 @interface BrokerChild : NSObject
 @property(nonatomic) void *job;
 @property(nonatomic) BOOL host;
+@property(nonatomic) BOOL tracked, dispatchRequested, reaped, exited;
+@property(nonatomic) int admissionError, decision, status, waitStatus;
+@property(nonatomic, strong) NSData *usage;
+@property(nonatomic, strong) LogicalProcess *process;
 @end
 @implementation BrokerChild
 - (void)dealloc { if (_job) { if (_host) ashell_host_pane_release(_job); else ashell_pane_release(_job); } }
@@ -62,8 +130,137 @@ static void log_host_library(const char *phase) {
 
 @interface SpawnBroker : NSObject <AShellSpawnBrokerWire>
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
+@property(nonatomic, weak) NSXPCConnection *leaseConnection;
+@property(nonatomic, strong) NSUUID *leaseRequest;
+@property(nonatomic, copy) int (^claimLease)(void);
+@property(nonatomic, strong) ProcessDomain *processDomain;
+@property(nonatomic, strong) LogicalProcess *process;
 @end
+
+typedef void (^PaneAdopt)(int, NSFileHandle *, NSFileHandle *, int);
+typedef void (^IndexedPrepare)(id<AShellPaneWire>, NSData *, NSData *, NSData *, NSString *, NSArray<NSString *> *, PaneAdopt);
+
+static int remote_pane_start(const char *, const char *, unsigned, unsigned, const char *const *,
+                             ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *, IndexedPrepare);
+static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
+
 @implementation SpawnBroker
+- (void)ensureProcessDomain {
+    @synchronized (self) {
+        if (self.processDomain) return;
+        int pid = reserve_process_id();
+        if (!pid) return;
+        ProcessDomain *domain = [ProcessDomain new];
+        LogicalProcess *root = [LogicalProcess new];
+        root.pid = root.group = root.session = pid;
+        root.admitted = YES;
+        domain.terminalSession = domain.foregroundGroup = pid;
+        [domain.processes setObject:root forKey:@(pid)];
+        self.process = root;
+        self.processDomain = domain;
+    }
+}
+- (int)processControl:(int)operation target:(int)target value:(int)value {
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    LogicalProcess *caller = self.process;
+    if (!caller) return -EAGAIN;
+    @synchronized (domain) {
+        if (!caller.admitted) return -ESRCH;
+        if (operation == AShellProcessGetPID) return caller.pid;
+        if (operation == AShellProcessGetParentPID) return caller.parentPID;
+        if (operation == AShellProcessSetSID) {
+            if ([domain hasGroup:caller.pid inSession:caller.session]) return -EPERM;
+            caller.session = caller.group = caller.pid;
+            return caller.session;
+        }
+        if (target < 0) return -EINVAL;
+        LogicalProcess *subject = target ? [domain.processes objectForKey:@(target)] : caller;
+        if (!subject.admitted) return -ESRCH;
+        switch (operation) {
+            case AShellProcessGetPGID: return subject.group;
+            case AShellProcessGetSID: return subject.session;
+            case AShellProcessSetPGID: {
+                if (value < 0) return -EINVAL;
+                if (subject != caller && subject.parentPID != caller.pid) return -ESRCH;
+                if (subject.session != caller.session || subject.session == subject.pid) return -EPERM;
+                int group = value ?: subject.pid;
+                if (group != subject.pid && ![domain hasGroup:group inSession:subject.session]) return -EPERM;
+                subject.group = group;
+                return 0;
+            }
+            default: return -EINVAL;
+        }
+    }
+}
+- (int)foregroundGroup:(int)operation device:(uint64_t)device group:(int)group {
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    LogicalProcess *caller = self.process;
+    if (!caller) return -EAGAIN;
+    @synchronized (domain) {
+        if (!caller.admitted || caller.session != domain.terminalSession) return -ENOTTY;
+        NSNumber *identity = @(device);
+        if (domain.terminalDevice && ![domain.terminalDevice isEqual:identity]) return -ENOTTY;
+        if (operation == AShellTTYGetForegroundGroup) {
+            if (group) return -EINVAL;
+            domain.terminalDevice = identity;
+            return domain.foregroundGroup;
+        }
+        if (operation != AShellTTYSetForegroundGroup || group <= 0) return -EINVAL;
+        if (![domain hasGroup:group inSession:caller.session]) return -EPERM;
+        domain.terminalDevice = identity;
+        domain.foregroundGroup = group;
+        return 0;
+    }
+}
+- (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply {
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
+    reply([self processControl:operation target:target value:value]);
+}
+- (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply {
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
+    reply([self foregroundGroup:operation device:device group:group]);
+}
+- (void)reservedChildProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    if (!request || (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection)) {
+        reply(-ESRCH);
+        return;
+    }
+    int pid = -ESRCH;
+    @synchronized (self) {
+        BrokerChild *child = self.children[request.UUIDString];
+        if (child.decision == AShellChildPrepared && !child.admissionError) pid = child.process.pid;
+    }
+    reply(pid);
+}
+- (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply {
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(-ESRCH); return; }
+    int pid = -ESRCH;
+    if (request) @synchronized (self) {
+        BrokerChild *child = self.children[request.UUIDString];
+        if (child.decision == AShellChildCommitted && !child.reaped) pid = child.process.pid;
+    }
+    reply(pid);
+}
+- (void)openNullDeviceV1:(int)access reply:(void (^)(int, NSFileHandle *))reply {
+    NSXPCConnection *incoming = NSXPCConnection.currentConnection;
+    if (!incoming || incoming != self.leaseConnection || !self.leaseRequest) { reply(ESRCH, nil); return; }
+    if (access != O_RDONLY && access != O_WRONLY && access != O_RDWR) { reply(EINVAL, nil); return; }
+    int fd = open("/dev/null", access | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) { reply(errno, nil); return; }
+    reply(0, [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES]);
+}
+
+- (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply {
+    NSXPCConnection *incoming = NSXPCConnection.currentConnection;
+    int (^claim)(void) = self.claimLease;
+    if (!incoming || incoming != self.leaseConnection || ![self.leaseRequest isEqual:request] || !claim) {
+        reply(ESRCH);
+        return;
+    }
+    reply(claim());
+}
 - (void)bookmarkedDirectory:(NSString *)path reply:(void (^)(NSString *))reply { reply(@(ios_getBookmarkedVersion(path.UTF8String))); }
 - (instancetype)init {
     if ((self = [super init])) _children = [NSMutableDictionary new];
@@ -102,12 +299,175 @@ static void log_host_library(const char *phase) {
     NSFileHandle *errors = options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
     reply(0, token, output, errors);
 }
-- (BrokerChild *)child:(NSString *)token { @synchronized (self) { return self.children[token]; } }
+- (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    [self prepareChild:request command:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:nil reply:reply];
+}
+- (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    if (arguments.count < 2 || !descriptors || !handles || !image || !continuation) { reply(EINVAL, nil, nil); return; }
+    if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    } reply:reply];
+}
+- (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    if (!request || !command.length || !cwd.isAbsolutePath || !cols || !rows) { reply(EINVAL, nil, nil); return; }
+    NSString *token = request.UUIDString;
+    BrokerChild *child = [BrokerChild new];
+    child.tracked = YES;
+    child.admissionError = EINPROGRESS;
+    int reservation = 0;
+    @synchronized (self) {
+        if (self.children[token]) reservation = EALREADY;
+        else if (self.children.count >= ASHELL_BROKER_REQUEST_LIMIT) reservation = EAGAIN;
+        else self.children[token] = child;
+    }
+    if (reservation) { reply(reservation, nil, nil); return; }
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    LogicalProcess *caller = self.process;
+    LogicalProcess *process = [LogicalProcess new];
+    @synchronized (domain) {
+        if (caller.admitted) {
+            process.pid = reserve_process_id();
+            process.parentPID = caller.pid;
+            process.group = caller.group;
+            process.session = caller.session;
+            if (process.pid) [domain.processes setObject:process forKey:@(process.pid)];
+        }
+    }
+    if (!process.pid) {
+        @synchronized (self) { child.admissionError = EAGAIN; }
+        reply(EAGAIN, nil, nil);
+        return;
+    }
+    @synchronized (self) { child.process = process; }
+    __weak SpawnBroker *owner = self;
+    __weak BrokerChild *reserved = child;
+    int (^claim)(void) = ^int {
+        SpawnBroker *broker = owner;
+        BrokerChild *entry = reserved;
+        if (!broker || !entry) return ESRCH;
+        @synchronized (broker) {
+            if (broker.children[token] != entry || !entry.dispatchRequested) return ESRCH;
+            @synchronized (broker.processDomain) { entry.process.admitted = YES; }
+            entry.decision = AShellChildCommitted;
+            entry.admissionError = 0;
+            return 0;
+        }
+    };
+    const char **values = calloc(env.count + 1, sizeof(*values));
+    int error = ENOMEM, fd = -1;
+    void *job = NULL;
+    ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separate};
+    if (values) {
+        for (NSUInteger i = 0; i < env.count; i++) values[i] = env[i].UTF8String;
+        error = remote_pane_start(command.UTF8String, cwd.fileSystemRepresentation, cols, rows, values, &options, &fd, &job, request, claim, domain, process, indexed);
+        free(values);
+    }
+    NSFileHandle *output = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    NSFileHandle *errors = !error && options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
+    @synchronized (self) {
+        child.job = job;
+        if (self.children[token] != child) error = ECANCELED;
+        child.admissionError = error;
+        if (!error) child.decision = AShellChildPrepared;
+    }
+    reply(error, error ? nil : output, error ? nil : errors);
+}
+- (void)childAdmissionV1:(NSUUID *)request reply:(void (^)(int, int))reply {
+    int error = ESRCH, decision = 0;
+    if (request) @synchronized (self) {
+        BrokerChild *child = self.children[request.UUIDString];
+        if (child.tracked) { error = child.admissionError; decision = child.decision; }
+    }
+    reply(error, decision);
+}
+- (void)commitChildV1:(NSUUID *)request reply:(void (^)(int))reply {
+    if (!request) { reply(EINVAL); return; }
+    BrokerChild *child;
+    int error = ESRCH;
+    BOOL dispatch = NO;
+    @synchronized (self) {
+        child = self.children[request.UUIDString];
+        if (child.tracked) {
+            error = child.admissionError;
+            dispatch = !error && child.decision == AShellChildPrepared;
+            if (dispatch) {
+                child.decision = 0;
+                child.admissionError = EINPROGRESS;
+                child.dispatchRequested = YES;
+            }
+        }
+    }
+    if (dispatch) {
+        RemotePane *pane = (__bridge RemotePane *)child.job;
+        __block int result = EPIPE;
+        [pane.proxy commitTrackedPaneV1:request completion:pane.completionWriter reply:^(int code) { result = code; }];
+        pane.completionWriter = nil;
+        void *abandoned = NULL;
+        @synchronized (self) {
+            // A racing claim and revocation see the same ledger lock.
+            if (child.decision == AShellChildCommitted) error = 0;
+            else {
+                child.dispatchRequested = NO;
+                error = result ?: EPIPE;
+                abandoned = child.job;
+                child.job = NULL;
+            }
+            child.admissionError = error;
+        }
+        if (abandoned) ashell_pane_release(abandoned);
+    }
+    reply(error);
+}
+- (BrokerChild *)child:(NSString *)token {
+    @synchronized (self) {
+        BrokerChild *child = self.children[token];
+        return (!child.tracked || (child.decision == AShellChildCommitted && !child.reaped)) ? child : nil;
+    }
+}
+- (void)waitChild:(BrokerChild *)child token:(NSString *)token consume:(BOOL)consume reply:(void (^)(int, int, NSData *))reply {
+    int status = 0, waitStatus = 0, available = 0, result = -ECHILD;
+    struct rusage usage;
+    NSData *usageData = nil;
+    BOOL poll;
+    @synchronized (self) { poll = self.children[token] == child && !child.reaped && !child.exited; }
+    if (poll) {
+        result = remote_pane_poll_usage(child.job, &status, &usage, &available, &waitStatus);
+        if (result == 1 && available) usageData = [NSData dataWithBytes:&usage length:sizeof(usage)];
+    }
+    @synchronized (self) {
+        if (self.children[token] != child || child.reaped) result = -ECHILD;
+        else {
+            if (result == 1 && !child.exited) {
+                child.exited = YES;
+                child.status = status;
+                child.waitStatus = waitStatus;
+                child.usage = usageData;
+            }
+            if (child.exited) {
+                result = 1;
+                status = consume ? child.waitStatus : child.status;
+                usageData = child.usage;
+                child.reaped = consume;
+                if (consume) @synchronized (self.processDomain) { child.process.admitted = NO; }
+            }
+        }
+    }
+    reply(result, result == 1 ? status : 0, result == 1 ? usageData : nil);
+}
+- (void)reapChildV1:(NSUUID *)request reply:(void (^)(int, int))reply {
+    NSString *token = request.UUIDString;
+    BrokerChild *child = token ? [self child:token] : nil;
+    if (!child.tracked) { reply(-ECHILD, 0); return; }
+    [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
+}
 - (void)pollChild:(NSString *)token reply:(void (^)(int, int))reply {
     [self pollChildUsage:token reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
 - (void)pollChildUsage:(NSString *)token reply:(void (^)(int, int, NSData *))reply {
     BrokerChild *child = [self child:token];
+    if (child.tracked) { [self waitChild:child token:token consume:NO reply:reply]; return; }
     int status = 0;
     int available = 0;
     struct rusage usage;
@@ -130,7 +490,15 @@ static void log_host_library(const char *phase) {
     BrokerChild *child = [self child:token];
     reply(child ? (child.host ? ashell_host_pane_interrupt : ashell_pane_interrupt)(child.job) : ESRCH);
 }
-- (void)releaseChild:(NSString *)token { @synchronized (self) { [self.children removeObjectForKey:token]; } }
+- (void)releaseChild:(NSString *)token {
+    // Keep the final reference outside the ledger lock while the worker retires.
+    __attribute__((objc_precise_lifetime)) BrokerChild *child;
+    @synchronized (self) {
+        child = self.children[token];
+        @synchronized (self.processDomain) { child.process.admitted = NO; }
+        [self.children removeObjectForKey:token];
+    }
+}
 @end
 
 
@@ -142,6 +510,26 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols, unsig
     return ashell_pane_spawn_ex(command, cwd, cols, rows, envp, &options, fd_out, job_out);
 }
 int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
+    return remote_pane_start(command, cwd, cols, rows, envp, options, fd_out, job_out, nil, nil, nil, nil, nil);
+}
+
+static int open_completion_channel(RemotePane *pane) {
+    int endpoints[2];
+    if (socketpair(AF_UNIX, SOCK_DGRAM, 0, endpoints)) return errno;
+    if (fcntl(endpoints[0], F_SETFD, FD_CLOEXEC) || fcntl(endpoints[1], F_SETFD, FD_CLOEXEC)) {
+        int error = errno;
+        close(endpoints[0]);
+        close(endpoints[1]);
+        return error;
+    }
+    pane.completionReader = [[NSFileHandle alloc] initWithFileDescriptor:endpoints[0] closeOnDealloc:YES];
+    pane.completionWriter = [[NSFileHandle alloc] initWithFileDescriptor:endpoints[1] closeOnDealloc:YES];
+    return 0;
+}
+
+static int remote_pane_start(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                             const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out,
+                             NSUUID *request, int (^claim)(void), ProcessDomain *domain, LogicalProcess *process, IndexedPrepare indexed) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
@@ -153,6 +541,11 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         for (size_t i = 0; envp && envp[i]; i++)
             if (!strncmp(envp[i], "HOME=", 5)) home = @(envp[i] + 5);
         RemotePane *pane = [RemotePane new];
+        pane.request = request;
+        if (request) {
+            int error = open_completion_channel(pane);
+            if (error) return error;
+        }
         pane.directories = [NSMutableArray array];
         NSURL *homeURL = [NSURL fileURLWithPath:home isDirectory:YES];
         NSURL *documentsURL = [homeURL URLByAppendingPathComponent:@"Documents" isDirectory:YES];
@@ -208,44 +601,74 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
         if (error) return error;
         __weak RemotePane *weak = pane;
-        pane.connection.interruptionHandler = ^{ weak.interrupted = YES; };
         NSXPCConnection *connection = pane.connection;
-        connection.invalidationHandler = ^{
-            weak.interrupted = YES;
-            // Invalidation clears this handler, but retains exportedObject.
-            connection.exportedObject = nil;
+        __weak NSXPCConnection *peer = connection;
+        void (^controlLost)(void) = ^{
+            RemotePane *lost = weak;
+            lost.interrupted = YES;
+            // Start retirement so the observer resolves even if the peer stays alive.
+            if (lost.request) ashell_extension_disconnect(lost.connection);
         };
-        pane.connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
+        connection.interruptionHandler = controlLost;
+        connection.invalidationHandler = ^{
+            controlLost();
+            // Drop descendant leases when this connection is invalidated.
+            peer.exportedObject = nil;
+        };
+        if (request) {
+            SpawnBroker *lease = (SpawnBroker *)connection.exportedObject;
+            lease.leaseConnection = connection;
+            lease.leaseRequest = request;
+            lease.claimLease = claim;
+            lease.processDomain = domain;
+            lease.process = process;
+        }
+        pane.connection.remoteObjectInterface = ashell_pane_wire_interface();
         [pane.connection resume];
-        pane.proxy = [pane.connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) { error = EPIPE; }];
+        pane.proxy = [pane.connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) {}];
         NSMutableArray *env = [NSMutableArray array];
         for (size_t i = 0; envp && envp[i]; i++) [env addObject:@(envp[i])];
         __block int fd = -1, err_fd = -1;
         BOOL separate = options->separate_stderr != 0;
         int secretFd = ashell_pane_secret_input_fd(options);
         NSFileHandle *secretInput = secretFd < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:secretFd closeOnDealloc:NO];
-        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
-            ashell_extension_observe(pane.connection, pid);
+        __block pid_t workerPID = 0;
+        error = EPIPE;
+        void (^adopt)(int, NSFileHandle *, NSFileHandle *, int) = ^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
+            workerPID = pid;
             error = code;
-            if (!code && (!handle || (separate && !errorHandle))) error = EPROTO;
-            if (!error) {
-                fd = dup(handle.fileDescriptor);
-                if (fd < 0) error = errno;
-                else if (fcntl(fd, F_SETFD, FD_CLOEXEC)) { error = errno; close(fd); fd = -1; }
-                else pane.output = handle;
+            if (error) return;
+            if (!handle || (separate && !errorHandle)) { error = EPROTO; return; }
+            fd = fcntl(handle.fileDescriptor, F_DUPFD_CLOEXEC, 0);
+            if (fd < 0) { error = errno; return; }
+            if (separate) {
+                err_fd = fcntl(errorHandle.fileDescriptor, F_DUPFD_CLOEXEC, 0);
+                if (err_fd < 0) { error = errno; return; }
             }
-            if (!error && separate) {
-                err_fd = dup(errorHandle.fileDescriptor);
-                if (err_fd < 0) error = errno;
-                else if (fcntl(err_fd, F_SETFD, FD_CLOEXEC)) { error = errno; close(err_fd); err_fd = -1; }
-                else pane.errorOutput = errorHandle;
-                if (error && fd >= 0) { close(fd); fd = -1; }
-            }
-            NSLog(@"Shell extension spawn: real_pid=%d error=%d startup_ms=%.3f", pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
-        }];
+            pane.output = handle;
+            pane.errorOutput = errorHandle;
+        };
+        if (indexed) {
+            indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, pane.probeDirectory, env, adopt);
+        } else if (request) {
+            [pane.proxy preparePaneV1:request command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:adopt];
+        } else {
+            [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:adopt];
+        }
         if (rmdir(pane.probeDirectory.fileSystemRepresentation) == 0) pane.probeDirectory = nil;
-        if (!error && fd < 0) error = EPROTO;
+        if (!error && request) {
+            if (workerPID <= 0 || connection.processIdentifier != workerPID) error = EPROTO;
+            else error = ashell_extension_observe(connection, workerPID, ^(int status) {
+                weak.executorExit = status < 0 ? -1 : status + 1;
+            });
+        } else if (!request && workerPID > 0) {
+            // Preserve the legacy best-effort registration after immediate spawn.
+            ashell_extension_observe(connection, workerPID, nil);
+        }
+        NSLog(@"Shell extension admission: real_pid=%d error=%d startup_ms=%.3f", workerPID, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
         if (error) {
+            if (fd >= 0) close(fd);
+            if (err_fd >= 0) close(err_fd);
             int spawnError = error;
             [pane.proxy terminate:^{}];
             ashell_extension_disconnect(pane.connection);
@@ -261,11 +684,63 @@ int ashell_pane_poll(void *job, int *status_out) {
     return ashell_pane_poll_usage(job, status_out, NULL, NULL);
 }
 int ashell_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out, int *usage_available) {
+    return remote_pane_poll_usage(job, status_out, usage_out, usage_available, NULL);
+}
+
+static int read_completion(RemotePane *pane, int *status, struct rusage *usage, int *available) {
+    ashell_pane_completion record;
+    @synchronized (pane) {
+        if (!pane.completion) {
+            unsigned char bytes[sizeof(record) + 1];
+            ssize_t count = recv(pane.completionReader.fileDescriptor, bytes, sizeof(bytes), MSG_DONTWAIT);
+            // The sender can vanish before writing. Darwin then reports a
+            // reset, which is not a terminal record and must not mask the observer.
+            if (count < 0) {
+                switch (errno) {
+                    case EAGAIN: case EINTR: case ECONNRESET: case ENOTCONN: return 0;
+                    default: return -errno;
+                }
+            }
+            if (count != sizeof(record)) return -EPROTO;
+            pane.completion = [NSData dataWithBytes:bytes length:sizeof(record)];
+        }
+        memcpy(&record, pane.completion.bytes, sizeof(record));
+    }
+    if (record.result == 1) {
+        *status = record.status;
+        if (record.usage_available && usage) *usage = record.usage;
+        if (available) *available = record.usage_available;
+    }
+    return record.result == 1 || record.result < 0 ? record.result : -EPROTO;
+}
+
+static int remote_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out, int *usage_available, int *wait_status) {
     if (usage_available) *usage_available = 0;
     RemotePane *pane = (__bridge RemotePane *)job;
     if (!pane || !status_out) return -EINVAL;
-    if (pane.cancelled) { *status_out = 137; return 1; }
-    if (pane.interrupted) return -EPIPE;
+    if (pane.request) {
+        // Sample death first: a report sent before death is already readable.
+        int observed = pane.executorExit;
+        int reported = read_completion(pane, status_out, usage_out, usage_available);
+        if (reported) {
+            if (reported == 1 && wait_status) *wait_status = W_EXITCODE(*status_out & 0xff, 0);
+            return reported;
+        }
+        if (observed > 0) {
+            int raw = observed - 1;
+            if (WIFSIGNALED(raw)) *status_out = 128 + WTERMSIG(raw);
+            else if (WIFEXITED(raw)) *status_out = WEXITSTATUS(raw);
+            else return -EIO;
+            if (wait_status) *wait_status = raw;
+            return 1;
+        }
+        if (observed < 0) return -EPIPE;
+        // Connection loss may arrive before the armed exit observer runs.
+        if (pane.interrupted) return 0;
+    } else {
+        if (pane.cancelled) { *status_out = 137; return 1; }
+        if (pane.interrupted) return -EPIPE;
+    }
     // The worker closes its socket streams before publishing completion. A
     // hangup is observable even with unread output; keep polling local until
     // then instead of waking the worker with an XPC request on every poll.
@@ -277,13 +752,22 @@ int ashell_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out,
     __block int result = -EPIPE;
     [pane.proxy pollUsage:^(int value, int status, NSData *usage) {
         result = value;
-        if (value == 1) *status_out = status;
+        if (value == 1) {
+            *status_out = status;
+            if (wait_status) *wait_status = W_EXITCODE(status & 0xff, 0);
+        }
         if (value == 1 && usage.length == sizeof(struct rusage)) {
             if (usage_out) memcpy(usage_out, usage.bytes, sizeof(struct rusage));
             if (usage_available) *usage_available = 1;
         }
     }];
-    if (result == -EPIPE) pane.interrupted = YES;
+    if (result == -EPIPE) {
+        pane.interrupted = YES;
+        if (pane.request) {
+            ashell_extension_disconnect(pane.connection);
+            return 0;
+        }
+    }
     return result;
 }
 int ashell_pane_resize(void *job, unsigned cols, unsigned rows) {

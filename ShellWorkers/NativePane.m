@@ -18,19 +18,24 @@
 #include <unistd.h>
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "ProcessGrant.h"
 
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
 // Stock explicit-PID setter avoids the libc setenv fallback for the parent PID.
 extern int ios_setenv_pid(const char *, const char *, int, int);
 
+typedef enum { PANE_IMMEDIATE, PANE_PARKED, PANE_COMMITTED, PANE_ABORTED } pane_admission;
+
 typedef struct {
     pthread_mutex_t mutex;
     pthread_cond_t ready;
     unsigned refs;
+    pane_admission admission;
     int initialized, startup_error, done, status, completion_error;
     struct rusage usage;
     int usage_available;
+    int completion_writer;
     int peer_control, input_closed, is_pty;
     unsigned char eof_key;
     FILE *streams[3];
@@ -42,6 +47,12 @@ typedef struct {
     char key[64];
     char *command, *cwd, *previous_cwd;
     char **env;
+    char **indexed_argv;
+    int (*start_registered)(const char *, char *const []);
+    ashell_owned_process_grant indexed_grant;
+    void *indexed_state;
+    void (*release_indexed)(void *);
+    ashell_indexed_run run_indexed;
     unsigned cols, rows;
     struct pane_input_relay *input_relay;
 } pane_job;
@@ -53,6 +64,22 @@ static _Atomic(pane_job *) foreground_pane;
 // parent's PID after waiting. lastThreadId instead names the first descendant,
 // which can be a shell blocked in ios_waitpid rather than the running command.
 static _Atomic int foreground_command_pid;
+
+#ifndef ASHELL_HOST_PANE
+void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
+    if (!grant || !run) return NULL;
+    *grant = NULL;
+    *run = NULL;
+    bool (*is_registered_root)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
+    // The typed root's runner owns the pane reference until ios_waitpid.
+    if (!is_registered_root || !is_registered_root()) return NULL;
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!job || !job->indexed_state || ios_getContext() != job->key) return NULL;
+    *grant = &job->indexed_grant;
+    *run = job->run_indexed;
+    return job->indexed_state;
+}
+#endif
 
 __attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);
@@ -473,10 +500,17 @@ static void drop_reference(pane_job *job) {
     pthread_mutex_unlock(&job->mutex);
     if (!destroy) return;
     if (job->peer_control >= 0) close(job->peer_control);
+    if (job->completion_writer >= 0) close(job->completion_writer);
     if (job->env) {
         for (size_t i = 0; job->env[i]; i++) free(job->env[i]);
         free(job->env);
     }
+    if (job->indexed_argv) {
+        for (size_t i = 0; job->indexed_argv[i]; i++) free(job->indexed_argv[i]);
+        free(job->indexed_argv);
+    }
+    if (job->indexed_state) job->release_indexed(job->indexed_state);
+    ashell_close_process_grant(&job->indexed_grant);
     free(job->command);
     free(job->cwd);
     free(job->previous_cwd);
@@ -533,6 +567,17 @@ static void *run_pane(void *cookie) {
         else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
         if (!error) {
             ios_setWindowSize((int)job->cols, (int)job->rows, job->key);
+            pthread_mutex_lock(&job->mutex);
+            if (job->admission == PANE_PARKED) {
+                // ios_fork holds the PID mutex until command registration.
+                job->initialized = 1;
+                pthread_cond_broadcast(&job->ready);
+                while (job->admission == PANE_PARKED) pthread_cond_wait(&job->ready, &job->mutex);
+                if (job->admission == PANE_ABORTED) error = ECANCELED;
+            }
+            pthread_mutex_unlock(&job->mutex);
+        }
+        if (!error) {
             pid_t pid = ios_fork();
             // ios_fork allocates a private environment and holds stock pid_mtx until
             // command registration. Do not abort between allocation and ios_system.
@@ -556,12 +601,19 @@ static void *run_pane(void *cookie) {
             pthread_mutex_unlock(&job->mutex);
             NSLog(@"Shell pane lifecycle: ready key=%s pid=%d pty=%d", job->key, pid, job->is_pty);
             atomic_store(&foreground_pane, job);
-            ios_system(job->command);
+            if (job->start_registered) {
+                atomic_store(&foreground_command_pid, pid);
+                if (error) ios_system(NULL); // Settle the PID reservation without dispatch.
+                else error = job->start_registered(job->command, job->indexed_argv);
+            } else {
+                ios_system(job->command);
+            }
             // ios_system may return before detached children finish when the app sets
             // joinMainThread=false. Stock wait understands allocated-but-not-started IDs.
             ios_waitpid(pid);
             ashell_wait_owned_streams(job->registration);
             atomic_store(&foreground_pane, NULL);
+            if (job->start_registered) atomic_store(&foreground_command_pid, 0);
             job->status = ios_getCommandStatus();
             ios_releaseThreadId(pid);
         }
@@ -585,6 +637,19 @@ static void *run_pane(void *cookie) {
         job->completion_error = error;
         job->initialized = 1;
         job->usage_available = getrusage(RUSAGE_SELF, &job->usage) == 0;
+        if (job->completion_writer >= 0) {
+            ashell_pane_completion record = {0};
+            record.result = error ? -error : 1;
+            record.status = job->status;
+            record.usage_available = job->usage_available;
+            if (record.usage_available) record.usage = job->usage;
+            // A terminal report cannot be held up by an unread output stream.
+            ssize_t sent;
+            do { sent = send(job->completion_writer, &record, sizeof(record), MSG_DONTWAIT); }
+            while (sent < 0 && errno == EINTR);
+            close(job->completion_writer);
+            job->completion_writer = -1;
+        }
         job->done = 1;
         NSLog(@"Shell pane lifecycle: exit key=%s status=%d error=%d", job->key, job->status, error);
         // Close the retained peer before announcing exit so output EOF is observable.
@@ -604,9 +669,16 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols,
     return ashell_pane_spawn_ex(command, cwd, cols, rows, envp, &options, fd_out, job_out);
 }
 
-int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows,
-                         const char *const *envp, ashell_pane_options *options,
-                         int *fd_out, void **job_out) {
+typedef struct {
+    const char *const *argv;
+    const ashell_process_grant_slot *slots;
+    size_t count;
+    int cwd;
+} indexed_preparation;
+
+static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                      const char *const *envp, ashell_pane_options *options,
+                      int *fd_out, void **job_out, pane_admission admission, const indexed_preparation *indexed) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
@@ -627,12 +699,30 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             if (!equals || equals == envp[env_count]) return EINVAL;
             if (![@(envp[env_count]) length]) return EILSEQ;
         }
+        int (*start_registered)(const char *, char *const []) = NULL;
+        bool (*is_registered_root)(void) = NULL;
+        size_t argc = 0;
+        if (indexed) {
+            if (!indexed->argv || !indexed->argv[0] || !indexed->argv[1]) return EINVAL;
+            for (; indexed->argv[argc]; argc++) {
+                if (argc == 256) return E2BIG;
+                if (![NSString stringWithUTF8String:indexed->argv[argc]]) return EILSEQ;
+            }
+            int (*check)(const char *) = dlsym(RTLD_DEFAULT, "ios_check_registered_worker_image");
+            start_registered = dlsym(RTLD_DEFAULT, "ios_start_registered_worker_root");
+            is_registered_root = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
+            if (!check || !start_registered || !is_registered_root) return ENOTSUP;
+            int error = check(command);
+            if (error) return error;
+        }
         int expected = 0;
         if (!atomic_compare_exchange_strong(&pane_in_flight, &expected, 1)) return EBUSY;
         int error = ENOMEM, peer = -1, child = -1, err_child = -1;
         pane_job *job = calloc(1, sizeof(*job));
         if (!job) { atomic_store(&pane_in_flight, 0); return ENOMEM; }
         job->peer_control = -1;
+        job->completion_writer = -1;
+        job->indexed_grant.cwd = -1;
         error = pthread_mutex_init(&job->mutex, NULL);
         if (error) { free(job); atomic_store(&pane_in_flight, 0); return error; }
         error = pthread_cond_init(&job->ready, NULL);
@@ -643,6 +733,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             return error;
         }
         job->refs = 1;
+        job->admission = admission;
         job->cols = cols;
         job->rows = rows;
         snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
@@ -656,6 +747,17 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         for (size_t i = 0; i < env_count; i++) {
             job->env[i] = strdup(envp[i]);
             if (!job->env[i]) goto failed;
+        }
+        if (indexed) {
+            job->start_registered = start_registered;
+            job->indexed_argv = calloc(argc + 1, sizeof(*job->indexed_argv));
+            if (!job->indexed_argv) goto failed;
+            for (size_t i = 0; i < argc; i++) {
+                job->indexed_argv[i] = strdup(indexed->argv[i]);
+                if (!job->indexed_argv[i]) goto failed;
+            }
+            error = ashell_copy_exact_process_grant(indexed->slots, indexed->count, indexed->cwd, &job->indexed_grant);
+            if (error) goto failed;
         }
         int fds[2];
         int wants_pty = 0;
@@ -769,6 +871,66 @@ failed:
     }
 }
 
+int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows,
+                         const char *const *envp, ashell_pane_options *options,
+                         int *fd_out, void **job_out) {
+    return spawn_pane(command, cwd, cols, rows, envp, options, fd_out, job_out, PANE_IMMEDIATE, NULL);
+}
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
+                               unsigned rows, const char *const *envp, ashell_pane_options *options,
+                               int *fd_out, void **job_out) {
+    return spawn_pane(command, cwd, cols, rows, envp, options, fd_out, job_out, PANE_PARKED, NULL);
+}
+
+int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
+    unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
+    int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
+    ashell_pane_options *options, int *fd_out, void **job_out) {
+    if (fd_out) *fd_out = -1;
+    if (job_out) *job_out = NULL;
+    if (!state || !release_state || !run) return EINVAL;
+    indexed_preparation indexed = {argv, slots, count, working_directory};
+    int error = spawn_pane("wasmkit-indexed-root", cwd, cols, rows, envp, options, fd_out, job_out, PANE_PARKED, &indexed);
+    if (error) return error;
+    // The parked runner cannot observe engine state before commit. The caller
+    // has not received a pane handle yet, so it cannot commit or release it.
+    pane_job *job = *job_out;
+    pthread_mutex_lock(&job->mutex);
+    job->indexed_state = state;
+    job->release_indexed = release_state;
+    job->run_indexed = run;
+    pthread_mutex_unlock(&job->mutex);
+    return 0;
+}
+
+int ashell_worker_pane_commit(void *handle) {
+    return ashell_worker_pane_commit_reporting(handle, -1);
+}
+
+int ashell_worker_pane_commit_reporting(void *handle, int writer) {
+    if (!handle) { if (writer >= 0) close(writer); return EINVAL; }
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = 0;
+    switch (job->admission) {
+        case PANE_PARKED:
+            job->completion_writer = writer;
+            writer = -1;
+            job->admission = PANE_COMMITTED;
+            pthread_cond_broadcast(&job->ready);
+            break;
+        case PANE_COMMITTED: break;
+        case PANE_ABORTED: error = ECANCELED; break;
+        case PANE_IMMEDIATE: error = EINVAL; break;
+    }
+    pthread_mutex_unlock(&job->mutex);
+    if (writer >= 0) close(writer);
+    return error;
+}
+#endif
+
 int ashell_pane_poll(void *handle, int *status_out) {
     return ashell_pane_poll_usage(handle, status_out, NULL, NULL);
 }
@@ -871,14 +1033,18 @@ int ashell_pane_cancel(void *handle) {
     if (!handle) return EINVAL;
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
-    int error = job->done ? ESRCH : ENOTSUP;
+    int error = 0;
+    if (job->admission == PANE_PARKED) {
+        job->admission = PANE_ABORTED;
+        pthread_cond_broadcast(&job->ready);
+    } else if (job->admission != PANE_ABORTED) error = job->done ? ESRCH : ENOTSUP;
     pthread_mutex_unlock(&job->mutex);
     return error;
 }
 
 void ashell_pane_release(void *handle) {
     if (!handle) return;
-    ashell_pane_close_stdin(handle);
+    if (ashell_pane_cancel(handle)) ashell_pane_close_stdin(handle);
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
     NSLog(@"Shell pane lifecycle: release key=%s done=%d", job->key, job->done);
