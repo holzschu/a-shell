@@ -6,6 +6,7 @@
 build/
 DerivedData/
 ## project files:
+/a-Shell-local.xcodeproj/
 Frameworks/
 Frameworks_simulator/
 Frameworks_iPhone/
