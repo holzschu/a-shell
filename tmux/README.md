@@ -13,11 +13,18 @@ bash tmux/build.sh iphoneos "$ARCHIVES" "$OUTPUT/iphoneos" "$IOS_SYSTEM_SOURCE" 
 bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" "$NCURSES_INCLUDE"
 ```
 
-The recipe verifies source checksums, applies the iOS boundary patch and builds static libevent with the native tmux framework. It produces `sdk/TmuxNative.framework`, `sdk/TmuxHost.framework` and the separate `sdk/TmuxAcceptance.framework`. Package both platform slices as XCFrameworks in `tmux/build` before building the mini app:
+The recipe verifies source checksums, applies the iOS boundary patch and builds static libevent with the native tmux framework. It produces `sdk/TmuxNative.framework`, `sdk/TmuxHost.framework` and the separate `sdk/TmuxAcceptance.framework`. Mini CI requires a universal Simulator slice. Build the Intel slice into a separate directory using the same universal Simulator ios_system framework. Merge the two Simulator binaries in each bundle before creating the XCFrameworks:
 
 ```sh
+bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator-x86_64" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" "$NCURSES_INCLUDE" x86_64
+mkdir -p "$OUTPUT/universal-simulator" tmux/build
 for name in TmuxNative TmuxHost TmuxAcceptance; do
-    xcodebuild -create-xcframework -framework "$OUTPUT/iphoneos/sdk/$name.framework" -framework "$OUTPUT/iphonesimulator/sdk/$name.framework" -output "tmux/build/$name.xcframework"
+    arm="$OUTPUT/iphonesimulator/sdk/$name.framework"
+    intel="$OUTPUT/iphonesimulator-x86_64/sdk/$name.framework"
+    universal="$OUTPUT/universal-simulator/$name.framework"
+    ditto "$arm" "$universal"
+    xcrun lipo -create "$arm/$name" "$intel/$name" -output "$universal/$name"
+    xcodebuild -create-xcframework -framework "$OUTPUT/iphoneos/sdk/$name.framework" -framework "$universal" -output "tmux/build/$name.xcframework"
 done
 ```
 
