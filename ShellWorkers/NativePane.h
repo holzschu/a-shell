@@ -2,6 +2,7 @@
 #define ASHELL_NATIVE_PANE_H
 
 #include <stddef.h>
+#include <stdint.h>
 #include <sys/resource.h>
 
 #ifdef __cplusplus
@@ -10,6 +11,15 @@ extern "C" {
 
 // Keep the public C ABI discoverable in Release builds with hidden visibility.
 #pragma GCC visibility push(default)
+
+#define ASHELL_TERMIOS_SIZE 44
+enum { AShellTTYGetAttributes, AShellTTYSetAttributes, AShellTTYGetGroup, AShellTTYSetGroup };
+// Takes a resolved native descriptor. Group operations return a device identity,
+// not a Darwin process group. Errors are negative Darwin errno values.
+int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device);
+// Set attributes without waiting for output. The caller must have completed
+// tcdrain for a delayed action and checked that its guest is still current.
+int ashell_terminal_set_drained(int fd, int action, void *attributes);
 
 // Host only: how many panes can run at once, so ashell_pane_spawn returns ENOSPC for the next one.
 // The "worker_limit" setting (0 = automatic) or else the device's physical core count,
@@ -53,6 +63,20 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                          const char *const *envp, ashell_pane_options *options,
                          int *fd_out, void **job_out);
 
+// Worker-local: prepare without reserving a PID or running the command.
+// The stream and job have the same ownership rules as ashell_pane_spawn_ex.
+int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
+                               unsigned rows, const char *const *envp, ashell_pane_options *options,
+                               int *fd_out, void **job_out);
+// Commit is idempotent for a prepared job, including after it exits.
+int ashell_worker_pane_commit(void *job);
+// A commit may transfer a Unix datagram sender. The runner consumes it on every path.
+typedef struct ashell_pane_completion {
+    int result, status, usage_available;
+    struct rusage usage;
+} ashell_pane_completion;
+int ashell_worker_pane_commit_reporting(void *job, int writer);
+
 // Returns 0 running, 1 exited (writes final command status), or -errno.
 // Repeated polling after exit preserves status. Drain the returned fd to EOF independently.
 // A cleanup/restore error returns -errno after completion instead of hiding the failure.
@@ -70,7 +94,8 @@ int ashell_pane_resize(void *job, unsigned cols, unsigned rows);
 // Half-close socket stdin while keeping output open. Repeated calls are harmless.
 int ashell_pane_close_stdin(void *job);
 // Host cancellation terminates the entire worker process. The worker-local
-// adapter returns ENOTSUP while running; interrupt targets only its foreground command.
+// adapter aborts a prepared pane and returns ENOTSUP while running;
+// interrupt targets only its foreground command.
 int ashell_pane_cancel(void *job);
 // Interrupt a cooked foreground command; ENOTSUP means forward ETX to the TUI/editor.
 int ashell_pane_interrupt(void *job);
