@@ -15,8 +15,11 @@ func initializeCommandEnvironment(hostInfo: [String: Any], resourcePath: String,
     setenv("COLORTERM", "truecolor", 1) // tell programs that we can display 16-bit colors (required by Python package rich).
     setenv("SSL_CERT_FILE", resourcePath +  "/cacert.pem", 1); // SLL cacert.pem in $APPDIR/cacert.pem
     setenv("MAGIC", resourcePath +  "/usr/share/magic.mgc", 1); // magic file for file command
-    setenv("SHORTCUTS", groupURL?.path, 1) // directory used by shortcuts
-    setenv("GROUP", groupURL?.path, 1) // directory used by shortcuts
+    // An unavailable app group has no URL. Passing nil to setenv can crash at launch.
+    if let groupPath = groupURL?.path {
+        setenv("SHORTCUTS", groupPath, 1) // directory used by shortcuts
+        setenv("GROUP", groupPath, 1) // directory used by shortcuts
+    }
     setenv("MANPATH", resourcePath +  "/man:" + libraryURL.path + "/man", 1)
     setenv("PAGER", "less", 1) // send control sequences directly to terminal
     setenv("TERM", "xterm-256color", 1); // now that we use SwiftTerm
