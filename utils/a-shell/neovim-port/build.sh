@@ -22,11 +22,21 @@ sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
 cc=(xcrun --sdk "$sdk_name" clang -target "$target" -isysroot "$sdk")
 
 fetch() {
-  local url=$1 name=$2 sha=$3 directory=$4
+  local url=$1 name=$2 sha=$3 directory=$4 http_status status
   mkdir -p "$cache"
   if [[ ! -f $cache/$name.tar.gz ]]; then
     echo "Fetch $name"
-    curl -fLsS --retry 2 --connect-timeout 15 --max-time 180 "$url" -o "$cache/$name.tar.gz.part"
+    # -q must be first: a user's curl config can send credentials to public URLs.
+    http_status=$(curl -q -fLsS --retry 2 --connect-timeout 15 --max-time 180 \
+      --write-out '%{http_code}' "$url" -o "$cache/$name.tar.gz.part") || {
+      status=$?
+      if [[ -z $http_status || $http_status = 000 ]]; then
+        echo "Download failed: $url (no HTTP response)" >&2
+      else
+        echo "Download failed: $url (HTTP $http_status)" >&2
+      fi
+      return "$status"
+    }
     echo "$sha  $cache/$name.tar.gz.part" | shasum -a 256 -c -
     mv "$cache/$name.tar.gz.part" "$cache/$name.tar.gz"
   fi
