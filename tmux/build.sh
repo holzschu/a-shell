@@ -1,15 +1,16 @@
 #!/bin/bash
 set -euo pipefail
 # Produce framework inputs. Xcode packages and signs the app.
-if [ "$#" -ne 6 ]; then
-    echo "Usage: $0 <iphoneos|iphonesimulator> <archives> <output> <ios-system-source> <frameworks> <ncurses-include>" >&2
+if [ "$#" -lt 6 ] || [ "$#" -gt 7 ]; then
+    echo "Usage: $0 <iphoneos|iphonesimulator> <archives> <output> <ios-system-source> <frameworks> <ncurses-include> [arm64|x86_64]" >&2
     exit 64
 fi
-sdk=$1; archives=$2; output=$3; ios_source=$4; frameworks=$5; curses=$6
-case "$sdk" in
-    iphoneos) target=arm64-apple-ios14.0 ;;
-    iphonesimulator) target=arm64-apple-ios14.0-simulator ;;
-    *) echo "Unsupported SDK: $sdk" >&2; exit 64 ;;
+sdk=$1; archives=$2; output=$3; ios_source=$4; frameworks=$5; curses=$6; arch=${7-arm64}
+case "$sdk:$arch" in
+    iphoneos:arm64) target=arm64-apple-ios14.0; host=aarch64-apple-ios ;;
+    iphonesimulator:arm64) target=arm64-apple-ios14.0-simulator; host=aarch64-apple-ios ;;
+    iphonesimulator:x86_64) target=x86_64-apple-ios14.0-simulator; host=x86_64-apple-ios ;;
+    *) echo "Unsupported SDK and architecture: $sdk $arch" >&2; exit 64 ;;
 esac
 recipe=$(cd "$(dirname "$0")" && pwd)
 pane_headers="$recipe/../ShellWorkers"
@@ -55,13 +56,13 @@ if [ ! -d "$output/tmux-3.8" ]; then
 fi
 cp "$recipe/ios-engine.c" "$recipe/ios-engine.h" "$recipe/ios-boundary.h" "$output/tmux-3.8/"
 sysroot=$(xcrun --sdk "$sdk" --show-sdk-path)
-cmake -S "$output/libevent-2.1.13-stable" -B "$output/event-build" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 '-DCMAKE_C_FLAGS=-Oz -Werror=unguarded-availability-new' -DEVENT__HAVE_PIPE2=OFF -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_REGRESS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__LIBRARY_TYPE=STATIC -DCMAKE_INSTALL_PREFIX="$output/event"
+cmake -S "$output/libevent-2.1.13-stable" -B "$output/event-build" -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sysroot" -DCMAKE_OSX_ARCHITECTURES="$arch" -DCMAKE_OSX_DEPLOYMENT_TARGET=14.0 '-DCMAKE_C_FLAGS=-Oz -Werror=unguarded-availability-new' -DEVENT__HAVE_PIPE2=OFF -DEVENT__DISABLE_OPENSSL=ON -DEVENT__DISABLE_TESTS=ON -DEVENT__DISABLE_REGRESS=ON -DEVENT__DISABLE_SAMPLES=ON -DEVENT__LIBRARY_TYPE=STATIC -DCMAKE_INSTALL_PREFIX="$output/event"
 nice -n 15 cmake --build "$output/event-build" --parallel 2
 cmake --install "$output/event-build"
 (cd "$output/tmux-3.8" && autoreconf -fi)
 mkdir -p "$output/engine" "$output/sdk" "$output/share/terminfo"
 /usr/bin/tic -x -o "$output/share/terminfo" "$recipe/terminal.terminfo"
-(cd "$output/engine" && "$output/tmux-3.8/configure" --host=aarch64-apple-ios --with-TERM=screen.xterm-256color --disable-utf8proc --disable-sixel --disable-jemalloc CC="xcrun --sdk $sdk clang -target $target" CFLAGS="-Oz -fvisibility=hidden -Werror=unguarded-availability-new" CPPFLAGS="-I$output/event/include -I$curses -I$curses/.. -I$ios_source -I$pane_headers -F$frameworks" LDFLAGS="-L$output/event/lib -F$frameworks -framework ios_system" PKG_CONFIG_LIBDIR="$output/event/lib/pkgconfig")
+(cd "$output/engine" && "$output/tmux-3.8/configure" --host="$host" --with-TERM=screen.xterm-256color --disable-utf8proc --disable-sixel --disable-jemalloc CC="xcrun --sdk $sdk clang -target $target" CFLAGS="-Oz -fvisibility=hidden -Werror=unguarded-availability-new" CPPFLAGS="-I$output/event/include -I$curses  -I$curses/.. -I$ios_source -I$pane_headers -F$frameworks" LDFLAGS="-L$output/event/lib -F$frameworks -framework ios_system" PKG_CONFIG_LIBDIR="$output/event/lib/pkgconfig")
 nice -n 15 make -C "$output/engine" -j2
 for name in TmuxNative TmuxHost TmuxAcceptance; do
     framework="$output/sdk/$name.framework"
