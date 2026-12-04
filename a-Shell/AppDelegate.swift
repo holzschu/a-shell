@@ -286,6 +286,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         replaceCommand("downloadFolder", "downloadFolder", true)
         replaceCommand("photos", "photos_main", true)
         replaceCommand("ocr", "ocr_main", false)
+        replaceCommand("healthkit", "healthkit_main", true)
         replaceCommand("hideKeyboard", "hideKeyboard", true)
         replaceCommand("hideToolbar", "hideToolbar", true)
         replaceCommand("showToolbar", "showToolbar", true)
