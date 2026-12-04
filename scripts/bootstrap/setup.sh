@@ -16,7 +16,7 @@
 
 set -u
 
-BOOTSTRAP_VERSION=1.2.0
+BOOTSTRAP_VERSION=1.2.3
 DOCS="${HOME:-$HOME}"
 # a-Shell remaps HOME → Documents; also accept explicit Documents.
 case "$DOCS" in
@@ -318,6 +318,31 @@ chmod_bin() {
   fi
 }
 
+# Confirm PATH helpers landed; warn (do not abort) if a name is missing.
+verify_helpers() {
+  log "=== verify helpers in $BIN_DIR ==="
+  missing=0
+  for name in healthcheck healthcheck.sh run-task run-task.sh install-wasm; do
+    if [ -f "$BIN_DIR/$name" ]; then
+      log "OK  $BIN_DIR/$name"
+    else
+      warn "missing helper: $BIN_DIR/$name"
+      missing=1
+    fi
+  done
+  for name in echo-json-demo.py secrets-smoke.py; do
+    if [ -f "$BIN_DIR/$name" ]; then
+      log "OK  $BIN_DIR/$name"
+    else
+      warn "missing helper: $BIN_DIR/$name (copy full bootstrap kit, not setup.sh alone)"
+      missing=1
+    fi
+  done
+  if [ "$missing" -eq 0 ]; then
+    log "helpers: all expected files present"
+  fi
+}
+
 phase1_hints() {
   cat <<EOF
 
@@ -364,14 +389,26 @@ main() {
   fi
 
   chmod_bin
+  verify_helpers
   phase1_hints
 
   log "=== next ==="
-  log "1) Open a new a-Shell window (loads .profile) or:  . ~/.profile"
+  log "Helpers installed under: $BIN_DIR"
+  log "Concrete one-liner (use this — do not assume \$HOME/bin):  $BIN_DIR/healthcheck"
+  # Some a-Shell sessions leave $HOME at Application/<UUID>, while setup writes Documents/bin.
+  if [ "${HOME:-}/bin" != "$BIN_DIR" ]; then
+    warn "\$HOME/bin (${HOME:-}/bin) != install dir ($BIN_DIR)"
+    warn "ls ~/bin may fail; prefer:  $BIN_DIR/healthcheck"
+  fi
+  log "1) Prefer absolute path above, OR:  export PATH=\"$BIN_DIR:\$PATH\"  then:  healthcheck"
+  log "   From bootstrap dir (prompt [bootstrap]$):  sh ./healthcheck.sh  |  sh ../bin/healthcheck"
+  log "   Do NOT run Documents/bin/... from inside bootstrap — that resolves to bootstrap/Documents/bin."
+  log "   Documents/bin/... is only valid after:  cd \"\$HOME\"  (when \$HOME is Documents)."
+  log "   If healthcheck INFO missing ASHELL_BOOTSTRAP / install-wasm:  SETUP_FORCE=1 sh ./setup.sh  then re-check."
+  log "   If  . ~/.profile  fails with '.: command not found', skip it — use absolute path / export PATH / new window."
   log "2) Complete pickFolder / bookmark workspace (Phase 1)"
-  log "3) Run:  healthcheck"
-  log "4) Shortcuts: Execute Command → e.g.  run-task demo"
-  log "5) WASM helpers: install-wasm list | install-wasm install ./tool.wasm"
+  log "3) Shortcuts: Execute Command → e.g.  run-task demo"
+  log "4) WASM helpers: install-wasm list | install-wasm install ./tool.wasm"
   printf '%s\n' "$BOOTSTRAP_VERSION" > "$BOOTSTRAP_DIR/version"
   log "done."
 }

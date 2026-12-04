@@ -2,7 +2,7 @@
 
 Turn **full a-Shell** into a reproducible automation station: bookmarks, `pkg`/`pip`, `.profile`, Shortcuts stdout contract, secrets via env, healthcheck + one-shot `setup.sh`.
 
-**Version:** 1.2.0 (Tier A: Giai đoạn 6–7 acceptance)
+**Version:** 1.2.3 (Tier A + cwd-aware healthcheck paths)
 
 **References (priority):**
 
@@ -28,7 +28,7 @@ Turn **full a-Shell** into a reproducible automation station: bookmarks, `pkg`/`
 | `install-wasm.sh` | Install / list / remove WASI `.wasm` into `~/bin` |
 | `templates/profile` | `.profile` fragment |
 
-### v1.1–1.2 device fixes / Tier A
+### v1.1–1.2.3 device fixes / Tier A
 
 | Issue on real a-Shell | Fix |
 | --- | --- |
@@ -42,6 +42,10 @@ Turn **full a-Shell** into a reproducible automation station: bookmarks, `pkg`/`
 | Shortcuts capture platform noise | `echo-json-demo` one JSON line; `json-demo` takes last `{…` line, stderr discarded |
 | WASI binaries awkward to manage | `install-wasm` helper + `run-task wasm-list` |
 | Secrets example missing Telegram | `TELEGRAM_TOKEN` in `.secrets.env.example`; `run-task secrets-smoke` |
+| `healthcheck: command not found` / `ls ~/bin` → No such file | Setup installs to `$HOME/bin` when `$HOME` is Documents (`$BIN_DIR`). Prefer printed absolute path, or from bootstrap dir: `sh ./healthcheck.sh` / `sh ../bin/healthcheck` |
+| `ls Documents/bin` from `[bootstrap]$` fails | Relative `Documents/bin` = `bootstrap/Documents/bin` (wrong). Use `../bin/…` or `cd "$HOME"` first, then `bin/…` / `Documents/bin/…` only from HOME root when HOME ≠ Documents |
+| Incomplete setup (INFO missing ASHELL_BOOTSTRAP / install-wasm) | `SETUP_FORCE=1 sh ./setup.sh` then re-run healthcheck |
+| `. ./.profile` → `.: command not found` | Prefer absolute `$BIN_DIR/healthcheck` / export PATH / new window; do not rely on `source` (not assumed on ash) |
 
 Env knobs: `SETUP_FORCE=1`, `SETUP_OPTIONAL=1`, `SETUP_SKIP_PACKAGES=1`.
 
@@ -70,9 +74,12 @@ Env knobs: `SETUP_FORCE=1`, `SETUP_OPTIONAL=1`, `SETUP_SKIP_PACKAGES=1`.
 Trên iPhone (có mạng), copy thư mục `scripts/bootstrap` vào Documents **hoặc** chạy raw sau khi merge:
 
 ```sh
-# HOME trong a-Shell đã là Documents — dùng ~/bootstrap (không ~/Documents/bootstrap):
-cd ~/bootstrap/scripts
+# Setup luôn ghi helpers vào Documents/bin (không phụ thuộc $HOME).
+# $HOME đôi khi là Application/<UUID> — đừng tin ~/bin.
+# Nếu kit đã giải nén ở cwd (thấy setup.sh), chạy tại chỗ:
 sh setup.sh
+# hoặc (khi thư mục tồn tại dưới Documents):
+#   cd Documents/bootstrap/scripts && sh setup.sh
 
 # Gói lớn tùy chọn (llvm / texlive / jupyter):
 SETUP_OPTIONAL=1 sh setup.sh
@@ -86,10 +93,10 @@ SETUP_FORCE=1 sh setup.sh
 
 `setup.sh` sẽ:
 
-- `mkdir -p ~/bin ~/workspace ~/shortcuts`
-- `pkg install` các gói trong `packages.conf` **nếu có trên server list** (bỏ qua nếu đã có trong `~/.pkg`)
+- `mkdir -p` **Documents**/`bin` `workspace` `shortcuts` (qua biến `DOCS` / `$BIN_DIR`)
+- `pkg install` các gói trong `packages.conf` **nếu có trên server list** (bỏ qua nếu đã cài)
 - `python3 -m pip install -U …` (pure Python / wheel sẵn có)
-- Cài `healthcheck`, `run-task`, `echo-json-demo.py`, `secrets-smoke.py`, `install-wasm` vào `~/bin`
+- Cài `healthcheck`, `run-task`, `echo-json-demo.py`, `secrets-smoke.py`, `install-wasm` vào **Documents/bin**
 
 ### Gói thực tế (không bịa tên)
 
@@ -119,19 +126,43 @@ a-Shell chạy `~/bin/*.wasm` qua WASI host khi gọi basename trên PATH.
 
 ## Giai đoạn 3 — `.profile` & PATH
 
-`setup.sh` ghi block `ASHELL_BOOTSTRAP` vào `~/Documents/.profile` (trên thiết bị: `$HOME/.profile`):
+`setup.sh` ghi block `ASHELL_BOOTSTRAP` vào **Documents** `/.profile` (đường dẫn cài = `$DOCS/.profile`, thường `…/Documents/.profile` — **không** giả định bằng `$HOME/.profile`).
 
-- `PATH="$HOME/bin:$PATH"`
-- nạp `~/.secrets.env` nếu có
+- Profile fragment vẫn export `PATH="$HOME/bin:$PATH"` (hữu ích khi session mới map `$HOME` → Documents)
+- nạp secrets nếu có dưới Documents
 - `jump workspace` khi `showmarks` có dòng `~workspace:`
 
 ```sh
+# Secrets / chmod dưới HOME khi HOME=Documents (thường đúng trên device):
 cp ~/.secrets.env.example ~/.secrets.env
-# sửa token — không commit file này
 chmod +x ~/bin/*
+# Nếu đang ở [bootstrap]$: dùng ../bin hoặc cd "$HOME" trước — đừng Documents/bin từ cwd bootstrap
 ```
 
-Mở cửa sổ a-Shell mới để nạp `.profile`, hoặc: `. ~/.profile`
+### Nạp PATH sau `setup.sh` (quan trọng trên thiết bị)
+
+Cuối `setup.sh` in đường dẫn tuyệt đối (`$BIN_DIR/healthcheck`) và cảnh báo nếu `$HOME/bin` ≠ `$BIN_DIR`.
+
+**Trong thư mục bootstrap** (prompt `[bootstrap]$` — cwd = `…/Documents/bootstrap`):
+
+```sh
+sh ./healthcheck.sh          # luôn OK nếu kit còn healthcheck.sh
+sh ../bin/healthcheck        # sau khi setup đã copy helpers vào ~/bin
+# SAI từ cwd này:  ls Documents/bin  /  sh Documents/bin/healthcheck
+#   → thành bootstrap/Documents/bin (không tồn tại)
+# Documents/bin/... chỉ đúng sau:  cd "$HOME"  khi $HOME chưa phải Documents
+```
+
+**Ưu tiên khác:** absolute path setup vừa in, hoặc `export PATH="$BIN_DIR:$PATH"` rồi `healthcheck`, hoặc cửa sổ a-Shell mới.
+
+**Incomplete setup:** healthcheck INFO *missing ASHELL_BOOTSTRAP* / *install-wasm missing* / no secrets example →:
+
+```sh
+SETUP_FORCE=1 sh ./setup.sh
+sh ./healthcheck.sh
+```
+
+Nếu `. ~/.profile` báo `.: command not found`, **bỏ qua** — dùng absolute / `./healthcheck.sh` / cửa sổ mới.
 
 ---
 
@@ -169,12 +200,21 @@ RUN_CALLBACK=1 CALLBACK_SHORTCUT=TenShortcut run-task demo
 ## Giai đoạn 5 — Healthcheck & đóng gói
 
 ```sh
-healthcheck
-# hoặc
-sh ~/bin/healthcheck.sh
+# Từ [bootstrap]$:
+sh ./healthcheck.sh
+sh ../bin/healthcheck
+# Absolute one-liner cuối setup ($BIN_DIR/healthcheck) cũng OK
 ```
 
 Kỳ vọng dòng cuối: `READY`.
+
+### Troubleshooting — `healthcheck: command not found` / wrong relative path / incomplete setup
+
+1. Từ **bootstrap dir**: `sh ./healthcheck.sh` hoặc `sh ../bin/healthcheck` — **không** `Documents/bin/...` (cwd-relative sai).  
+2. `Documents/bin/...` chỉ dùng sau `cd "$HOME"` khi `$HOME` chưa phải Documents. Khi `$HOME` đã là Documents, dùng `~/bin/...` hoặc `../bin/...` từ bootstrap.  
+3. Absolute path cuối setup / `export PATH="$BIN_DIR:$PATH"` / cửa sổ mới.  
+4. INFO missing **ASHELL_BOOTSTRAP** / **install-wasm** / no secrets example → `SETUP_FORCE=1 sh ./setup.sh` rồi healthcheck lại.  
+5. Nếu `. ~/.profile` lỗi `.: command not found` → bỏ qua (không dựa vào `source`).
 
 ### Bootstrap một lệnh trên máy mới
 
@@ -200,7 +240,7 @@ cd ~/bootstrap/scripts && sh setup.sh
 2. [ ] Lệnh: `run-task json-demo` — **Keep Open** tắt.  
 3. [ ] Thêm Show Result / Quick Look để xem stdout.  
 4. [ ] **Pass:** app mở chớp rồi đóng; đúng **một** dòng JSON (`ok`, `task` kiểu `echo-json-demo` / `json-demo`); không lẫn log nền / stderr.  
-5. [ ] **Fail →** `healthcheck` → `READY`; PATH có `run-task`; cửa sổ mới hoặc `. ~/.profile`; thử `run-task demo` / `run-task health`; lệnh nặng dùng In App nếu Extension hạn chế.
+5. [ ] **Fail →** từ bootstrap: `sh ./healthcheck.sh` / `sh ../bin/healthcheck` → `READY` (incomplete → `SETUP_FORCE=1 sh ./setup.sh`); PATH có `run-task`; thử `run-task demo` / `run-task health`.
 
 Map checklist cũ: mục “Shortcut chạy `run-task json-demo` nhận một dòng JSON” → **Giai đoạn 6**.
 
@@ -212,13 +252,13 @@ Map checklist cũ: mục “Shortcut chạy `run-task json-demo` nhận một d�
 
 ### Checklist nghiệm thu G7
 
-1. [ ] `cp ~/.secrets.env.example ~/.secrets.env` (hoặc tạo tay). Trong a-Shell, `$HOME` = Documents — **không** dùng `~/Documents/.secrets.env` (sẽ thành Documents/Documents).  
+1. [ ] Copy secrets example **dưới Documents** (vd. `cp Documents/.secrets.env.example Documents/.secrets.env`). `$HOME` có thể ≠ Documents — đừng mù quáng dùng `~/…` nếu `ls` fail.  
 2. [ ] Thêm ví dụ: `export TELEGRAM_TOKEN="..."` (và key khác nếu cần: `OPENAI_API_KEY`, `GITHUB_TOKEN`, `RELAY_TOKEN`).  
-3. [ ] `. ~/.profile` hoặc cửa sổ a-Shell mới.  
+3. [ ] Mở cửa sổ a-Shell mới **hoặc** `export PATH="…/Documents/bin:$PATH"`. Nếu `. ~/.profile` báo `.: command not found`, bỏ qua.  
 4. [ ] `run-task secrets-smoke` → một dòng JSON với `keys.TELEGRAM_TOKEN: true/false` (và các key khác) — **không** in giá trị token.  
 5. [ ] (Tuỳ chọn) `python3 -c "import os; print(bool(os.environ.get('TELEGRAM_TOKEN')))"` → `True` khi đã set.  
 6. [ ] **Pass:** `.profile` bootstrap nạp `.secrets.env`; `os.environ.get(...)` thấy giá trị; file secrets không commit / không dán vào Shortcut.  
-7. [ ] **Fail →** kiểm tra file tồn tại tại `~/.secrets.env`; block `ASHELL_BOOTSTRAP` trong `.profile`; re-run `SETUP_FORCE=1 sh setup.sh` nếu thiếu `secrets-smoke.py`.
+7. [ ] **Fail →** kiểm tra file tại **Documents** `/.secrets.env`; block `ASHELL_BOOTSTRAP` trong Documents `/.profile`; re-run `SETUP_FORCE=1 sh setup.sh` nếu thiếu `secrets-smoke.py`.
 
 Map checklist cũ: mục secrets / `.secrets.env` → **Giai đoạn 7**.
 
@@ -241,7 +281,7 @@ Giữ queued / tách khỏi checklist đóng Tier A. Chỉ mở khi bạn yêu c
 | 1 | [ ] Full a-Shell đã cài | 1 |
 | 2 | [ ] `pickFolder` + bookmark `workspace` (`showmarks` → `~workspace: …`) | 1 |
 | 3 | [ ] Local Network + Shortcuts Execute Command | 1 |
-| 4 | [ ] `sh setup.sh` → `healthcheck` → `READY` | 2–5 |
+| 4 | [ ] `sh setup.sh` → `sh ./healthcheck.sh` / `sh ../bin/healthcheck` → `READY` | 2–5 |
 | 5 | [ ] Shortcut: `run-task json-demo`, Keep Open off → **một** dòng JSON | **6** |
 | 6 | [ ] `~/.secrets.env` + `run-task secrets-smoke` (presence only) | **7** |
 | 7 | [ ] (Tuỳ chọn) `install-wasm` / `run-task wasm-list` | 2 / 4 |
