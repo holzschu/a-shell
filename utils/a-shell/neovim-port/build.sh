@@ -185,8 +185,8 @@ xcframeworks() {
   local image platform
   diff -qr "$sim_arm/Frameworks/Nvim.framework/runtime" "$sim_intel/Frameworks/Nvim.framework/runtime"
   diff -qr "$sim_arm/Frameworks/Nvim.framework/runtime" "$device/Frameworks/Nvim.framework/runtime"
-  mkdir "$output"
-  mkdir "$output/Simulator"
+  mkdir -p "$output"
+  mkdir -p "$output/Simulator"
   for image in Nvim NvimCommand; do
     local relative="Frameworks/$image.framework" binary="$image.framework/$image"
     local sim="$output/Simulator/$image.framework"
