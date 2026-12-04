@@ -279,6 +279,10 @@
     "jq": {
       "url": "https://github.com/fprimex/jq/releases/download/ios/jq.xcframework.zip",
       "sha256": "d3c4486e5ed788995b0ad9586465d3407e463d90f4e91b843846cabfe21f297f"
+    },
+    "heliocron": {
+      "url": "https://github.com/demrom/a-shell/releases/download/heliocron-1.0.0-ios/heliocron.xcframework.zip",
+      "sha256": "596c09758108938c592e8d593b3f961cfb84e46d5b8a42069213efc525e2a172"
     }
   },
   "artifacts": {
