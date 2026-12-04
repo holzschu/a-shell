@@ -59,13 +59,18 @@ else
   info ".profile missing ASHELL_BOOTSTRAP block"
 fi
 if [ -f "$HOME_DIR/.secrets.env.example" ]; then ok ".secrets.env.example"; else info "no .secrets.env.example"; fi
-if [ -f "$HOME_DIR/.secrets.env" ]; then ok ".secrets.env present"; else info ".secrets.env not created yet (optional)"; fi
+if [ -f "$HOME_DIR/.secrets.env" ]; then ok ".secrets.env present"; else info ".secrets.env not created yet (optional; Giai đoạn 7)"; fi
 
 # Helpers
 if [ -x "$HOME_DIR/bin/install-wasm" ] || [ -f "$HOME_DIR/bin/install-wasm.sh" ] || command -v install-wasm >/dev/null 2>&1; then
   ok "install-wasm helper"
 else
   info "install-wasm helper missing (re-run setup.sh)"
+fi
+if [ -f "$HOME_DIR/bin/secrets-smoke.py" ]; then
+  ok "secrets-smoke helper (run-task secrets-smoke)"
+else
+  info "secrets-smoke helper missing (re-run setup.sh) — optional for READY"
 fi
 
 # Bookmarks / pickFolder workspace
