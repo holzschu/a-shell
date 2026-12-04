@@ -83,6 +83,10 @@ XCTest supplies orientation changes only. AXe sends terminal input and taps the 
 
 Neovim 0.12.6 can encode the full source path into a cache filename longer than the filesystem limit. `loader-cache.patch` hashes oversized basenames, keeping normal names and cache validation. Remove the carry when the pinned release includes [Neovim #42179](https://github.com/neovim/neovim/pull/42179) or an equivalent fix, then rebuild both frameworks and rerun the long-path and UI tests. Copy `loader-cache.sh` and `loader-cache.lua` to a fixture directory and invoke the driver via the app with a fresh absolute case path. Require `NVIM_LOADER_CACHE_PASS` and zero status.
 
+### Worker state and RPC paths
+
+To check worker startup paths in the app, copy `paths.lua` and a fresh `sample.txt` to a writable directory and run `nvim --headless -u paths.lua sample.txt` from a Herdr pane in that directory. Require `NVIM_PATHS_PASS` and exit 0. The probe edits the file, checks swap, undo, ShaDa and the log, and sends a MessagePack request through the default Unix socket.
+
 ## Rollback
 
 Rebuild the prior mini app without the `nvim` registration, marker and two frameworks. This port does not migrate user configuration or replace `vim`.

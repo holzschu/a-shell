@@ -1,0 +1,59 @@
+--- a/src/nvim/os/stdpaths.c
++++ b/src/nvim/os/stdpaths.c
+@@ -144,6 +144,30 @@
+   return result.items;
+ }
+
++// Workers inherit ios_system's default state directory from the host, but
++// the host only grants them write access to its Documents, not its Library.
++static char *worker_state_home(const char *state)
++{
++  if (!os_env_exists("ASHELL_WORKER_PID", true)) {
++    return NULL;
++  }
++  char *home = os_getenv("HOME");
++  if (home == NULL) {
++    return NULL;
++  }
++  char *library = concat_fnames(home, "Library", true);
++  // Foundation may describe the same container with or without /private.
++  const char *host_library = strncmp(library, "/private/var/", 13) == 0 ? library + 8 : library;
++  if (state != NULL && strncmp(state, "/private/var/", 13) == 0) {
++    state += 8;
++  }
++  char *path = (state == NULL || strequal(state, host_library))
++               ? concat_fnames(home, "Documents/.local/state", true) : NULL;
++  xfree(library);
++  xfree(home);
++  return path;
++}
++
+ /// Return XDG variable value
+ ///
+ /// @param[in]  idx  XDG variable to use.
+@@ -167,6 +191,14 @@
+   }
+ #endif
+
++  if (idx == kXDGStateHome) {
++    char *state = worker_state_home(env_val);
++    if (state != NULL) {
++      xfree(env_val);
++      return state;
++    }
++  }
++
+   char *ret = NULL;
+   if (env_val != NULL) {
+     ret = env_val;
+@@ -175,6 +207,10 @@
+   } else if (idx == kXDGRuntimeDir) {
+     // Special-case: stdpath('run') is defined at startup.
+     ret = vim_gettempdir();
++    char *socket_dir = nvim_port_socket_dir(ret);
++    if (socket_dir != NULL) {
++      return socket_dir;
++    }
+     if (ret == NULL) {
+       ret = "/tmp/";
+     }
