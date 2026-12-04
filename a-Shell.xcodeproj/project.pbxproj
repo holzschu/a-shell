@@ -25,6 +25,9 @@
 		188B14A9B070A4E709C1A447 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		1C7B8B3BAEF7289AACBD231D /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		210223C3B93B2D495C96B792 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		7C2300000000000000000002 /* Credentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2300000000000000000001 /* Credentials.swift */; };
+		7C2300000000000000000003 /* Credentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2300000000000000000001 /* Credentials.swift */; };
+		7C2300000000000000000004 /* Credentials.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7C2300000000000000000001 /* Credentials.swift */; };
 		2200010030F7400000000001 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2200010030F7400000000003 /* PhotosUI.framework */; };
 		2200010030F7400000000002 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2200010030F7400000000003 /* PhotosUI.framework */; };
 		2200010030F7400000000004 /* PhotosUI.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2200010030F7400000000003 /* PhotosUI.framework */; };
@@ -2324,6 +2327,7 @@
 		6340626F325A4F91A38BF63C /* Localizable.xcstrings */ = {isa = PBXFileReference; lastKnownFileType = text.json.xcstrings; path = Localizable.xcstrings; sourceTree = "<group>"; };
 		070AE9F6D58955EE5B3B2FB9 /* Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Worker.swift; path = "$(DERIVED_FILE_DIR)/Worker.swift"; sourceTree = "<absolute>"; };
 		0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShellWorkers/Worker.xcconfig; sourceTree = SOURCE_ROOT; };
+		7C2300000000000000000001 /* Credentials.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Credentials.swift; sourceTree = "<group>"; };
 		0D42108A37D6DADFD0F492BE /* ExecuteLongCommandIntent.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExecuteLongCommandIntent.swift; sourceTree = "<group>"; };
 		11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/RemotePane.m; sourceTree = SOURCE_ROOT; };
 		11189940A2AF26A6542BDEB0 /* codex/home.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = codex/home.m; sourceTree = SOURCE_ROOT; };
@@ -3571,6 +3575,7 @@
 				22B1B83322CBC53700F7C452 /* a-Shell.entitlements */,
 				22984EED22C93DBC00069497 /* AppDelegate.swift */,
 				22D23117231940B2005B0C12 /* ExtraCommands.swift */,
+				7C2300000000000000000001 /* Credentials.swift */,
 				A59100000000000000000004 /* Relay.swift */,
 				610000000000000000000010 /* Themes */,
 				610000000000000000000001 /* TerminalTheme.swift */,
@@ -5608,6 +5613,7 @@
 			files = (
 				D8F1C3A27B5E4E0C9A61B2F4 /* ExecuteLongCommandIntent.swift in Sources */,
 				224A903B2ADD0999006DB9CC /* ExtraCommands.swift in Sources */,
+				7C2300000000000000000002 /* Credentials.swift in Sources */,
 				535000000000000000000002 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000002 /* TerminalTheme.swift in Sources */,
 				620000000000000000000002 /* TerminalPrompt.swift in Sources */,
@@ -5642,6 +5648,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				22D23118231940B3005B0C12 /* ExtraCommands.swift in Sources */,
+				7C2300000000000000000003 /* Credentials.swift in Sources */,
 				535000000000000000000003 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000004 /* TerminalTheme.swift in Sources */,
 				620000000000000000000004 /* TerminalPrompt.swift in Sources */,
@@ -5681,6 +5688,7 @@
 				601A00000000000000000001 /* ShellWorkers/HostPane.m in Sources */,
 				7A025EB47CCEBDAA7E49CB3E /* ShellWorkers/Host.swift in Sources */,
 				229D2477257931E4004A78AC /* ExtraCommands.swift in Sources */,
+				7C2300000000000000000004 /* Credentials.swift in Sources */,
 				535000000000000000000004 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000003 /* TerminalTheme.swift in Sources */,
 				620000000000000000000003 /* TerminalPrompt.swift in Sources */,
