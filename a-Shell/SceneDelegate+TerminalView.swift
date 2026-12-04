@@ -1427,7 +1427,7 @@ extension SceneDelegate {
             commandBeforeCursor = ""
             commandAfterCursor = ""
             printPrompt()
-        case carriageReturn:
+        case carriageReturn, "\n":
             if (autocompleteRunning) {
                 // validate current suggestion
                 // overwrite suggestion in default color
@@ -1619,9 +1619,9 @@ extension SceneDelegate {
                 // control-delete (on screen keyboard) is mapped to alt-delete
                 if (myData[0] == 0x7f) {
                     myData.insert(27, at: 0) // escape + 0x7f
-                } else if (myData[0] > 96) { // control + a-z
+                } else if (myData[0] >= 97 && myData[0] <= 122) { // control + a-z
                     myData[0] -= 96
-                } else if (myData[0] > 64) { // control + A-Z
+                } else if (myData[0] >= 64 && myData[0] <= 95) { // control + @..._ (including A-Z)
                     myData[0] -= 64
                 }
                 NSLog("control-character: \(myData)")
