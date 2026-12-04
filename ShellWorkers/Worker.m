@@ -223,6 +223,38 @@ __attribute__((used, visibility("default"))) int ashell_worker_host_interrupt(vo
 __attribute__((used, visibility("default"))) int ashell_worker_resize(void *job, unsigned cols, unsigned rows) { return ashell_worker_host_resize(job, cols, rows); }
 __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *job) { return ashell_worker_host_interrupt(job); }
 
+// Foundation and ios_system may spell the same host path with or without /private.
+static NSString *worker_container_path(NSString *path) {
+    return [path hasPrefix:@"/private/var/"] ? [path substringFromIndex:8] : path;
+}
+
+static void worker_storage_environment(NSMutableArray<NSString *> *environment, NSURL *documentsURL) {
+    // The worker has a write grant for Documents, not the host's Library.
+    // Replace only the built-in defaults; keep distinct inherited overrides.
+    NSString *library = [documentsURL.URLByDeletingLastPathComponent.path stringByAppendingPathComponent:@"Library"];
+    NSArray<NSArray<NSString *> *> *paths = @[
+        @[@"XDG_CONFIG_HOME", @"Preferences", @".config"],
+        @[@"XDG_DATA_HOME", @"", @".local/share"],
+        @[@"XDG_STATE_HOME", @"", @".local/state"],
+        @[@"XDG_CACHE_HOME", @"Caches", @".cache"],
+        @[@"PYTHONPYCACHEPREFIX", @"__pycache__", @".cache/python"],
+    ];
+    for (NSArray<NSString *> *path in paths) {
+        NSString *prefix = [path[0] stringByAppendingString:@"="];
+        NSString *stock = worker_container_path(path[1].length ? [library stringByAppendingPathComponent:path[1]] : library);
+        NSString *replacement = [prefix stringByAppendingString:[documentsURL.path stringByAppendingPathComponent:path[2]]];
+        BOOL inherited = NO;
+        for (NSUInteger i = 0; i < environment.count; i++) {
+            NSString *entry = environment[i];
+            if (![entry hasPrefix:prefix]) continue;
+            inherited = YES;
+            NSString *value = worker_container_path([entry substringFromIndex:prefix.length]);
+            if ([value isEqualToString:stock]) environment[i] = replacement;
+        }
+        if (!inherited) [environment addObject:replacement];
+    }
+}
+
 @interface PaneService : NSObject <AShellPaneWire>
 @end
 
@@ -288,6 +320,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
             ![value hasPrefix:@"ASHELL_WORKER_PID="] && ![value hasPrefix:@"ASHELL_WORKER_ROOT_PID="] &&
             ![value hasPrefix:@"ASHELL_IOS_PTY="] && ![value hasPrefix:@"LC_CTYPE="] &&
             ![value hasPrefix:@"ASHELL_IOS_SOCKET_INPUT="]) [environment addObject:value];
+    worker_storage_environment(environment, documentsURL);
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
     // A home-root bookmark can resolve relative to the extension's own home.
     // Documents retains the host path; nested spawns need that same host HOME.

@@ -118,6 +118,7 @@ native() {
   apply_patch "$cache/neovim-0.12.6" attached-workers.patch
   apply_patch "$cache/neovim-0.12.6" terminal.patch
   apply_patch "$cache/neovim-0.12.6" loader-cache.patch
+  apply_patch "$cache/neovim-0.12.6" paths.patch
   nice -n 15 cmake -S "$cache/neovim-0.12.6" -B "$cache/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/simulator.cmake" -DCMAKE_OSX_SYSROOT="$sdk_name" -DCMAKE_PREFIX_PATH="$cache/deps/usr" -DNLUA0_HOST_PRG="$cache/host/lib/libnlua0.so" -DLUA_GEN_PRG="$host_luajit" -DLUA_PRG="$host_luajit" -DENABLE_LIBINTL=OFF -DENABLE_LTO=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DHAVE_BE64TOH=OFF -DHAVE_BE64TOH_FUNC=OFF -DCMAKE_C_FLAGS="-Dexit=nvim_port_exit -Dfork=nvim_port_fork -fvisibility=hidden -include $here/stdio.h" -DCMAKE_BUILD_TYPE=Release
   nice -n 15 cmake --build "$cache/build" --target libnvim -j4
   echo _nvim_port_run >"$cache/exports.txt"
