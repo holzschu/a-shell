@@ -85,7 +85,7 @@ Neovim 0.12.6 can encode the full source path into a cache filename longer than 
 
 ### Worker state and RPC paths
 
-To check worker startup paths in the app, copy `paths.lua` and a fresh `sample.txt` to a writable directory and run `nvim --headless -u paths.lua sample.txt` from a Herdr pane in that directory. Require `NVIM_PATHS_PASS` and exit 0. The probe edits the file, checks swap, undo, ShaDa and the log, and sends a MessagePack request through the default Unix socket.
+To check worker startup paths in the app, copy `paths.lua` and a fresh `sample.txt` to a writable directory and run `nvim --headless -u paths.lua sample.txt` from a Herdr pane in that directory. Require `NVIM_PATHS_PASS` and exit 0. The probe edits the file, checks swap, undo, ShaDa and the log, and sends a MessagePack request through the default Unix socket. The worker supplies the state directory; `paths.patch` only shortens the default socket path. To check the shared worker defaults with Python and `lg2`, copy `tests/worker-xdg.sh` into a fresh fixture directory in a disposable Mini app container and run `dash worker-xdg.sh` from a Herdr pane there.
 
 ## Rollback
 
