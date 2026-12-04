@@ -58,7 +58,7 @@ apply_patch() {
 }
 
 native() {
-  local tool ios_frameworks host_sdk
+  local tool ios_frameworks host_sdk host_luajit host_arch
   host_sdk=$(xcrun --sdk macosx --show-sdk-path)
   ios_frameworks=${NVIM_IOS_FRAMEWORKS:?Set NVIM_IOS_FRAMEWORKS to the worker-capable ios_system framework directory}
   [[ $ios_frameworks = /* ]] || ios_frameworks=$PWD/$ios_frameworks
@@ -76,14 +76,28 @@ native() {
   fetch https://github.com/luajit/luajit/archive/fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac.tar.gz luajit e60cd2f3057aa39d33d1c895a20087ab54494d9a1ca45aa488ff0378af42df48 luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac
   local lj=$cache/luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac
   apply_patch "$lj" luajit.patch
+  # nlua0 is loaded by the host LuaJIT, which can differ from CMake under Rosetta.
+  host_luajit=$(command -v luajit)
+  host_arch=$("$host_luajit" -E -e 'io.write(jit.arch)')
+  case "$host_arch" in
+    arm64) ;;
+    x64) host_arch=x86_64 ;;
+    *) echo "Unsupported host LuaJIT architecture: $host_arch" >&2; return 1 ;;
+  esac
   nice -n 15 make -C "$lj/src" -j4 libluajit.a "HOST_CC=clang -isysroot $host_sdk" TARGET_SYS=iOS BUILDMODE=static "CC=clang -target $target -isysroot $sdk" "TARGET_FLAGS=-DLUAJIT_DISABLE_JIT -Dexit=nvim_port_exit -include $here/stdio.h"
   mkdir -p "$cache/deps/usr/include/luajit-2.1" "$cache/deps/usr/lib"
   cp "$lj/src/libluajit.a" "$cache/deps/usr/lib/libluajit-5.1.a"
   cp "$lj"/src/lua.h "$lj"/src/lauxlib.h "$lj"/src/lualib.h "$lj"/src/luaconf.h "$lj"/src/luajit.h "$cache/deps/usr/include/luajit-2.1/"
   # Configuring even the host-only nlua0 target requires the editor's dependencies.
-  SDKROOT="$host_sdk" nice -n 15 cmake -S "$cache/neovim-0.12.6/cmake.deps" -B "$cache/host-deps" -G Ninja -DUSE_BUNDLED_TS_PARSERS=OFF
-  SDKROOT="$host_sdk" nice -n 15 cmake --build "$cache/host-deps" -j4
-  nice -n 15 cmake -S "$cache/neovim-0.12.6" -B "$cache/host" -G Ninja -DCMAKE_OSX_SYSROOT="$host_sdk" -DDEPS_PREFIX="$cache/host-deps/usr" -DENABLE_LIBINTL=OFF -DCMAKE_BUILD_TYPE=Release
+  SDKROOT="$host_sdk" nice -n 15 cmake -S "$cache/neovim-0.12.6/cmake.deps" -B "$cache/host-deps" -G Ninja \
+    -DCMAKE_OSX_ARCHITECTURES="$host_arch" -DUSE_BUNDLED_TS_PARSERS=OFF \
+    -DDEPS_CMAKE_CACHE_ARGS="-DCMAKE_OSX_ARCHITECTURES:STRING=$host_arch"
+  # The bundled LuaJIT uses Make instead of a nested CMake configure.
+  SDKROOT="$host_sdk" HOST_CFLAGS="-arch $host_arch" HOST_LDFLAGS="-arch $host_arch" \
+    TARGET_FLAGS="-arch $host_arch" nice -n 15 cmake --build "$cache/host-deps" -j4
+  nice -n 15 cmake -S "$cache/neovim-0.12.6" -B "$cache/host" -G Ninja \
+    -DCMAKE_OSX_SYSROOT="$host_sdk" -DCMAKE_OSX_ARCHITECTURES="$host_arch" \
+    -DLUA_PRG="$host_luajit" -DDEPS_PREFIX="$cache/host-deps/usr" -DENABLE_LIBINTL=OFF -DCMAKE_BUILD_TYPE=Release
   nice -n 15 cmake --build "$cache/host" --target nlua0 -j4
   apply_patch "$cache/neovim-0.12.6" parsers.patch
   nice -n 15 cmake -S "$cache/neovim-0.12.6/cmake.deps" -B "$cache/deps" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/simulator.cmake" -DCMAKE_OSX_SYSROOT="$sdk_name" -DUSE_BUNDLED_LUAJIT=OFF -DUSE_BUNDLED_LUA=OFF -DUSE_BUNDLED_TS_PARSERS=ON -DLUAJIT_INCLUDE_DIR="$cache/deps/usr/include/luajit-2.1" -DLUAJIT_LIBRARY="$cache/deps/usr/lib/libluajit-5.1.a"
@@ -104,7 +118,7 @@ native() {
   apply_patch "$cache/neovim-0.12.6" attached-workers.patch
   apply_patch "$cache/neovim-0.12.6" terminal.patch
   apply_patch "$cache/neovim-0.12.6" loader-cache.patch
-  nice -n 15 cmake -S "$cache/neovim-0.12.6" -B "$cache/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/simulator.cmake" -DCMAKE_OSX_SYSROOT="$sdk_name" -DCMAKE_PREFIX_PATH="$cache/deps/usr" -DNLUA0_HOST_PRG="$cache/host/lib/libnlua0.so" -DLUA_GEN_PRG="$(command -v luajit)" -DLUA_PRG="$(command -v luajit)" -DENABLE_LIBINTL=OFF -DENABLE_LTO=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DHAVE_BE64TOH=OFF -DHAVE_BE64TOH_FUNC=OFF -DCMAKE_C_FLAGS="-Dexit=nvim_port_exit -Dfork=nvim_port_fork -fvisibility=hidden -include $here/stdio.h" -DCMAKE_BUILD_TYPE=Release
+  nice -n 15 cmake -S "$cache/neovim-0.12.6" -B "$cache/build" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/simulator.cmake" -DCMAKE_OSX_SYSROOT="$sdk_name" -DCMAKE_PREFIX_PATH="$cache/deps/usr" -DNLUA0_HOST_PRG="$cache/host/lib/libnlua0.so" -DLUA_GEN_PRG="$host_luajit" -DLUA_PRG="$host_luajit" -DENABLE_LIBINTL=OFF -DENABLE_LTO=OFF -DCMAKE_MACOSX_BUNDLE=OFF -DHAVE_BE64TOH=OFF -DHAVE_BE64TOH_FUNC=OFF -DCMAKE_C_FLAGS="-Dexit=nvim_port_exit -Dfork=nvim_port_fork -fvisibility=hidden -include $here/stdio.h" -DCMAKE_BUILD_TYPE=Release
   nice -n 15 cmake --build "$cache/build" --target libnvim -j4
   echo _nvim_port_run >"$cache/exports.txt"
   local parsers=() lang
