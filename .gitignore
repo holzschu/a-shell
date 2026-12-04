@@ -83,6 +83,9 @@ Configuration.xcconfig
 # Windows host / relay local secrets and certs (never commit real tokens)
 scripts/windows-host/secrets.env
 scripts/windows-host/.secrets.env
+scripts/windows-host/host.relay.token
+scripts/windows-host/.host-relay-token
+scripts/windows-host/host.relay.json
 scripts/windows-host/**/*.pem
 scripts/windows-host/**/*.pfx
 scripts/windows-host/**/*.p12

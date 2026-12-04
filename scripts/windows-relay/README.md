@@ -11,7 +11,7 @@ Run a-Shell commands from a Windows PC over the local network using the built-in
 
 This is **not** an interactive SSH session. Each call posts one command line and returns JSON (`stdout`, `stderr`, `status`).
 
-For **local Windows** task names (`demo` / `json-demo` / …) or a dual `-Target Local|Phone` CLI, see [`../windows-host/README.md`](../windows-host/README.md).
+For **local Windows** task names (`demo` / `json-demo` / …), dual `-Target Local|Phone`, or a **loopback** `POST /run` listener (`Start-HostRelay.ps1`), see [`../windows-host/README.md`](../windows-host/README.md).
 
 ## Paths on device (`$HOME` / tilde)
 

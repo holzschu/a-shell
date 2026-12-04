@@ -1,0 +1,12 @@
+{
+  "description": "Example defaults for scripts/windows-host/Start-HostRelay.ps1 (documentation only).",
+  "bind": "127.0.0.1",
+  "port": 8767,
+  "allowLan": false,
+  "token": "<set HOST_RELAY_TOKEN or pass -Token; never commit real tokens>",
+  "notes": [
+    "HTTP loopback by default (not HTTPS). Phone relay stays HTTPS+mTLS.",
+    "LAN requires explicit -AllowLan and usually -BindAddress 0.0.0.0.",
+    "Contract: POST /run, X-Token, optional X-Cwd → JSON {stdout,stderr,status}."
+  ]
+}
