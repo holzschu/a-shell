@@ -272,6 +272,12 @@ Map checklist cũ: mục secrets / `.secrets.env` → **Giai đoạn 7**.
 
 Giữ queued / tách khỏi checklist đóng Tier A. Chỉ mở khi bạn yêu cầu nghiệm thu relay E2E.
 
+**Pitfalls (device acceptance):**
+
+- `relay` là **builtin** a-Shell — không chạy trong `sh` (`relay: not found`). `Enable-AShellRelayLan.sh` chỉ ghi Documents `.relay.json`; gõ `relay on` / `relay status` trên prompt tương tác.
+- `$HOME` đôi khi ngoài Documents → đừng ghi `~/.relay.json` mù quáng; `cd` Documents, dùng path tương đối.
+- Windows: **`-HostAddress`** (không `-HostIp`); `Test-NetConnection <IP> -Port 8765` trước Invoke; token OCR dễ nhầm `0`↔`O`; Files ẩn dotfile → `cp .relay-cert.pem enable/relay-cert.pem` rồi Share.
+
 ---
 
 ## Checklist nhanh (map giai đoạn)

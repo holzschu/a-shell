@@ -101,5 +101,8 @@ Một số session ash báo `.: command not found`. **Bỏ qua** — dùng `sh .
 
 - **Giai đoạn 6 (Shortcuts):** Execute Command → `run-task json-demo`, **Keep Open** tắt → **pass** = một dòng JSON sạch
 - **Giai đoạn 7 (Secrets):** `cp ~/.secrets.env.example ~/.secrets.env` (khi `$HOME` = Documents) → cửa sổ mới / PATH → `run-task secrets-smoke`
-- **Giai đoạn 8 (Windows Relay):** workstream **tách riêng** — không cần để đóng Tier A
+- **Giai đoạn 8 (Windows Relay):** workstream **tách riêng** — không cần để đóng Tier A. Toolkit: [`../windows-relay/README.md`](../windows-relay/README.md).
+  - `Enable-AShellRelayLan.sh` **chỉ ghi** Documents `.relay.json` (`bind 0.0.0.0`, `mutualTLS false`) — **không** gọi builtin `relay` trong `sh` (`relay: not found`).
+  - Sau script, gõ tương tác: `relay on` / `relay status`.
+  - Windows: tham số **`-HostAddress`** (không `-HostIp`); `Test-NetConnection IP -Port 8765`; token dễ nhầm `0`/`O`; Files ẩn file `.` → đổi tên khi Share.
 - Chi tiết: [`README.md`](README.md)
