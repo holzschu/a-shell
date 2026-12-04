@@ -24,8 +24,9 @@ while [ $# -gt 0 ]; do
       ;;
     -h|--help)
       echo "Usage: sh Enable-AShellRelayLan.sh [--mutual-tls] [--port N]"
-      echo "Edits ~/Documents/.relay.json (HOME is Documents in a-Shell), sets bind=0.0.0.0,"
-      echo "then prints next steps. Does not start the listener; run: relay on"
+      echo "Edits Documents/.relay.json (tries \$HOME/.relay.json then \$HOME/Documents/.relay.json;"
+      echo "\$HOME is often already Documents — avoid ~/Documents/... without checking pwd/ls)."
+      echo "Sets bind=0.0.0.0, then prints next steps. Does not start the listener; run: relay on"
       exit 0
       ;;
     *)

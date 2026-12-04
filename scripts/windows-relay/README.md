@@ -11,11 +11,21 @@ Run a-Shell commands from a Windows PC over the local network using the built-in
 
 This is **not** an interactive SSH session. Each call posts one command line and returns JSON (`stdout`, `stderr`, `status`).
 
+## Paths on device (`$HOME` / tilde)
+
+On a-Shell, `$HOME` is often **already Documents**; some sessions use `$HOME` = `Application/<UUID>/` instead. Relay files (`.relay.json`, `.relay-cert.pem`) live at the **Documents root**.
+
+- Before `~/…`, run `pwd` / `ls` to confirm.
+- Do **not** use `~/Documents/…` when `$HOME` is already Documents (that becomes `Documents/Documents/…`).
+- Run the enable script from Documents (or pass a path you verified with `ls`).
+
 ## Quick start (Vietnamese)
 
 1. Cài **a-Shell** từ App Store trên iPhone; mở app.
-2. Chép `Enable-AShellRelayLan.sh` vào Documents của a-Shell (USB File Sharing / Apple Devices), rồi trong a-Shell:
+2. Chép `Enable-AShellRelayLan.sh` vào Documents của a-Shell (USB File Sharing / Apple Devices), rồi trong a-Shell (cwd = Documents):
    ```sh
+   pwd
+   ls Enable-AShellRelayLan.sh
    sh Enable-AShellRelayLan.sh
    relay on
    relay status
@@ -37,9 +47,11 @@ This is **not** an interactive SSH session. Each call posts one command line and
 
 ## 2. Enable LAN relay on the phone
 
-Copy `Enable-AShellRelayLan.sh` into a-Shell Documents, then:
+Copy `Enable-AShellRelayLan.sh` into a-Shell Documents, `cd` there if needed, then:
 
 ```sh
+pwd
+ls Enable-AShellRelayLan.sh .relay.json .relay-cert.pem 2>/dev/null
 sh Enable-AShellRelayLan.sh          # bind 0.0.0.0, mutualTLS false (easiest on Windows)
 # or, for mini:
 # sh Enable-AShellRelayLan.sh --port 8766
@@ -47,7 +59,7 @@ relay on
 relay status
 ```
 
-`Enable-AShellRelayLan.sh` only edits `.relay.json`. You must run `relay on` yourself.
+`Enable-AShellRelayLan.sh` only edits `.relay.json` under Documents (it tries `$HOME/.relay.json` then `$HOME/Documents/.relay.json`). You must run `relay on` yourself.
 
 Manual edit alternative: start with `relay status`, then set in `.relay.json`:
 
