@@ -6,13 +6,13 @@ The patch retains upstream solar calculations, reports, configuration and event 
 
 ## Build
 
-Install Rust 1.96.1 with `rustup toolchain install 1.96.1 --profile minimal`. Provide matching device and arm64 Simulator ios_system frameworks with `Headers/ios_system.h`, then run from the repository root:
+Install Rust 1.96.1 with `rustup toolchain install 1.96.1 --profile minimal`. Provide matching arm64 device and universal (arm64/x86_64) Simulator ios_system frameworks with `Headers/ios_system.h`, then run from the repository root:
 
 ```sh
 CARGO_BUILD_JOBS=2 nice -n 15 bash heliocron/build.sh xcframework DEVICE_FRAMEWORKS SIMULATOR_FRAMEWORKS
 ```
 
-The recipe adds the required Rust targets. Its output, `heliocron/heliocron.xcframework`, is ignored by Git. Inputs and intermediates use a temporary cache; set `HELIOCRON_BUILD_CACHE` to retain them elsewhere. `build.sh framework FRAMEWORKS device|simulator` builds one slice. Both slices target arm64 and iOS 14. The project embeds the framework in both full a-Shell and a-Shell mini and registers `heliocron` with a Dash lookup placeholder.
+The recipe adds the required Rust targets. Its output, `heliocron/heliocron.xcframework`, is ignored by Git. Inputs and intermediates use a temporary cache; set `HELIOCRON_BUILD_CACHE` to retain them elsewhere. `build.sh framework FRAMEWORKS device|simulator [arm64|x86_64]` builds one slice (arm64 by default). The slices target iOS 14; x86_64 is Simulator-only. The project embeds the framework in both full a-Shell and a-Shell mini and registers `heliocron` with a Dash lookup placeholder.
 
 ## Use
 

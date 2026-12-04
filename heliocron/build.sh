@@ -29,38 +29,44 @@ prepare() {
 
 framework() {
   local frameworks=${1:?Matching Frameworks directory required} platform=${2:?device or simulator required}
-  local target sdk_name triple mach_platform sdk output
-  case $platform in
-  device)
+  local target sdk_name triple mach_platform sdk output rustc
+  local arch=${3:-arm64}
+  case $platform:$arch in
+  device:arm64)
     target=aarch64-apple-ios
     sdk_name=iphoneos
     triple=arm64-apple-ios14.0
     mach_platform=IOS
     ;;
-  simulator)
+  simulator:arm64|simulator:x86_64)
     target=aarch64-apple-ios-sim
+    if [[ $arch == x86_64 ]]; then
+      target=x86_64-apple-ios
+    fi
     sdk_name=iphonesimulator
-    triple=arm64-apple-ios14.0-simulator
+    triple=$arch-apple-ios14.0-simulator
     mach_platform=IOSSIMULATOR
     ;;
   *)
-    echo 'Expected device or simulator' >&2
+    echo 'Expected arm64 device or arm64/x86_64 simulator' >&2
     return 2
     ;;
   esac
   [[ -f $frameworks/ios_system.framework/ios_system ]]
-  xcrun vtool -show-build "$frameworks/ios_system.framework/ios_system" | grep -E "platform +$mach_platform$" >/dev/null
+  xcrun lipo "$frameworks/ios_system.framework/ios_system" -verify_arch "$arch"
+  xcrun vtool -arch "$arch" -show-build "$frameworks/ios_system.framework/ios_system" | grep -E "platform +$mach_platform$" >/dev/null
   prepare
-  cargo +1.96.1 --version >/dev/null || {
+  rustup run 1.96.1 cargo --version >/dev/null || {
     echo 'Rust 1.96.1 is missing; run: rustup toolchain install 1.96.1 --profile minimal' >&2
     return 1
   }
+  rustc=$(rustup which --toolchain 1.96.1 rustc)
   rustup target add --toolchain 1.96.1 "$target"
-  (cd "$source" && CARGO_TARGET_DIR="$cache/target" \
+  (cd "$source" && CARGO_TARGET_DIR="$cache/target" RUSTC="$rustc" \
     CARGO_PROFILE_RELEASE_DEBUG=0 IPHONEOS_DEPLOYMENT_TARGET=14.0 \
-    cargo +1.96.1 build --locked --release --target "$target" --lib)
+    rustup run 1.96.1 cargo build --locked --release --target "$target" --lib)
   sdk=$(xcrun --sdk "$sdk_name" --show-sdk-path)
-  output=$cache/$platform/heliocron.framework
+  output=$cache/$platform-$arch/heliocron.framework
   mkdir -p "$output"
   xcrun --sdk "$sdk_name" clang -target "$triple" -isysroot "$sdk" \
     -Wall -Wextra -Werror -I "$frameworks/ios_system.framework/Headers" \
@@ -88,17 +94,23 @@ PLIST
 }
 
 case ${1:-} in
-framework) framework "${2:?Frameworks directory required}" "${3:?device or simulator required}" ;;
+framework) framework "${2:?Frameworks directory required}" "${3:?device or simulator required}" "${4:-arm64}" ;;
 xcframework)
   framework "${2:?Device Frameworks directory required}" device
-  framework "${3:?Simulator Frameworks directory required}" simulator
+  framework "${3:?Simulator Frameworks directory required}" simulator arm64
+  framework "$3" simulator x86_64
+  simulator=$cache/simulator/heliocron.framework
+  mkdir -p "$simulator"
+  cp "$cache/simulator-arm64/heliocron.framework/"{Info.plist,LICENSE-MIT,LICENSE-APACHE} "$simulator/"
+  xcrun lipo -create "$cache/simulator-arm64/heliocron.framework/heliocron" \
+    "$cache/simulator-x86_64/heliocron.framework/heliocron" -output "$simulator/heliocron"
   # Replace only this recipe's generated output.
   rm -rf "$here/heliocron.xcframework"
-  xcodebuild -create-xcframework -framework "$cache/device/heliocron.framework" \
-    -framework "$cache/simulator/heliocron.framework" -output "$here/heliocron.xcframework"
+  xcodebuild -create-xcframework -framework "$cache/device-arm64/heliocron.framework" \
+    -framework "$simulator" -output "$here/heliocron.xcframework"
   ;;
 *)
-  echo 'Usage: build.sh framework FRAMEWORKS device|simulator | xcframework DEVICE_FRAMEWORKS SIMULATOR_FRAMEWORKS' >&2
+  echo 'Usage: build.sh framework FRAMEWORKS device|simulator [arm64|x86_64] | xcframework DEVICE_FRAMEWORKS SIMULATOR_FRAMEWORKS' >&2
   exit 2
   ;;
 esac
