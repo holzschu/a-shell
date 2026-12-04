@@ -1,0 +1,66 @@
+# WebView process regression
+
+Build the two plain Preview 1 controls and the process fixture:
+
+```sh
+wasm-tools parse tests/process-api/control.wat -o control.wasm
+wasm-tools parse tests/process-api/exit-three.wat -o exit-three.wasm
+wasm-tools parse tests/process-api/spawn-wait.wat -o spawn-wait.wasm
+```
+
+Copy the three modules, `check.sh` and a GNU `env` WASM payload built for `ashell_v1` into a fresh a-Shell Mini `Documents/process-check` directory. Name the GNU payload `gnu-env.wasm`. Use Mini with the isolated shell workers and an `ios_system` build that keeps a worker PID reserved until reap. In the app terminal, enter:
+
+```sh
+cd ~/Documents/process-check
+dash check.sh
+```
+
+The script saves stdout, stderr and exit status for each invocation. The plain WASI controls check stdout first and explicit exit 3 without a diagnostic last. The spawn fixture checks the encoded status of a Dash child that exits 7. GNU `env` must set a variable in another Dash child and return that child's exit 7. Both checks require exactly `process-worker-ok` on stdout and empty stderr. The script writes `0` to `result` only after all checks pass. On a shared Mac, verify that the app's `WasmServerPort` is free before launching it.
+
+To exercise the browser scripts off-device with a simulated host reply, run `node tests/process-api/webview-mailbox.cjs APP_BUNDLE spawn-wait.wasm`. The unpacked app supplies the Wasmer dependencies. This test checks that a late legacy reply cannot complete a process request and that a prompt error wakes the worker with an empty reply. It does not exercise the WebKit delegate or launch a worker.
+
+## Pipe and popen regression
+
+Compile `pipe-spawn.wat` and `pipe-io.wat` with `wasm-tools parse`. The first fixture aliases a pipe writer, redirects a Dash worker's stdout through it, and verifies the byte, EOF and encoded child exit status. The second checks binary I/O and `EPIPE` when the read end is closed. Run `dash pipe-check.sh` in a fresh Mini Documents subdirectory with `control.wasm`, `pipe-spawn.wasm`, `pipe-io.wasm` and `popen.wasm`. The pipe output pointer follows the C ABI: zero is `NULL` and returns `EFAULT`. Closing a child stdio slot without replacing it in the spawn actions returns `ENOTSUP`. If the guest already closed a stdio slot and the actions do not replace it, spawn returns `EBADF`.
+
+To build `popen.wasm`, use WASI SDK 34 and the [a-Shell process overlay at `fe39003b`](https://github.com/demrom/a-shell/tree/fe39003b48c2b9deac0048326d0be76a4e957c03/wasm-process). The overlay is not part of this change. Set `OVERLAY` to that checkout's `wasm-process` directory:
+
+```sh
+"$WASI_SDK_PATH/bin/clang" -O2 -std=c17 -Wall -Wextra -Werror \
+    -I "$OVERLAY/include" tests/process-api/popen.c "$OVERLAY/process.c" -o popen.wasm
+```
+
+The shell script verifies the direct ABI and overlay paths separately. To check the descriptor and spawn action requests with simulated WebKit replies, run `node tests/process-api/webview-mailbox.cjs --pipe APP_BUNDLE pipe-spawn.wasm`, replacing `APP_BUNDLE` with the path to a Mini app bundle.
+
+## Tracked worker admission
+
+On a disposable booted arm64 iOS Simulator, run the broker fixture against one built PID-safe `ios_system.framework`. The headers directory must contain `ios_spawn.h` and `ios_system/ios_system.h`. The product directory contains the Simulator framework. Pass an unmodified immediate-spawn checkout as `BASE` and this checkout as `CANDIDATE`.
+
+```sh
+bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_HEADERS" \
+    "$IOS_SYSTEM_PRODUCT_DIR" "$BASE" "$CANDIDATE" "$RECEIPTS"
+```
+
+The fixture drives the broker and worker over real Foundation XPC, using the real pane runner and duplicate output streams. It substitutes worker allocation, retirement, observer callbacks, and worker termination in fault rows. Both revisions must run the legacy command. The baseline lacks tracked admission; the candidate must admit a request once, retain the real completion after a dropped final reply, and refuse invalid descriptors or a mismatched peer. `tracked-signal` checks that the broker rejects a prepared or foreign lease and accepts SIGTERM and signal 0 on a committed lease. `death-unobserved-status` requires a SIGKILL fallback after confirmed death without a kernel status. `death-after-signal` requires a pending wait after transport loss, then a SIGTERM fallback after confirmed death. `observed-death-after-signal` requires a supplied raw SIGKILL to take precedence over the acknowledged SIGTERM. `death-pending-signal` holds the worker's reply and checks that a status-less wait stays pending without blocking. `death-lost-signal-reply` drops that reply by invalidating the worker connection; without a received acknowledgment, the fallback is SIGKILL. A signal-0 probe returns `EPIPE` after transport loss or observation expiry. After a terminal status, a second reap returns `ECHILD`. An observation deadline without confirmed death remains a transport error and never supplies a wait status. This fixture does not start a bundled worker extension or exercise kernel exit observation.
+
+For the worker endpoint regression, pass the composed prerequisite checkout as `BASE`, the worker endpoint checkout as `CANDIDATE`, and append `--worker-endpoints`. A second XPC connection must not copy the terminal descriptors or request a pause, even with the correct request ID. The owning connection can copy the descriptors only before commit. A non-terminal pane must report `ENOTTY` instead of succeeding without descriptors. A prepared worker and a committed native command must refuse a pause. To exercise a real indexed guest, pass `--indexed-pause BASE_FRAMEWORK CANDIDATE_FRAMEWORK IMAGE CHECKPOINT`. The candidate app must be used on both sides. The fixture holds guest entry until the owning XPC connection requests STOP, then waits for a real WASI checkpoint before checking that no output is readable. CONT must allow the guest to write its byte and report its original exit status. The wrapper without hooks exits 83; the candidate prints `process-indexed-guest-pause-ok`. This mode does not exercise Dash or the broker wait-event API.
+
+For broker job events, pass `--indexed-broker-jobs COMMAND_FRAMEWORK IMAGE CHECKPOINT` with the same checkpoint-enabled framework on both sides. The baseline exits 82 on broker STOP. The candidate must distinguish a STOP request from a parked guest, reject waits on nonchildren, allow nonconsuming reads, and deliver STOP and CONT once each. The resumed guest must still write its byte and exit 110. Use `--indexed-broker-resume COMMAND_FRAMEWORK IMAGE CHECKPOINT` to compare against a broker that supports STOP but reports stale STOP after CONT. It tests a peeked but unconsumed stop and a stop never observed by the broker. Neither mode exercises shell signal translation or WebView panels.
+
+For logical root terminal registration, pass `--logical-root`. The original pane lacks the worker terminal callback and exits 80. The candidate parks the root before dispatch, reads attributes on its input, mutates them, observes the change on its output, and rejects both an unrelated pipe and a known pane descriptor sent over a different connection. Legacy nonterminal spawn and group control must still pass. This mode does not use an installed extension or test keyboard line editing.
+
+Pass `--command-terminal` to check the native command terminal callback over real Foundation XPC. The baseline exits 84. With redirected stdin, terminal operations use an authenticated live stdout or stderr stream; with neither output attached they return `-ENOTTY`. The fixture checks that a live terminal stdin alone is refused, that unregistered output pipes are refused by the broker, that `EFAULT` and `EINVAL` from the terminal operation are returned, and that attribute changes reach the terminal. It also checks that a byte pending on redirected stdin is still readable after every operation, `EPIPE` after the reader closes, and denial on a foreign connection. This does not test the WasmKit or WebView consumer.
+
+For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
+
+## Opt-in indexed Dash worker
+
+The indexed broker accepts an `ASA1` continuation only if the embedded WasmKitCommand framework provides all three AOT entries: `ashell_wasm_aot_prepare_indexed_fork`, `ashell_wasm_aot_release_indexed_fork`, and `wasm_aot_with_indexed_process_grant`. The adapter validates the held image and the full continuation before worker commit. Without the adapter, the worker rejects `ASA1` without attempting interpreter restore. The command catalogue is unchanged. Non-`ASA1` checkpoints still use WasmKit. Indexed panes regenerate `PWD` and `ROWS` from the child pane rather than adding duplicate entries from its parent's environment.
+
+`check-broker-simulator.sh ... --aot-host COMMAND_FRAMEWORK` exercises a host command through the real `ios_system` entry. The AOT parent opens no root preopen and sends the exact checkpoint and descriptors to the existing tracked worker. The fixture verifies the child's one-byte output and exit status 37, empty stderr, and success of the parent shell. The worker dylib is local to this Simulator process so it cannot accidentally satisfy the host's global sender lookup. Only ExtensionKit allocation and retirement are substituted; this row does not measure device lifecycle.
+
+`--indexed-pid` checks that the sender obtains the reserved PID before committing. The fixture substitutes a failed reply to the former post-commit PID query; the child must still produce its pipe byte and be reaped exactly once.
+
+`--aot-host-null` uses the opt-in Dash image and a WasmKitCommand framework with the fixed-device runtime companion. Pass the host sender without the null-device callback as the base. The foreground invocation starts an asynchronous Dash child, reads its output, and reaps status 37 with empty stderr. `--aot-indexed` also checks that the broker denies an unleased caller, rejects extra open flags, and grants only plain read, write, or read-write access to `/dev/null` through the existing worker lease. No path comes from the guest on this broker request.
+
+In a disposable test app with `wasm-aot` enabled, run `dash aot-dash-fork.sh` in a fresh Documents subdirectory. Require exit 0, a positive child ID with status 37, pipe output `P`, and a separate admission receipt from a fresh ExtensionKit worker. The script alone cannot distinguish a real worker from a host fixture that returns a synthetic child ID.
