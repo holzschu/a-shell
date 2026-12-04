@@ -175,27 +175,51 @@ fi
 exec "$(xcrun --sdk macosx --find clang)" "$@"
 BASH
 
+# Exercise both LuaJIT architectures without requiring Rosetta. Code generation
+# loads nlua0 into this interpreter, not into CMake or the parent shell.
+cat >"$fixture/host-tools/luajit" <<'BASH'
+#!/bin/bash
+printf '%s' "$LUAJIT_ARCH"
+BASH
+
 # Replace the expensive external CMake build with a local dependency fixture.
 # The host configure has no Luv by default and resolves the supplied prefix.
 cat >"$fixture/host-tools/cmake" <<'BASH'
 #!/bin/bash
 set -euo pipefail
+case "$LUAJIT_ARCH" in
+  arm64) expected_arch=arm64 ;;
+  x64) expected_arch=x86_64 ;;
+esac
 case "$1:$2" in
   -S:*/cmake.deps)
     test "$SDKROOT" = "$(xcrun --sdk macosx --show-sdk-path)"
+    for arg; do
+      case "$arg" in
+        -DCMAKE_OSX_ARCHITECTURES=*) deps_arch=${arg#*=} ;;
+        -DDEPS_CMAKE_CACHE_ARGS=-DCMAKE_OSX_ARCHITECTURES:STRING=*) lpeg_arch=${arg##*=} ;;
+      esac
+    done
+    test "${deps_arch:-}" = "$expected_arch" || { echo 'Host deps architecture did not match LuaJIT' >&2; exit 1; }
+    test "${lpeg_arch:-}" = "$expected_arch" || { echo 'ExternalProject architecture did not match LuaJIT' >&2; exit 1; }
     mkdir -p "$4"
     touch "$4/host-deps-configured"
     ;;
   --build:*/host-deps)
     test -f "$2/host-deps-configured"
+    test "$HOST_CFLAGS:$HOST_LDFLAGS:$TARGET_FLAGS" = "-arch $expected_arch:-arch $expected_arch:-arch $expected_arch"
     mkdir -p "$2/usr/lib" "$2/usr/include"
     touch "$2/usr/lib/libluv.a" "$2/usr/include/luv.h"
     ;;
   -S:*)
     prefix=
     for arg; do
-      case "$arg" in -DDEPS_PREFIX=*) prefix=${arg#*=} ;; esac
+      case "$arg" in
+        -DDEPS_PREFIX=*) prefix=${arg#*=} ;;
+        -DCMAKE_OSX_ARCHITECTURES=*) host_arch=${arg#*=} ;;
+      esac
     done
+    test "${host_arch:-}" = "$expected_arch" || { echo 'Host module architecture did not match LuaJIT' >&2; exit 1; }
     if [[ -z $prefix || ! -f $prefix/lib/libluv.a || ! -f $prefix/include/luv.h ]]; then
       echo 'Could NOT find Luv (missing: LUV_LIBRARY LUV_INCLUDE_DIR)' >&2
       exit 1
@@ -211,21 +235,24 @@ case "$1:$2" in
   *) exit 2 ;;
 esac
 BASH
-chmod +x "$fixture/host-tools/clang" "$fixture/host-tools/cmake"
+chmod +x "$fixture/host-tools/clang" "$fixture/host-tools/cmake" "$fixture/host-tools/luajit"
 failures=0
-for implicit_sdk in yes no; do
-  host_cache="$fixture/host-cache-$implicit_sdk"
+for lua_arch in arm64 x64; do
+  implicit_sdk=no
+  [[ $lua_arch != arm64 ]] || implicit_sdk=yes
+  host_cache="$fixture/host-cache-$lua_arch"
   mkdir "$host_cache"
   cp -R "$fixture/host-sources/." "$host_cache"
   touch "$host_cache/source.tar.gz" "$host_cache/luajit.tar.gz"
   status=0
   /usr/bin/env -i HOME="$fixture/home" PATH="$fixture/host-tools:$fixture/tools:/usr/bin:/bin:/usr/sbin:/sbin" \
-    IMPLICIT_HOST_SDK="$implicit_sdk" NVIM_IOS_CACHE="$host_cache" \
+    IMPLICIT_HOST_SDK="$implicit_sdk" LUAJIT_ARCH="$lua_arch" CMAKE_OSX_ARCHITECTURES=unexpected \
+    NVIM_IOS_CACHE="$host_cache" \
     NVIM_IOS_SDK=iphoneos NVIM_IOS_ARCH=arm64 NVIM_IOS_FRAMEWORKS="$fixture/sdk" \
     /bin/bash "$repo/utils/a-shell/neovim-port/build.sh" native >"$fixture/log" 2>&1 || status=$?
   if [[ $status != 42 ]] || ! grep -Fxq 'host compiler works' "$fixture/log" ||
     ! grep -Fxq 'Host nlua0 fixture reached' "$fixture/log"; then
-    printf 'Expected host compilation and nlua0 with an implicit SDK of %s (exit %s).\n' "$implicit_sdk" "$status" >&2
+    printf 'Expected host compilation and nlua0 for LuaJIT %s (implicit SDK %s, exit %s).\n' "$lua_arch" "$implicit_sdk" "$status" >&2
     cat "$fixture/log" >&2
     failures=1
   fi
