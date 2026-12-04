@@ -80,6 +80,18 @@ fastlane/test_output
 
 Configuration.xcconfig
 
+# Windows host / relay local secrets and certs (never commit real tokens)
+scripts/windows-host/secrets.env
+scripts/windows-host/.secrets.env
+scripts/windows-host/**/*.pem
+scripts/windows-host/**/*.pfx
+scripts/windows-host/**/*.p12
+scripts/windows-relay/.relay-cert.pem
+scripts/windows-relay/.relay-identity.p12
+scripts/windows-relay/*-key.pem
+scripts/windows-relay/client-cert.pem
+scripts/windows-relay/client-key.pem
+
 # Locally built Codex and Herdr XCFrameworks
 /codex/codex.xcframework/
 /Herdr/Herdr.xcframework/
