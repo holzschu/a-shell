@@ -48,51 +48,72 @@ search() {
 	fi
 }
 
+installPackage() {
+	echo Downloading "$1"
+	# Keep the recipe basename as seen by the script, separate from packageList.
+	case $1 in ''|.|..|*/*) return 1 ;; esac
+	installer=$pkgTemp/recipes/$1
+	recipeStatus=0
+	"$APPDIR/bin/curl" -fLsS "$server/packages/$1" -o "$installer" &&
+		"$APPDIR/bin/sh" "$installer" || recipeStatus=1
+	"$APPDIR/bin/rm" -f "$installer" || return 1
+	installer=
+	[ "$recipeStatus" -eq 0 ] || return 1
+	echo Done
+}
+
 install() {
-	for name in $@
+	# A tmux worker can write to its own TMPDIR, not to the host's ~/tmp.
+	pkgTemp=${TMPDIR:-$HOME/tmp}/ashell-pkg.$$
+	# A killed process may leave a staging directory behind.
+	while ! "$APPDIR/bin/mkdir" -m 700 "$pkgTemp" 2>/dev/null
+	do
+		if [ ! -e "$pkgTemp" ]
+		then
+			printf 'pkg: cannot create staging directory %s\n' "$pkgTemp" >&2
+			return 1
+		fi
+		pkgTemp=$pkgTemp.next
+	done
+	installer=
+	trap '[ -z "$installer" ] || "$APPDIR/bin/rm" -f "$installer"; "$APPDIR/bin/rm" -f "$pkgTemp/packageList"; "$APPDIR/bin/rmdir" "$pkgTemp/recipes" "$pkgTemp"' 0
+	trap 'exit 1' HUP INT TERM
+	"$APPDIR/bin/mkdir" "$pkgTemp/recipes" || return 1
+	status=0
+	for name in "$@"
 	do
 		if [ $# -ge 2 ]
 		then
-			echo Processing $name
+			echo Processing "$name"
 		fi
-		$APPDIR/bin/curl -L $server/list --silent | $APPDIR/bin/grep ^$name > ~/tmp/packageList
-		length=`wc -l < ~/tmp/packageList`
-		if [ $length -eq 0 ]
+		"$APPDIR/bin/curl" -L "$server/list" --silent | "$APPDIR/bin/grep" "^$name" > "$pkgTemp/packageList"
+		length=$(wc -l < "$pkgTemp/packageList")
+		if [ "$length" -eq 0 ]
 		then
-			echo Package $name not found
-		elif [ $length -eq 1 ]
+			echo Package "$name" not found
+		elif [ "$length" -eq 1 ]
 		then
-			packageName=`cat ~/tmp/packageList`
-			echo Downloading $packageName
-			$APPDIR/bin/curl -L $server/packages/$packageName -o ~/tmp/$packageName --silent
-			$APPDIR/bin/chmod +x ~/tmp/$packageName
-			$APPDIR/bin/sh ~/tmp/$packageName
-			$APPDIR/bin/rm ~/tmp/$packageName
-			echo Done
+			packageName=$(cat "$pkgTemp/packageList")
+			installPackage "$packageName" || status=1
 		else
 			packageFound=0
-			for packageName in `cat ~/tmp/packageList`
+			for packageName in $(cat "$pkgTemp/packageList")
 			do
-				if [ $packageName = $name ]
+				if [ "$packageName" = "$name" ]
 				then
-					echo Downloading $packageName
-					$APPDIR/bin/curl -L $server/packages/$packageName -o ~/tmp/$packageName --silent
-					$APPDIR/bin/chmod +x ~/tmp/$packageName
-					$APPDIR/bin/sh ~/tmp/$packageName
-					$APPDIR/bin/rm ~/tmp/$packageName
+					installPackage "$packageName" || status=1
 					packageFound=1
-					echo Done
 					break
 				fi
 			done
-			if [ $packageFound -eq 0 ]
+			if [ "$packageFound" -eq 0 ]
 			then
-				echo Package name $name unclear. Did you mean:
-				$APPDIR/bin/cat ~/tmp/packageList
+				echo Package name "$name" unclear. Did you mean:
+				"$APPDIR/bin/cat" "$pkgTemp/packageList"
 			fi
 		fi
-		$APPDIR/bin/rm ~/tmp/packageList
 	done
+	return "$status"
 }
 
 remove() {

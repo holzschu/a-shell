@@ -2,7 +2,14 @@
 set -eu
 
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)
-pkg=${1:-$repo/Resources/bin/pkg}
+if [ $# -eq 0 ]; then
+	# a-Shell and a-Shell mini bundle separate copies of pkg.
+	for script in "$repo/Resources/bin/pkg" "$repo/Resources_mini/bin/pkg"; do
+		sh "$0" "$script"
+	done
+	exit 0
+fi
+pkg=$1
 scratch=$(mktemp -d "${TMPDIR:-/tmp}/ashell-pkg-test.XXXXXX")
 cd "$scratch"
 trap 'rm -f app/bin/curl app/bin/grep app/bin/mkdir app/bin/rmdir app/bin/sh app/bin/rm app/bin/cat catalog/list catalog/packages/sg catalog/packages/sg-extra home/installed; rmdir app/bin app catalog/packages catalog home worker "$scratch"' 0
