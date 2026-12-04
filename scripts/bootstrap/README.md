@@ -9,7 +9,8 @@ Turn **full a-Shell** into a reproducible automation station: bookmarks, `pkg`/`
 - [holzschu/a-shell](https://github.com/holzschu/a-shell) / this fork  
 - [holzschu/a-Shell-commands](https://github.com/holzschu/a-Shell-commands) (`pkg`)  
 - [holzschu/ios_system](https://github.com/holzschu/ios_system)  
-- Optional Windows remote (**separate workstream**): [`../windows-relay/README.md`](../windows-relay/README.md)
+- Optional Windows remote (**G8 relay**): [`../windows-relay/README.md`](../windows-relay/README.md)  
+- Optional Windows **local** run-task (+ dual Local|Phone): [`../windows-host/README.md`](../windows-host/README.md)
 
 > Cloud/CI cannot install the iOS app. Run these steps **on the iPhone/iPad**.
 
