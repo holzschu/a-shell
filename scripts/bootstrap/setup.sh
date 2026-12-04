@@ -16,7 +16,7 @@
 
 set -u
 
-BOOTSTRAP_VERSION=1.1.0
+BOOTSTRAP_VERSION=1.2.0
 DOCS="${HOME:-$HOME}"
 # a-Shell remaps HOME → Documents; also accept explicit Documents.
 case "$DOCS" in
@@ -122,6 +122,8 @@ write_secrets_example() {
   fi
   cat > "$example" <<'EOF'
 # Copy to ~/.secrets.env and fill in values. Loaded by .profile.
+# Never commit ~/.secrets.env or paste tokens into Shortcuts.
+# export TELEGRAM_TOKEN="..."
 # export OPENAI_API_KEY="..."
 # export GITHUB_TOKEN="..."
 # export RELAY_TOKEN="..."
@@ -131,7 +133,7 @@ EOF
 
 install_helper_scripts() {
   root=$(detect_root)
-  for name in healthcheck.sh run-task.sh echo-json-demo.py install-wasm.sh; do
+  for name in healthcheck.sh run-task.sh echo-json-demo.py secrets-smoke.py install-wasm.sh; do
     src=""
     if [ -n "$root" ] && [ -f "$root/$name" ]; then
       src="$root/$name"
@@ -146,7 +148,7 @@ install_helper_scripts() {
         healthcheck.sh) cp "$BIN_DIR/$name" "$BIN_DIR/healthcheck"; chmod +x "$BIN_DIR/healthcheck" 2>/dev/null || true ;;
         run-task.sh) cp "$BIN_DIR/$name" "$BIN_DIR/run-task"; chmod +x "$BIN_DIR/run-task" 2>/dev/null || true ;;
         install-wasm.sh) cp "$BIN_DIR/$name" "$BIN_DIR/install-wasm"; chmod +x "$BIN_DIR/install-wasm" 2>/dev/null || true ;;
-        echo-json-demo.py)
+        echo-json-demo.py|secrets-smoke.py)
           chmod +x "$BIN_DIR/$name" 2>/dev/null || true
           ;;
       esac
@@ -326,7 +328,8 @@ phase1_hints() {
    → then:  bookmark   and optionally:  renamemark <id> workspace
 3) iOS Settings → a-Shell → allow Local Network if using relay/API on LAN.
 4) Open Shortcuts → add action "Execute Command" (a-Shell) and confirm it appears.
-5) Optional Windows remote: see scripts/windows-relay/README.md
+5) Windows Relay (Giai đoạn 8) is a separate workstream — see scripts/windows-relay/README.md
+   (not required to close Tier A / phases 6–7).
 
 EOF
 }

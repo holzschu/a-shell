@@ -3,6 +3,7 @@
 # Usage (Shortcuts Execute Command, Keep Open off / silent):
 #   run-task demo
 #   run-task json-demo
+#   run-task secrets-smoke
 #   run-task health
 #   run-task wasm-list
 #   run-task sh 'echo hello'
@@ -45,6 +46,22 @@ case "$task" in
       printf '%s\n' "$line"
     else
       printf '%s\n' '{"ok":false,"error":"no json line from echo-json-demo"}'
+      exit 1
+    fi
+    ;;
+  secrets-smoke)
+    # Presence-only JSON for known secret keys; never print values.
+    out=""
+    if [ -x "$HOME/bin/secrets-smoke.py" ] || [ -f "$HOME/bin/secrets-smoke.py" ]; then
+      out=$(python3 "$HOME/bin/secrets-smoke.py" "$@" 2>/dev/null) || out=""
+    else
+      out=$(emit_json '{"ok":false,"error":"secrets-smoke.py missing; run setup.sh"}' 2>/dev/null) || out=""
+    fi
+    line=$(printf '%s\n' "$out" | grep '^{' | tail -n 1)
+    if [ -n "$line" ]; then
+      printf '%s\n' "$line"
+    else
+      printf '%s\n' '{"ok":false,"error":"no json line from secrets-smoke"}'
       exit 1
     fi
     ;;
@@ -95,7 +112,7 @@ case "$task" in
     ;;
   *)
     printf '%s\n' "unknown task: $task" >&2
-    printf '%s\n' "usage: run-task demo|json-demo|health|wasm-list|clipboard|sh <cmd>" >&2
+    printf '%s\n' "usage: run-task demo|json-demo|secrets-smoke|health|wasm-list|clipboard|sh <cmd>" >&2
     exit 2
     ;;
 esac

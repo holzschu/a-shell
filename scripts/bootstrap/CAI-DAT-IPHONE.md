@@ -9,9 +9,9 @@ Trong a-Shell, `$HOME` đã trỏ tới thư mục **Documents** của app.
 - Dùng: `~/bootstrap/scripts` (ví dụ `cd ~/bootstrap/scripts` rồi `sh setup.sh`)
 - **Không** dùng: `~/Documents/bootstrap/...` (sẽ thành Documents/Documents/…)
 
-Gói `ashell-bootstrap-kit.zip` chứa 6 file ở **gốc ZIP** (không có thư mục con):
+Gói `ashell-bootstrap-kit.zip` chứa các file ở **gốc ZIP** (không có thư mục con):
 
-`setup.sh`, `healthcheck.sh`, `run-task.sh`, `echo-json-demo.py`, `install-wasm.sh`, `packages.conf`
+`setup.sh`, `healthcheck.sh`, `run-task.sh`, `echo-json-demo.py`, `secrets-smoke.py`, `install-wasm.sh`, `packages.conf`
 
 Giải nén chúng vào `~/bootstrap/scripts` trước khi chạy.
 
@@ -88,6 +88,8 @@ sh healthcheck.sh
 
 ## Sau khi cài
 
-- Chạy lại kiểm tra: `cd ~/bootstrap/scripts && sh healthcheck.sh`
-- Shortcut JSON demo: `sh run-task.sh json-demo`
-- Chi tiết phase / biến môi trường: xem [`README.md`](README.md)
+- Chạy lại kiểm tra: `cd ~/bootstrap/scripts && sh healthcheck.sh` → dòng cuối `READY`
+- **Giai đoạn 6 (Shortcuts):** phím tắt mới → Execute Command → `run-task json-demo`, **Keep Open** tắt → Show Result / Quick Look → **pass** = đúng một dòng JSON sạch
+- **Giai đoạn 7 (Secrets):** `cp ~/.secrets.env.example ~/.secrets.env` → thêm `export TELEGRAM_TOKEN="..."` → `. ~/.profile` → `run-task secrets-smoke` → JSON `keys.*.true/false` **không** in giá trị token
+- **Giai đoạn 8 (Windows Relay):** workstream **tách riêng** (`scripts/windows-relay`) — không cần để đóng Tier A
+- Chi tiết phase / checklist: xem [`README.md`](README.md)
