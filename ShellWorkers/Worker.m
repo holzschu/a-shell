@@ -262,7 +262,7 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     void *_pane;
     NSMutableArray<NSURL *> *_directories;
 }
-- (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+- (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (_pane) { reply(EBUSY, nil, nil, getpid()); return; }
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
@@ -308,6 +308,18 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     int capabilityError = check_documents_write(documentsURL, probe);
     NSLog(@"Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
     if (capabilityError) { [self releasePane]; reply(capabilityError, nil, nil, getpid()); return; }
+    // Folders behind ~name bookmarks; a stale one must not block the shell.
+    for (id bookmark in bookmarks) {
+        if (![bookmark isKindOfClass:NSData.class]) continue;
+        NSError *failure = nil;
+        BOOL stale = NO;
+        NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
+            options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
+            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        if (scoped) [_directories addObject:url];
+        NSLog(@"Shell worker bookmarked folder: url=%@ stale=%d scoped=%d error=%@", url.path, stale, scoped, failure);
+    }
     // ios_system globals are private to this extension. The adapter keeps its
     // original dedicated pthread and stream ownership/cleanup barrier.
     NSString *temporaryDirectory = NSTemporaryDirectory();
