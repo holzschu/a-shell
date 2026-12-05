@@ -253,6 +253,14 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
         }
         if (!inherited) [environment addObject:replacement];
     }
+    // Neovim runs inside the app and exports its default log path under Library;
+    // drop that value so a worker's Neovim logs under the remapped XDG_STATE_HOME.
+    NSString *log = worker_container_path([library stringByAppendingPathComponent:@"nvim/nvim.log"]);
+    for (NSUInteger i = environment.count; i > 0; i--) {
+        NSString *entry = environment[i - 1];
+        if ([entry hasPrefix:@"NVIM_LOG_FILE="] && [worker_container_path([entry substringFromIndex:14]) isEqualToString:log])
+            [environment removeObjectAtIndex:i - 1];
+    }
 }
 
 @interface PaneService : NSObject <AShellPaneWire>
