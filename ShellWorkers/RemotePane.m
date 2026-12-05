@@ -183,6 +183,22 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             NSLog(@"Shell pane directory bookmark failed: %@", bookmarkFailure);
             return [bookmarkFailure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)bookmarkFailure.code : EIO;
         }
+        // ios_system expands ~name before the command reaches the worker, so
+        // ~cloud/file arrives as a path outside HOME and cwd. Grant the host's
+        // bookmarked folders as well; skip any that cannot be bookmarked now.
+        NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+        NSDictionary *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"bookmarkNames"];
+        for (id value in [NSSet setWithArray:names.allValues ?: @[]]) {
+            if (![value isKindOfClass:NSString.class]) continue;
+            NSURL *url = [NSURL fileURLWithPath:value isDirectory:YES];
+            NSString *path = url.path.stringByResolvingSymlinksInPath;
+            if ([path isEqualToString:container] || [path hasPrefix:containerPrefix]) continue;
+            if ([url startAccessingSecurityScopedResource]) [pane.directories addObject:url];
+            NSError *failure = nil;
+            NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&failure];
+            if (bookmark) [bookmarks addObject:bookmark];
+            else NSLog(@"Shell pane bookmarked folder skipped: url=%@ error=%@", path, failure);
+        }
         // A real create/read/unlink in this host-owned disposable directory proves
         // the worker capability; bookmark resolution or access(W_OK) alone does not.
         NSString *template = [documentsURL.path stringByAppendingPathComponent:@".ashell-pane-access.XXXXXX"];
@@ -224,7 +240,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         BOOL separate = options->separate_stderr != 0;
         int secretFd = ashell_pane_secret_input_fd(options);
         NSFileHandle *secretInput = secretFd < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:secretFd closeOnDealloc:NO];
-        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
+        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
             ashell_extension_observe(pane.connection, pid);
             error = code;
             if (!code && (!handle || (separate && !errorHandle))) error = EPROTO;
