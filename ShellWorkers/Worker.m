@@ -1,6 +1,7 @@
 #import "PaneWire.h"
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "WorkerLog.h"
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -275,7 +276,7 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
     spawnBroker = [connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) {
-        NSLog(@"Shell worker spawn broker disconnected: %@", failure);
+        os_log_error(ashell_worker_log(), "Shell worker spawn broker disconnected: %{public}@", failure);
     }];
     if (!cwd || !home || !documents || !probe) { reply(EINVAL, nil, nil, getpid()); return; }
     // Resolve the host's ephemeral grants explicitly and retain them for this
@@ -285,7 +286,7 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     NSURL *documentsURL = nil;
     NSMutableArray<NSURL *> *resolved = [NSMutableArray array];
     unsigned index = 0;
-    NSLog(@"Shell worker sandbox: real_pid=%d own_home=%@", getpid(), NSHomeDirectory());
+    os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
     for (NSData *bookmark in @[home, documents, cwd]) {
         NSError *failure = nil;
         BOOL stale = NO;
@@ -293,14 +294,14 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
             options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
             relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
         if (!url) {
-            NSLog(@"Shell worker directory bookmark failed: %@", failure);
+            os_log_error(ashell_worker_log(), "Shell worker directory bookmark failed: %{public}@", failure);
             [self releasePane];
             reply([failure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)failure.code : EIO, nil, nil, getpid());
             return;
         }
         BOOL scoped = [url startAccessingSecurityScopedResource];
         if (scoped) [_directories addObject:url];
-        NSLog(@"Shell worker directory: index=%u url=%@ stale=%d scoped=%d", index, url.path, stale, scoped);
+        os_log_debug(ashell_worker_log(), "Shell worker directory: index=%u url=%{public}@ stale=%d scoped=%d", index, url.path, stale, scoped);
         [resolved addObject:url];
         if (index == 1) documentsURL = url;
         index++;
@@ -309,12 +310,12 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     int readError = 0;
     for (NSURL *url in resolved) {
         int code = check_directory(url);
-        NSLog(@"Shell worker directory capability: url=%@ read_error=%d", url.path, code);
+        os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
     }
     if (readError) { [self releasePane]; reply(readError, nil, nil, getpid()); return; }
     int capabilityError = check_documents_write(documentsURL, probe);
-    NSLog(@"Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
+    os_log_debug(ashell_worker_log(), "Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
     if (capabilityError) { [self releasePane]; reply(capabilityError, nil, nil, getpid()); return; }
     // Folders behind ~name bookmarks; a stale one must not block the shell.
     for (id bookmark in bookmarks) {
@@ -326,7 +327,7 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
             relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
         BOOL scoped = [url startAccessingSecurityScopedResource];
         if (scoped) [_directories addObject:url];
-        NSLog(@"Shell worker bookmarked folder: url=%@ stale=%d scoped=%d error=%@", url.path, stale, scoped, failure);
+        os_log_debug(ashell_worker_log(), "Shell worker bookmarked folder: url=%{public}@ stale=%d scoped=%d error=%{public}@", url.path, stale, scoped, failure);
     }
     // ios_system globals are private to this extension. The adapter keeps its
     // original dedicated pthread and stream ownership/cleanup barrier.
@@ -385,7 +386,7 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     // Match stock SceneDelegate before libedit decodes Unicode or measures it.
     const char *locale = setlocale(LC_CTYPE, "UTF-8");
     if (!locale) { [self releasePane]; reply(EINVAL, nil, nil, getpid()); return; }
-    NSLog(@"Shell worker locale: real_pid=%d ctype=%s", getpid(), locale);
+    os_log_debug(ashell_worker_log(), "Shell worker locale: real_pid=%d ctype=%{public}s", getpid(), locale);
     const char **values = calloc(env.count + 1, sizeof(char *));
     if (!values) { [self releasePane]; reply(ENOMEM, nil, nil, getpid()); return; }
     for (NSUInteger i = 0; i < env.count; i++) values[i] = env[i].UTF8String;
