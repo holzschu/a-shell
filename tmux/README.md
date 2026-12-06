@@ -42,7 +42,9 @@ dash /absolute/path/to/phone-check.sh "$HOME/Documents/tmux-qualification-UNIQUE
 
 `socket-check.sh /absolute/unused/long-prefix` checks long sockets, stale-socket restart, command aliases and socket selection. The prefix must exceed 104 bytes and permit worker socket access. The labelled case uses a unique name in the App Group default directory; the unsuffixed cases use an owned `TMUX_TMPDIR`. Neither touches the user's default server. Successful completion removes its test files.
 
-Use an owned directory and exclusive access to the worker pool. Bound the invocation externally; a failed assertion can leave its test server alive. Expected markers are `TMUX_ACCEPTANCE_PASS` and `TMUX_PHONE_CHECK_PASS`.
+`pane-input-check.sh /absolute/new/directory` types into a pane through `send-keys`: a line read by `head` must be echoed and edited by Backspace, and Ctrl-C must stop `sleep 30`, both when sent while it runs and when sent right behind its command line. The directory must not exist yet.
+
+Use an owned directory and exclusive access to the worker pool. Bound the invocation externally; a failed assertion can leave its test server alive. Expected markers are `TMUX_ACCEPTANCE_PASS`, `TMUX_PHONE_CHECK_PASS` and `TMUX_PANE_INPUT_PASS`.
 
 ## Runtime boundaries
 
