@@ -1,0 +1,300 @@
+{
+  "sourceLanguage" : "en",
+  "strings" : {
+    "" : {
+
+    },
+    "a-Shell navigator" : {
+
+    },
+    "Another long command is already running. Try again when it finishes." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Une autre commande de longue durée est en cours. Réessayez lorsqu’elle sera terminée."
+          }
+        }
+      }
+    },
+    "Arrows: flick to move once, keep holding to repeat" : {
+
+    },
+    "Certificates" : {
+
+    },
+    "Change in ~/Documents/.relay.json" : {
+
+    },
+    "Change in ~/Documents/.ssh/sshd_config" : {
+
+    },
+    "Clients" : {
+
+    },
+    "Command" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Commande"
+          }
+        }
+      }
+    },
+    "Command execution was cancelled." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "L’exécution de la commande a été annulée."
+          }
+        }
+      }
+    },
+    "Command exited with status %d." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La commande s’est terminée avec le code de sortie %d."
+          }
+        }
+      }
+    },
+    "Command output exceeds 8 MiB. Write large results to a file instead." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "La sortie de la commande dépasse 8 Mio. Enregistrez les résultats volumineux dans un fichier."
+          }
+        }
+      }
+    },
+    "Connect to this shell with ssh from the same network. Needs an authorized key." : {
+
+    },
+    "Connected clients will be disconnected." : {
+
+    },
+    "Connection details" : {
+
+    },
+    "Continue After Error" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Continuer après une erreur"
+          }
+        }
+      }
+    },
+    "Copy .relay-cert.pem from this app's Documents to the client over USB or another trusted channel. Keep client.key on the client." : {
+
+    },
+    "Copy .relay-client-ca.der to this app's Documents, then run relay off and relay on. This replaces the trusted client CA; clients signed by the previous CA will no longer connect." : {
+
+    },
+    "Copy the client's public key line into ~/Documents/.ssh/authorized_keys on this device, then set the permissions above. Keep the private key on the client. Tap an address above to copy its ssh command." : {
+
+    },
+    "Could not access file %@." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’accéder au fichier « %@ »."
+          }
+        }
+      }
+    },
+    "Could not create file %@: %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le fichier « %@ » : %@"
+          }
+        }
+      }
+    },
+    "Could not create file from data %@: %@" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible de créer le fichier « %@ » à partir des données : %@"
+          }
+        }
+      }
+    },
+    "Could not get permission to access file %@." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Impossible d’obtenir l’autorisation d’accéder au fichier « %@ »."
+          }
+        }
+      }
+    },
+    "Enter a command to execute." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Saisissez une commande à exécuter."
+          }
+        }
+      }
+    },
+    "Execute ${command}" : {
+      "comment" : "Keep ${command}. Shortcuts replaces it with the editable command field.",
+      "extractionState" : "manual",
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exécuter ${command}"
+          }
+        }
+      }
+    },
+    "Execute Long Command" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exécuter une commande de longue durée"
+          }
+        }
+      }
+    },
+    "Extra keys: tab, control, escape, paste and the four arrows" : {
+
+    },
+    "File %@ already exists." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » existe déjà."
+          }
+        }
+      }
+    },
+    "File %@ not found error" : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » est introuvable."
+          }
+        }
+      }
+    },
+    "File %@ successfully created." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le fichier « %@ » a été créé."
+          }
+        }
+      }
+    },
+    "For a new client, run these commands in an empty folder on the client. Tap each command to copy it." : {
+
+    },
+    "How to connect" : {
+
+    },
+    "Last seen " : {
+
+    },
+    "Mac access: change bind to 0.0.0.0 or :: in the config and run relay on." : {
+
+    },
+    "No clients connected" : {
+
+    },
+    "No filename provided." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Aucun nom de fichier n’a été indiqué."
+          }
+        }
+      }
+    },
+    "Off" : {
+
+    },
+    "Off, token only" : {
+
+    },
+    "On the client: cat ~/.ssh/id_ed25519.pub" : {
+
+    },
+    "On the same Wi-Fi, use the Wi-Fi address." : {
+
+    },
+    "On this device: chmod 700 ~/Documents/.ssh; chmod 600 ~/Documents/.ssh/authorized_keys" : {
+
+    },
+    "relay on | off | status | tokens" : {
+
+    },
+    "Remote access is off" : {
+
+    },
+    "Required" : {
+
+    },
+    "Run a command" : {
+
+    },
+    "Run a noninteractive command with extended background runtime. Output is returned when it finishes. iOS may cancel work that does not report progress. Scripts can report real progress with the progress command, without adding progress text to the returned output. Cancellation takes effect between commands; the current command may continue until it finishes." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Exécute une commande non interactive avec une durée d’exécution prolongée en arrière-plan. La sortie est renvoyée à la fin de la commande. iOS peut annuler une tâche qui ne signale pas sa progression. Les scripts peuvent signaler leur progression avec la commande progress, sans ajouter de texte à la sortie renvoyée. L’annulation prend effet entre deux commandes. La commande en cours peut continuer jusqu’à la fin."
+          }
+        }
+      }
+    },
+    "Run shell commands over HTTPS. Needs a token and, by default, a client certificate (mTLS)." : {
+
+    },
+    "Run these from the client. Type a command, press Return, then wait for its output. Tap an example to copy the full curl request." : {
+
+    },
+    "Terminal commands" : {
+
+    },
+    "The Shortcuts shared directory is unavailable." : {
+      "localizations" : {
+        "fr" : {
+          "stringUnit" : {
+            "state" : "translated",
+            "value" : "Le dossier partagé de Raccourcis est indisponible."
+          }
+        }
+      }
+    },
+    "The VPN address works when both devices use the same VPN and it allows connections between devices, such as Tailscale or WireGuard." : {
+
+    },
+    "Use left-edge-swipe to go back, right-edge-swipe to go forward" : {
+
+    },
+    "Use the client.pem and client.key already enrolled for this Relay." : {
+
+    }
+  },
+  "version" : "1.0"
+}
