@@ -258,8 +258,10 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                 else pane.errorOutput = errorHandle;
                 if (error && fd >= 0) { close(fd); fd = -1; }
             }
+            int nameLength;
+            const char *name = ashell_worker_command_name(command, &nameLength);
             os_log_info(ashell_worker_log(), "Shell extension spawn: command=%{public}.*s real_pid=%d error=%d startup_ms=%.3f",
-                ashell_worker_command_name_length(command), command, pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
+                nameLength, name, pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
         }];
         if (rmdir(pane.probeDirectory.fileSystemRepresentation) == 0) pane.probeDirectory = nil;
         if (!error && fd < 0) error = EPROTO;

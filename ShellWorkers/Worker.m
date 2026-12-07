@@ -12,6 +12,7 @@
 #include <signal.h>
 #undef kill
 #include <poll.h>
+#include <sys/sysctl.h>
 
 // ios_system discovers these stock host callbacks with dlsym. Each extension
 // owns one shell; its socket already carries input directly to the command.
@@ -267,12 +268,48 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
 @interface PaneService : NSObject <AShellPaneWire>
 @end
 
+// ASHELL_WORKER_WAIT_DEBUGGER=1 holds every new worker before its pane setup,
+// any other value only a worker whose command is that name, so a debugger
+// can attach by the logged PID before spawn: sets the pane up and run_pane
+// runs. The host waits for the spawn reply without a deadline; the cap keeps
+// a forgotten variable from hanging the pane.
+static const int debuggerWaitSeconds = 120;
+
+static BOOL being_debugged(void) {
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    return sysctl(name, 4, &info, &size, NULL, 0) == 0 && (info.kp_proc.p_flag & P_TRACED);
+}
+
+static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
+    NSString *const prefix = @"ASHELL_WORKER_WAIT_DEBUGGER=";
+    const char *wanted = NULL;
+    for (NSString *value in env)
+        if ([value hasPrefix:prefix]) wanted = [value substringFromIndex:prefix.length].UTF8String;
+    if (!wanted || !*wanted) return;
+    int length;
+    const char *name = ashell_worker_command_name(command.UTF8String, &length);
+    if (strcmp(wanted, "1") && (strlen(wanted) != (size_t)length || strncmp(wanted, name, length))) return;
+    os_log_error(ashell_worker_log(), "Shell worker waiting for debugger: identity=%{public}@ pid=%d command=%{public}.*s timeout_s=%d",
+        NSBundle.mainBundle.bundleIdentifier, getpid(), length, name, debuggerWaitSeconds);
+    for (int tick = 0; tick < debuggerWaitSeconds * 10; tick++) {
+        if (being_debugged()) {
+            os_log_info(ashell_worker_log(), "Shell worker debugger attached: pid=%d", getpid());
+            return;
+        }
+        usleep(100000);
+    }
+    os_log_error(ashell_worker_log(), "Shell worker debugger wait timed out: pid=%d timeout_s=%d", getpid(), debuggerWaitSeconds);
+}
+
 @implementation PaneService {
     void *_pane;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (_pane) { reply(EBUSY, nil, nil, getpid()); return; }
+    wait_for_debugger(command, env);
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellSpawnBrokerWire)];
     spawnBroker = [connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) {

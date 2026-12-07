@@ -513,8 +513,10 @@ static int socket_options(int fd) {
 static void *run_pane(void *cookie) {
     pane_job *job = cookie;
     @autoreleasepool {
+        int nameLength;
+        const char *name = ashell_worker_command_name(job->command, &nameLength);
         os_log_info(ashell_worker_log(), "Shell pane lifecycle: start key=%{public}s command=%{public}.*s cols=%u rows=%u",
-            job->key, ashell_worker_command_name_length(job->command), job->command, job->cols, job->rows);
+            job->key, nameLength, name, job->cols, job->rows);
         // This runner is new: no parent session or TLS streams are switched or overwritten.
         ios_switchSession(job->key);
         ios_setContext(job->key);

@@ -4,31 +4,43 @@ a-Shell mini runs some commands in ShellWorker extensions (`ShellWorkerA` to `Sh
 
 ## Why a breakpoint does not fire
 
-Each pane gets a new worker process. The host takes the first free identity in bundle order, usually `ShellWorkerA`, and kills the process with SIGKILL when the pane ends. Startup code (`-[PaneService spawn:…]`, `run_pane`, sandbox and directory setup in `Worker.m` and `NativePane.m`) runs within half a second of launch. So:
+Each pane gets a new worker process. The host takes the first free identity in bundle order, usually `ShellWorkerA`, and kills the process with SIGKILL when the pane ends. Startup code (`-[PaneService spawn:…]`, `run_pane`, sandbox and directory setup in `Worker.m` and `NativePane.m`) runs right after launch, before the host logs the worker's PID. So:
 
-- Attaching to a worker that is already running is too late for startup code. Its breakpoints resolve but never fire. Breakpoints in code that runs later in the same pane still fire, for example a command's `main` called from `ios_system`'s `run_function`.
+- Attaching to a worker after its pane has started is too late for startup code. Its breakpoints resolve but never fire. Breakpoints in code that runs later in the same pane still fire, for example a command's `main` called from `ios_system`'s `run_function`.
 - A process you attached to is gone after its pane closes. The next pane is a new process, possibly with a different identity.
-- File and line breakpoints need debug information built on this Mac. A downloaded or CI build points to the build machine's paths; use symbol breakpoints there (`breakpoint set -n run_pane`).
+- File and line breakpoints need debug information that matches the build. A downloaded or CI build records the build machine's source paths; if lldb cannot find your checkout, map it with `settings set target.source-map <build path> <checkout>`, or use symbol breakpoints (`breakpoint set -n run_pane`).
 
-## Attach before the worker starts
+## Attach before the pane starts
 
-1. Build and run the `a-Shell-mini` scheme from Xcode (Debug, signed with a development profile).
-2. In Settings > a-Shell mini, set "Shell workers" to 1 so every worker pane uses `ShellWorkerA`. Close panes that run in workers.
-3. In Xcode choose Debug > Attach to Process by PID or Name…, enter `ShellWorkerA` and click Attach. Xcode waits for the process to launch.
-4. Set breakpoints in `ShellWorkers/` sources or in the command's code.
-5. Run a worker command in a-Shell mini. Xcode attaches as the process launches, and the breakpoints fire once the worker's code is loaded.
+Set `ASHELL_WORKER_WAIT_DEBUGGER` in the shell, or in `.profile`, before running the command:
 
-The same from the command line on a Simulator:
+- `export ASHELL_WORKER_WAIT_DEBUGGER=1` holds every new worker.
+- `export ASHELL_WORKER_WAIT_DEBUGGER=sh` holds only a worker whose command is `sh`, for example one started from a script running in another worker.
 
-```sh
-lldb -o 'process attach --name ShellWorkerA --waitfor' \
-     -o 'breakpoint set -n run_pane' \
-     -o 'process continue'
+The variable only holds commands that already run in a worker, so add the command to `ASHELL_WORKER_COMMANDS` first (keep the entries already there). A held worker logs, at error level so it is always stored:
+
+```
+Shell worker waiting for debugger: identity=AsheKube.app.a-Shell-mini.ShellWorkerB pid=8580 command=sh timeout_s=120
 ```
 
-`--waitfor` takes the first process with that name on the Mac, so keep a-Shell running in only one Simulator while you use it.
+It waits inside `-[PaneService spawn:…]` before setting anything up, so breakpoints in the rest of `spawn:`, in `run_pane` and in the command stop; to stop at the first line of `spawn:`, attach by name as described below. The worker continues as soon as a debugger attaches, or after about two minutes without one. Then:
 
-The host logs which identity and PID each pane got (`Shell worker process: identity=… real_pid=…`), so you can also attach by PID while a pane is still open to break in code that has not run yet.
+1. Build and run the `a-Shell-mini` scheme from Xcode (signed with a development profile).
+2. In that app, set the variables (or keep them in `.profile`), run the command and find the waiting line in Console (search for `waiting for debugger`).
+3. In Xcode choose Debug > Attach to Process by PID or Name…, enter the PID and click Attach.
+4. Set breakpoints in `ShellWorkers/` sources or in the command's code, then continue.
+
+From the command line on a Simulator, read the PID from the newest line printed by `xcrun simctl spawn booted log show --last 1m --predicate 'eventMessage CONTAINS "waiting for debugger"'` (check its command name; a worker left alone for two minutes has already moved on), then:
+
+```sh
+lldb -p PID -o 'breakpoint set -n run_pane' -o 'process continue'
+```
+
+Unset the variable when you are done; otherwise each matching worker waits two minutes.
+
+Without the variable, attach by name before the worker launches: set Settings > a-Shell mini > "Shell workers" to 1 so every worker pane uses `ShellWorkerA`, close panes that run in workers, choose Debug > Attach to Process by PID or Name…, enter `ShellWorkerA` and click Attach. Xcode waits for the process to launch. On the command line that is `process attach --name ShellWorkerA --waitfor`, which takes the first process with that name on the Mac, so keep a-Shell running in only one Simulator while you use it.
+
+The host also logs which identity and PID each pane got (`Shell worker process: identity=… real_pid=…`) when the spawn reply arrives; `Shell extension spawn` gives that spawn's result.
 
 ## Logs
 
@@ -36,11 +48,11 @@ Workers and the host side of a worker pane log to subsystem `AsheKube.a-Shell`, 
 
 Levels:
 
-- Error: spawn, bookmark and extension launch failures. Always stored.
-- Info: pane lifecycle (spawn, start, ready, exit, release) and worker process launch and exit.
+- Error: directory bookmark, extension launch, pseudo-terminal and spawn broker failures, and a worker waiting for a debugger or giving up. Always stored.
+- Info: pane lifecycle (spawn, start, ready, exit, release), each spawn reply with the host's resulting error code, skipped bookmarked folders, an attached debugger, and worker process launch and exit.
 - Debug: sandbox, directory and capability details, terminal transport and resize.
 
-Info and debug messages are shown only while someone asks for them, so nothing needs to be rebuilt to turn them on.
+Debug messages are captured only while debug logging is enabled, for example while Console or `log stream --level debug` is collecting, so nothing needs to be rebuilt to see them. Info messages stay in memory for a while, so a `log collect` soon after a run usually has them.
 
 In Console.app, select the device or Simulator, choose Action > Include Info Messages and Include Debug Messages, click Start, and search for `subsystem:AsheKube.a-Shell category:ShellWorkers`. Add `process:ShellWorkerA` to see one worker.
 

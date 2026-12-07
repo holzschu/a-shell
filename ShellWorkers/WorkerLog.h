@@ -3,12 +3,15 @@
 
 #include <dispatch/dispatch.h>
 #include <os/log.h>
+#include <string.h>
 
 // One unified-log channel for both sides of a worker pane; see docs/debugging-workers.md.
 // Format paths, keys and command names with %{public}: on a device Console
-// shows other dynamic strings as <private>. Failures use os_log_error, pane
-// lifecycle os_log_info and per-directory details os_log_debug, so nothing
-// below the default level is stored until Console or `log` asks for it.
+// shows other dynamic strings as <private>. Directory bookmark, launch and pty
+// failures use os_log_error, pane lifecycle and spawn results os_log_info,
+// per-directory details os_log_debug. Debug messages are captured only while
+// debug logging is enabled (Console, `log stream --level debug`); info messages
+// stay in memory for a while.
 static inline os_log_t ashell_worker_log(void) {
     static os_log_t log;
     static dispatch_once_t once;
@@ -16,15 +19,18 @@ static inline os_log_t ashell_worker_log(void) {
     return log;
 }
 
-// Length of the command's first word for "%{public}.*s". An environment
-// assignment can carry a secret, so it logs as an empty name instead.
-static inline int ashell_worker_command_name_length(const char *command) {
-    int length = 0;
-    while (command && command[length] && command[length] != ' ' && command[length] != '\t') {
-        if (command[length] == '=') return 0;
-        length++;
+// The command's first word for "%{public}.*s", without the quotes and
+// backslash that bypass aliases ('\dash' arrives for dash). An environment
+// assignment can carry a secret, so it yields an empty name instead.
+static inline const char *ashell_worker_command_name(const char *command, int *length) {
+    *length = 0;
+    if (!command) return "";
+    while (*command == '\'' || *command == '"' || *command == '\\') command++;
+    while (command[*length] && !strchr(" \t'\"", command[*length])) {
+        if (command[*length] == '=') { *length = 0; break; }
+        (*length)++;
     }
-    return length;
+    return command;
 }
 
 #endif
