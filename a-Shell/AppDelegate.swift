@@ -243,6 +243,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // What color should the keyboard and system toolbar be? (screen: same mode as the screen itself)
         UserDefaults.standard.register(defaults: ["toolbar_color" : "screen"])
         UserDefaults.standard.register(defaults: ["screen_space" : "default"])
+        UserDefaults.standard.register(defaults: ["hide_status_bar" : false])
         UserDefaults.standard.register(defaults: ["restart_vim" : false])
         UserDefaults.standard.register(defaults: ["keep_content" : true])
         toolbarShouldBeShown = UserDefaults.standard.bool(forKey: "show_toolbar")
@@ -284,6 +285,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         replaceCommand("downloadFile", "downloadFile", true)
         replaceCommand("downloadFolder", "downloadFolder", true)
         replaceCommand("photos", "photos_main", true)
+        replaceCommand("ocr", "ocr_main", false)
         replaceCommand("hideKeyboard", "hideKeyboard", true)
         replaceCommand("hideToolbar", "hideToolbar", true)
         replaceCommand("showToolbar", "showToolbar", true)
@@ -336,6 +338,16 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         FileManager().changeCurrentDirectoryPath(documentsUrl.path)
         versionUpToDate = !versionNumberIncreased()
         appDependentPath = initializeCommandEnvironment(hostInfo: Bundle.main.infoDictionary!, resourcePath: Bundle.main.resourcePath!, documentsUrl: documentsUrl, libraryURL: libraryURL, groupURL: FileManager().containerURL(forSecurityApplicationGroupIdentifier: appGroupID))
+        #if HERDR_EMBEDDED
+        if #available(iOS 26.2, *),
+           let codex = Bundle.main.privateFrameworksURL?.appendingPathComponent("codex.framework/codex"),
+           FileManager.default.isReadableFile(atPath: codex.path) {
+            let status = codex_ios_export_default_home()
+            if status != 0 {
+                NSLog("Cannot prepare shared Codex home (errno %d)", status)
+            }
+        }
+        #endif
         // Switch installed Python packages from 3.9 to 3.13:
         if (FileManager().fileExists(atPath: libraryURL.path + "/lib/python3.9/site-packages/")) {
             cleanupQueue.async{
@@ -521,6 +533,10 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
 
     @objc func settingsChanged() {
         DispatchQueue.main.async {
+            for scene in UIApplication.shared.connectedScenes {
+                let delegate = scene.delegate as? SceneDelegate
+                (delegate?.window?.rootViewController as? TerminalHostingController)?.updateSystemBarAppearance()
+            }
             if TerminalThemes.synchronizeSelection() {
                 let themeName = TerminalThemes.savedName
                 for scene in UIApplication.shared.connectedScenes {

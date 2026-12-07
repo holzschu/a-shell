@@ -1,6 +1,8 @@
 #import "PaneWire.h"
+#import <ios_system/ios_system.h>
 #import "HostPane.h"
 #include "NativePane.h"
+#include "WorkerLog.h"
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -9,7 +11,7 @@
 #include <stdbool.h>
 #include <unistd.h>
 
-extern void ashell_extension_connect(void (^)(NSXPCConnection *, NSError *));
+extern void ashell_extension_connect(const char *, void (^)(NSXPCConnection *, NSError *));
 extern void ashell_extension_disconnect(NSXPCConnection *);
 extern void ashell_extension_observe(NSXPCConnection *, pid_t);
 extern int ashell_extension_capacity(void);
@@ -21,7 +23,7 @@ static void log_host_library(const char *phase) {
     DIR *directory = opendir(path.fileSystemRepresentation);
     int error = directory ? 0 : errno;
     if (directory && closedir(directory)) error = errno;
-    NSLog(@"Shell host Library capability: phase=%s path=%@ read_error=%d", phase, path, error);
+    os_log_debug(ashell_worker_log(), "Shell host Library capability: phase=%{public}s path=%{public}@ read_error=%d", phase, path, error);
     errno = saved;
 }
 
@@ -44,7 +46,7 @@ static void log_host_library(const char *phase) {
     log_host_library("before_scope_release");
     for (NSURL *url in _directories) {
         [url stopAccessingSecurityScopedResource];
-        NSLog(@"Shell host directory scope: phase=release url=%@", url.path);
+        os_log_debug(ashell_worker_log(), "Shell host directory scope: phase=release url=%{public}@", url.path);
     }
     log_host_library("after_scope_release");
 }
@@ -63,17 +65,18 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
 @end
 @implementation SpawnBroker
+- (void)bookmarkedDirectory:(NSString *)path reply:(void (^)(NSString *))reply { reply(@(ios_getBookmarkedVersion(path.UTF8String))); }
 - (instancetype)init {
     if ((self = [super init])) _children = [NSMutableDictionary new];
     return self;
 }
-- (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply {
-    [self spawn:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate host:NO reply:reply];
+- (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply {
+    [self spawn:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate secretInput:secretInput host:NO reply:reply];
 }
 - (void)spawnHostChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply {
-    [self spawn:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate host:YES reply:reply];
+    [self spawn:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate secretInput:nil host:YES reply:reply];
 }
-- (void)spawn:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate host:(BOOL)host reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply {
+- (void)spawn:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput host:(BOOL)host reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply {
     const char **values = calloc(env.count + 2, sizeof(*values));
     if (!values) { reply(ENOMEM, nil, nil, nil); return; }
     NSUInteger count = 0;
@@ -86,7 +89,9 @@ static void log_host_library(const char *phase) {
     int fd = -1;
     BrokerChild *child = [BrokerChild new];
     child.host = host;
-    ashell_pane_options options = { .size = sizeof(options), .tty = tty, .separate_stderr = separate };
+    int secretFd = secretInput ? secretInput.fileDescriptor : -1;
+    ashell_pane_options options = { .size = sizeof(options), .tty = tty, .separate_stderr = separate,
+        .secret_input_fd = secretInput ? &secretFd : NULL };
     void *job = NULL;
     int error = (host ? ashell_host_pane_spawn_ex : ashell_pane_spawn_ex)(command.UTF8String, cwd.fileSystemRepresentation, cols, rows, values, &options, &fd, &job);
     free(values);
@@ -140,7 +145,7 @@ int ashell_pane_spawn(const char *command, const char *cwd, unsigned cols, unsig
 int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, unsigned rows, const char *const *envp, ashell_pane_options *options, int *fd_out, void **job_out) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
-    if (!options || options->size < sizeof(*options)) return EINVAL;
+    if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
     options->stderr_fd = -1;
     if (!command || !cwd || !fd_out || !job_out || !cols || !rows) return EINVAL;
     if (NSThread.isMainThread) return EDEADLK;
@@ -163,7 +168,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             BOOL owned = [path isEqualToString:container] || [path hasPrefix:containerPrefix];
             BOOL acquired = !owned && [url startAccessingSecurityScopedResource];
             if (acquired) [pane.directories addObject:url];
-            NSLog(@"Shell host directory scope: phase=acquire url=%@ own_container=%d acquired=%d", path, owned, acquired);
+            os_log_debug(ashell_worker_log(), "Shell host directory scope: phase=acquire url=%{public}@ own_container=%d acquired=%d", path, owned, acquired);
         }
         log_host_library("after_scope_acquire");
         NSError *bookmarkFailure = nil;
@@ -176,12 +181,28 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         NSData *documentsBookmark = homeBookmark ? [documentsURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
         if (!cwdBookmark || !homeBookmark || !documentsBookmark) {
-            NSLog(@"Shell pane directory bookmark failed: %@", bookmarkFailure);
+            os_log_error(ashell_worker_log(), "Shell pane directory bookmark failed: %{public}@", bookmarkFailure);
             return [bookmarkFailure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)bookmarkFailure.code : EIO;
+        }
+        // ios_system expands ~name before the command reaches the worker, so
+        // ~cloud/file arrives as a path outside HOME and cwd. Grant the host's
+        // bookmarked folders as well; skip any that cannot be bookmarked now.
+        NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+        NSDictionary *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"bookmarkNames"];
+        for (id value in [NSSet setWithArray:names.allValues ?: @[]]) {
+            if (![value isKindOfClass:NSString.class]) continue;
+            NSURL *url = [NSURL fileURLWithPath:value isDirectory:YES];
+            NSString *path = url.path.stringByResolvingSymlinksInPath;
+            if ([path isEqualToString:container] || [path hasPrefix:containerPrefix]) continue;
+            if ([url startAccessingSecurityScopedResource]) [pane.directories addObject:url];
+            NSError *failure = nil;
+            NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&failure];
+            if (bookmark) [bookmarks addObject:bookmark];
+            else os_log_info(ashell_worker_log(), "Shell pane bookmarked folder skipped: url=%{public}@ error=%{public}@", path, failure);
         }
         // A real create/read/unlink in this host-owned disposable directory proves
         // the worker capability; bookmark resolution or access(W_OK) alone does not.
-        NSString *template = [documentsURL.path stringByAppendingPathComponent:@".ashell-worker-access.XXXXXX"];
+        NSString *template = [documentsURL.path stringByAppendingPathComponent:@".ashell-pane-access.XXXXXX"];
         char *probe = strdup(template.fileSystemRepresentation);
         if (!probe) return ENOMEM;
         if (!mkdtemp(probe)) { int code = errno; free(probe); return code; }
@@ -190,19 +211,27 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         NSTimeInterval started = NSProcessInfo.processInfo.systemUptime;
         dispatch_semaphore_t ready = dispatch_semaphore_create(0);
         __block int error = 0;
-        ashell_extension_connect(^(NSXPCConnection *connection, NSError *failure) {
+        const char *requiredGroup = NULL;
+        for (size_t i = 0; envp && envp[i]; i++)
+            if (!strncmp(envp[i], "ASHELL_REQUIRED_APP_GROUP=", 26)) requiredGroup = envp[i] + 26;
+        ashell_extension_connect(requiredGroup, ^(NSXPCConnection *connection, NSError *failure) {
             pane.connection = connection;
             // ExtensionFoundation and Cocoa error numbers are not POSIX errno.
             // In particular, framework code 1 must not masquerade as EPERM.
             error = failure ? ([failure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)failure.code : EIO) : 0;
-            if (failure) NSLog(@"Shell extension launch failed: %@", failure);
+            if (failure) os_log_error(ashell_worker_log(), "Shell extension launch failed: %{public}@", failure);
             dispatch_semaphore_signal(ready);
         });
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
         if (error) return error;
         __weak RemotePane *weak = pane;
         pane.connection.interruptionHandler = ^{ weak.interrupted = YES; };
-        pane.connection.invalidationHandler = ^{ weak.interrupted = YES; };
+        NSXPCConnection *connection = pane.connection;
+        connection.invalidationHandler = ^{
+            weak.interrupted = YES;
+            // Invalidation clears this handler, but retains exportedObject.
+            connection.exportedObject = nil;
+        };
         pane.connection.remoteObjectInterface = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
         [pane.connection resume];
         pane.proxy = [pane.connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) { error = EPIPE; }];
@@ -210,7 +239,9 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         for (size_t i = 0; envp && envp[i]; i++) [env addObject:@(envp[i])];
         __block int fd = -1, err_fd = -1;
         BOOL separate = options->separate_stderr != 0;
-        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
+        int secretFd = ashell_pane_secret_input_fd(options);
+        NSFileHandle *secretInput = secretFd < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:secretFd closeOnDealloc:NO];
+        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
             ashell_extension_observe(pane.connection, pid);
             error = code;
             if (!code && (!handle || (separate && !errorHandle))) error = EPROTO;
@@ -227,7 +258,10 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                 else pane.errorOutput = errorHandle;
                 if (error && fd >= 0) { close(fd); fd = -1; }
             }
-            NSLog(@"Shell extension spawn: real_pid=%d error=%d startup_ms=%.3f", pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
+            int nameLength;
+            const char *name = ashell_worker_command_name(command, &nameLength);
+            os_log_info(ashell_worker_log(), "Shell extension spawn: command=%{public}.*s real_pid=%d error=%d startup_ms=%.3f",
+                nameLength, name, pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
         }];
         if (rmdir(pane.probeDirectory.fileSystemRepresentation) == 0) pane.probeDirectory = nil;
         if (!error && fd < 0) error = EPROTO;
@@ -263,7 +297,7 @@ int ashell_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out,
     __block int result = -EPIPE;
     [pane.proxy pollUsage:^(int value, int status, NSData *usage) {
         result = value;
-        *status_out = status;
+        if (value == 1) *status_out = status;
         if (value == 1 && usage.length == sizeof(struct rusage)) {
             if (usage_out) memcpy(usage_out, usage.bytes, sizeof(struct rusage));
             if (usage_available) *usage_available = 1;
@@ -285,6 +319,14 @@ int ashell_pane_close_stdin(void *job) {
     __block int result = EPIPE;
     [pane.proxy closeInput:^(int error) { result = error; }];
     return result;
+}
+__attribute__((used, visibility("default"))) void ashell_pane_sftp_escape_control(void *job, bool interrupt, void (^reply)(bool)) {
+    RemotePane *pane = (__bridge RemotePane *)job;
+    if (!pane || pane.interrupted) { reply(false); return; }
+    id<AShellPaneWire> proxy = [pane.connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
+        reply(false);
+    }];
+    [proxy controlSFTPEscape:interrupt reply:^(BOOL handled) { reply(handled); }];
 }
 int ashell_pane_interrupt(void *job) {
     RemotePane *pane = (__bridge RemotePane *)job;

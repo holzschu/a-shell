@@ -19,6 +19,7 @@
 #include <unistd.h>
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "WorkerLog.h"
 
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
@@ -39,6 +40,8 @@ typedef struct {
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
     FILE *session_in, *session_out, *session_err;
+    FILE *secret_input;
+    void (*set_secret_input)(FILE *);
     void *registration;
     char key[64];
     char *command, *cwd, *previous_cwd;
@@ -91,6 +94,14 @@ typedef struct pane_input_relay {
     int request, request_done, request_error;
     command_input *command, *requested_command;
     input_queue editor_queue, command_queue;
+    // A tty pane has no kernel line discipline in front of a cooked command.
+    // The relay echoes, edits and turns Ctrl-C into an interrupt, like the
+    // main terminal does for non-interactive commands.
+    pane_job *job;
+    int cooked, interrupt;
+    uint64_t interrupt_deadline;
+    unsigned char line[4096];
+    size_t line_length;
 } pane_input_relay;
 
 enum { INPUT_BEGIN = 1, INPUT_END, INPUT_RETIRE };
@@ -132,11 +143,79 @@ static int flush_input(int fd, input_queue *queue) {
     return 0;
 }
 
+// Echo is best effort: a closed pane also ends the relay through its read side,
+// and a pane that stops reading must not stall the relay, so excess echo is dropped.
+static void echo_input(pane_input_relay *relay, const void *bytes, size_t length) {
+    const char *next = bytes;
+    while (length) {
+        ssize_t count = send(relay->socket, next, length, MSG_DONTWAIT);
+        if (count < 0 && errno == EINTR) continue;
+        if (count <= 0) return;
+        next += count;
+        length -= (size_t)count;
+    }
+}
+
+static int submit_line(pane_input_relay *relay) {
+    int error = append_input(&relay->command_queue, relay->line, relay->line_length);
+    if (!error) relay->line_length = 0;
+    return error;
+}
+
+static int edit_line(pane_input_relay *relay, unsigned char byte) {
+    if (byte == '\r' || byte == '\n') {
+        echo_input(relay, "\r\n", 2);
+        relay->line[relay->line_length++] = '\n';
+        return submit_line(relay);
+    }
+    if (byte == 4) {
+        if (!relay->line_length) relay->command_eof = 1;
+        return submit_line(relay);
+    }
+    if (byte == 127 || byte == 8) {
+        if (!relay->line_length) return 0;
+        // Erase one UTF-8 character: its continuation bytes, then its lead byte.
+        while (relay->line_length > 1 && (relay->line[relay->line_length - 1] & 0xC0) == 0x80)
+            relay->line_length--;
+        relay->line_length--;
+        echo_input(relay, "\b \b", 3);
+        return 0;
+    }
+    if (byte == 21) {
+        while (relay->line_length) {
+            if ((relay->line[--relay->line_length] & 0xC0) != 0x80) echo_input(relay, "\b \b", 3);
+        }
+        return 0;
+    }
+    if (byte < 32 && byte != '\t') {
+        unsigned char caret[2] = {'^', byte + 64};
+        echo_input(relay, caret, 2);
+    } else echo_input(relay, &byte, 1);
+    relay->line[relay->line_length++] = byte;
+    // Keep one byte for the newline; an overlong line goes to the reader in parts.
+    return relay->line_length < sizeof(relay->line) - 1 ? 0 : submit_line(relay);
+}
+
 static int route_input(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
     for (size_t i = 0; i < length; i++) {
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && atomic_load(&relay->command->job->interactive);
+        if (relay->cooked && relay->command && !raw && byte == 3) {
+            relay->line_length = 0;
+            echo_input(relay, "^C\r\n", 4);
+            relay->interrupt = 1;
+            continue;
+        }
+        if (relay->line_length && (!foreground || raw)) {
+            int error = submit_line(relay);
+            if (error) return error;
+        }
+        if (relay->cooked && foreground && !raw) {
+            int error = edit_line(relay, byte);
+            if (error) return error;
+            continue;
+        }
         if (foreground && !raw && byte == 4) {
             relay->command_eof = 1;
             continue;
@@ -172,6 +251,7 @@ static int change_input(pane_input_relay *relay) {
         if (relay->command != command) return EINVAL;
         close_input_writer(&command->writer);
         relay->command_eof = 1;
+        relay->interrupt = 0;
     } else if (relay->request == INPUT_RETIRE) {
         if (relay->command != command) return EINVAL;
         input_queue *remaining = calloc(1, sizeof(*remaining));
@@ -181,16 +261,20 @@ static int change_input(pane_input_relay *relay) {
         int error = drain_input(fileno(command->reader), remaining);
         if (!error) error = append_input(remaining,
             relay->command_queue.bytes, relay->command_queue.length);
+        if (!error) error = append_input(remaining, relay->line, relay->line_length);
         if (!error) error = append_input(remaining,
             relay->editor_queue.bytes, relay->editor_queue.length);
         if (!error) relay->editor_queue = *remaining;
         free(remaining);
         if (error) return error;
         relay->command_queue.length = 0;
+        relay->line_length = 0;
         relay->command = NULL;
     }
     return 0;
 }
+
+static int foreground_thread(pane_job *job, pthread_t *thread, int *pid);
 
 static void *relay_input(void *cookie) {
     pane_input_relay *relay = cookie;
@@ -203,6 +287,30 @@ static void *relay_input(void *cookie) {
             pthread_cond_broadcast(&relay->changed);
             if (relay->request_error) { relay->error = relay->request_error; break; }
         }
+        // Ctrl-C typed ahead of a command arrives with its lease, before the
+        // command has a thread to cancel: retry for a second. It never outlives
+        // the lease, and a command that has meanwhile switched to raw input
+        // keeps running.
+        int retry_interrupt = 0;
+        if (relay->interrupt && relay->command &&
+            !atomic_load(&relay->job->interactive)) {
+            uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
+            if (!relay->interrupt_deadline) relay->interrupt_deadline = now + NSEC_PER_SEC;
+            pthread_t foreground;
+            int pid;
+            // A lease ending meanwhile is harmless: the lookup refuses the shell itself.
+            pthread_mutex_unlock(&relay->mutex);
+            int error = foreground_thread(relay->job, &foreground, &pid);
+            if (!error && !pthread_equal(foreground, pthread_self()))
+                ios_interruptpid(pid);
+            pthread_mutex_lock(&relay->mutex);
+            retry_interrupt = error && now < relay->interrupt_deadline;
+        }
+        if (!retry_interrupt) relay->interrupt = relay->interrupt_deadline = 0;
+        // Without this, a half-closed pane ended the reader before the line typed
+        // ahead of EOF, which then went back to the shell instead.
+        if (!relay->error && relay->input_eof && relay->command && relay->line_length)
+            relay->error = submit_line(relay);
         if (relay->command && (relay->command_eof || relay->input_eof) &&
             !relay->command_queue.length)
             close_input_writer(&relay->command->writer);
@@ -231,7 +339,7 @@ static void *relay_input(void *cookie) {
         };
         pthread_mutex_unlock(&relay->mutex);
         // Pipe readers do not wake this relay when they drain its final bytes.
-        int result = poll(fds, 4, drain_editor ? 100 : -1);
+        int result = poll(fds, 4, retry_interrupt ? 20 : drain_editor ? 100 : -1);
         int poll_error = errno;
         pthread_mutex_lock(&relay->mutex);
         if (result < 0) {
@@ -341,6 +449,8 @@ static int prepare_input_relay(pane_job *job) {
     relay->editor_writer = input[1];
     relay->wake[0] = wake[0]; relay->wake[1] = wake[1];
     relay->editor_events = kqueue();
+    relay->job = job;
+    relay->cooked = !job->session_in;
     int error = relay->socket < 0 || relay->editor_reader < 0 || relay->editor_events < 0 ? errno : 0;
     if (!error && setvbuf(reader, NULL, _IONBF, 0)) error = EIO;
     int descriptors[] = {relay->socket, input[0], input[1], relay->editor_reader, wake[0], wake[1], relay->editor_events};
@@ -504,6 +614,8 @@ static int close_streams(pane_job *job) {
         if (*session[i] && fclose(*session[i]) && !error) error = errno;
         *session[i] = NULL;
     }
+    if (job->secret_input && fclose(job->secret_input) && !error) error = errno;
+    job->secret_input = NULL;
     return error;
 }
 
@@ -517,12 +629,16 @@ static int socket_options(int fd) {
 static void *run_pane(void *cookie) {
     pane_job *job = cookie;
     @autoreleasepool {
-        NSLog(@"Shell pane lifecycle: start key=%s cols=%u rows=%u", job->key, job->cols, job->rows);
+        int nameLength;
+        const char *name = ashell_worker_command_name(job->command, &nameLength);
+        os_log_info(ashell_worker_log(), "Shell pane lifecycle: start key=%{public}s command=%{public}.*s cols=%u rows=%u",
+            job->key, nameLength, name, job->cols, job->rows);
         // This runner is new: no parent session or TLS streams are switched or overwritten.
         ios_switchSession(job->key);
         ios_setContext(job->key);
         baseline_streams(job, job->streams[0]);
         ios_settty(job->streams[0]);
+        if (job->set_secret_input) job->set_secret_input(job->secret_input);
         thread_stdin = job->streams[0];
         thread_stdout = job->streams[1];
         thread_stderr = job->streams[2];
@@ -558,7 +674,7 @@ static void *run_pane(void *cookie) {
             job->initialized = 1;
             pthread_cond_signal(&job->ready);
             pthread_mutex_unlock(&job->mutex);
-            NSLog(@"Shell pane lifecycle: ready key=%s pid=%d pty=%d", job->key, pid, job->is_pty);
+            os_log_info(ashell_worker_log(), "Shell pane lifecycle: ready key=%{public}s pid=%d pty=%d", job->key, pid, job->is_pty);
             atomic_store(&foreground_pane, job);
             ios_system(job->command);
             // ios_system may return before detached children finish when the app sets
@@ -591,7 +707,7 @@ static void *run_pane(void *cookie) {
         job->usage_available = getrusage(RUSAGE_SELF, &job->usage) == 0;
         atomic_store(&job->foreground_command_pid, 0);
         job->done = 1;
-        NSLog(@"Shell pane lifecycle: exit key=%s status=%d error=%d", job->key, job->status, error);
+        os_log_info(ashell_worker_log(), "Shell pane lifecycle: exit key=%{public}s status=%d error=%d", job->key, job->status, error);
         // Close the retained peer before announcing exit so output EOF is observable.
         if (job->peer_control >= 0) close(job->peer_control);
         job->peer_control = -1;
@@ -614,7 +730,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                          int *fd_out, void **job_out) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
-    if (!options || options->size < sizeof(*options)) return EINVAL;
+    if (!options || options->size < offsetof(ashell_pane_options, secret_input_fd)) return EINVAL;
     options->stderr_fd = -1;
     int peer_err = -1;
     if (!fd_out || !job_out || !command || !*command || !cwd || cwd[0] != '/' ||
@@ -651,7 +767,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         job->refs = 1;
         job->cols = cols;
         job->rows = rows;
-        snprintf(job->key, sizeof(job->key), "shell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
+        snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
         job->command = strdup(command);
         job->cwd = strdup(cwd);
         job->previous_cwd = getcwd(NULL, 0);
@@ -671,7 +787,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             struct winsize size = {.ws_col = (unsigned short)cols, .ws_row = (unsigned short)rows};
             if (openpty(&fds[0], &fds[1], NULL, NULL, &size)) {
                 error = errno;
-                NSLog(@"Shell pane: openpty failed errno=%d (%s)", error, strerror(error));
+                os_log_error(ashell_worker_log(), "Shell pane: openpty failed errno=%d (%{public}s)", error, strerror(error));
                 if (error != EPERM) goto failed;
                 // Sandboxed devices may deny PTYs. Keep the existing socket transport
                 // explicit and let Dash print its non-TTY prompt; never claim PTY semantics.
@@ -679,7 +795,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                 for (size_t i = 0; i < env_count; i++)
                     if (!strcmp(job->env[i], "ASHELL_IOS_PTY=1"))
                         memcpy(job->env[i], "ASHELL_IOS_PTY=0", sizeof("ASHELL_IOS_PTY=0"));
-                NSLog(@"Shell pane: using socket transport; kernel PTY signals and ioctls unavailable");
+                os_log_debug(ashell_worker_log(), "Shell pane: using socket transport; kernel PTY signals and ioctls unavailable");
             } else job->is_pty = 1;
         }
         if (!wants_pty && socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) { error = errno; goto failed; }
@@ -725,6 +841,16 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             /* Match terminal stdout: libedit flushes each completed redraw. */
             int buffering = !job->is_pty && i == 1 ? _IOLBF : _IONBF;
             if (setvbuf(job->streams[i], NULL, buffering, 0)) { error = EIO; goto failed; }
+        }
+        int secretFd = ashell_pane_secret_input_fd(options);
+        if (secretFd >= 0) {
+            job->set_secret_input = dlsym(RTLD_DEFAULT, "ios_setSecretInput");
+            if (!job->set_secret_input) { error = ENOTSUP; goto failed; }
+            int ownedFd = fcntl(secretFd, F_DUPFD_CLOEXEC, 0);
+            if (ownedFd < 0) { error = errno; goto failed; }
+            job->secret_input = fdopen(ownedFd, "r");
+            if (!job->secret_input) { error = errno; close(ownedFd); goto failed; }
+            if (setvbuf(job->secret_input, NULL, _IONBF, 0)) { error = EIO; goto failed; }
         }
         if (!options->tty) {
             job->session_in = fopen("/dev/null", "r");
@@ -789,7 +915,7 @@ int ashell_pane_resize(void *handle, unsigned cols, unsigned rows) {
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
     int error = job->done ? ESRCH : 0;
-    NSLog(@"Shell pane lifecycle: resize key=%s cols=%u rows=%u error=%d", job->key, cols, rows, error);
+    os_log_debug(ashell_worker_log(), "Shell pane lifecycle: resize key=%{public}s cols=%u rows=%u error=%d", job->key, cols, rows, error);
     if (!error && job->is_pty) {
         struct winsize size = {.ws_col = (unsigned short)cols, .ws_row = (unsigned short)rows};
         if (ioctl(job->peer_control, TIOCSWINSZ, &size)) error = errno;
@@ -834,6 +960,16 @@ int ashell_pane_close_stdin(void *handle) {
     return error;
 }
 
+// The input relay calls this without job->mutex: run_pane holds that mutex
+// while it joins the relay.
+static int foreground_thread(pane_job *job, pthread_t *thread, int *pid) {
+    // Scoped Dash publication uses negative PIDs for shell waiters.
+    // Inspect the target without changing the caller's session or cwd.
+    *pid = atomic_load(&job->foreground_command_pid);
+    *thread = *pid > 0 ? ios_getThreadId(*pid) : NULL;
+    return !*thread || *thread == (pthread_t)-1 ? ESRCH : 0;
+}
+
 int ashell_pane_interrupt(void *handle) {
     if (!handle) return EINVAL;
     pane_job *job = handle;
@@ -850,13 +986,7 @@ int ashell_pane_interrupt(void *handle) {
     if (!error && !job->is_pty && job->input_relay) {
         if (atomic_load(&job->interactive)) error = ENOTSUP;
     }
-    if (!error) {
-        // Scoped Dash publication uses negative PIDs for shell waiters.
-        // Inspect the target without changing the caller's session or cwd.
-        pid = atomic_load(&job->foreground_command_pid);
-        foreground = pid > 0 ? ios_getThreadId(pid) : NULL;
-        if (!foreground || foreground == (pthread_t)-1) error = ESRCH;
-    }
+    if (!error) error = foreground_thread(job, &foreground, &pid);
     pthread_mutex_unlock(&job->mutex);
     if (error) return error;
     // Never cancel a shell waiter: cancellation of pthread_cond_wait can leave
@@ -879,7 +1009,7 @@ void ashell_pane_release(void *handle) {
     ashell_pane_close_stdin(handle);
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
-    NSLog(@"Shell pane lifecycle: release key=%s done=%d", job->key, job->done);
+    os_log_info(ashell_worker_log(), "Shell pane lifecycle: release key=%{public}s done=%d", job->key, job->done);
     // Do not keep a hidden reader alive after the consumer closes its own fd:
     // abandoned output must reach EPIPE, rather than filling an unread socket forever.
     if (job->peer_control >= 0) close(job->peer_control);

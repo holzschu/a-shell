@@ -14,6 +14,8 @@ For help, type `help` in the command line. `help -l` lists all the available com
 
 You can change the appearance of a-Shell using `config`. It lets you change the font, the font size, the background color, the text color and the cursor color and shape. Each window can have its own appearance. `config -p` will make the settings for the current window permanent, that is used for all future windows. With `config -t` you can also configure the toolbar.
 
+Use `ocr [-l ru,en] [--fast] [--] file ...` to recognize text in PNG, JPEG, HEIC, and PDF files on the device. The command processes files and PDF pages in order and writes recognized lines to standard output. English and accurate recognition are the defaults. Available languages depend on iOS and the recognition mode; an unsupported language or unreadable file is reported to standard error and yields a nonzero exit status.
+
 When opening a new window, a-Shell executes the file `.profile` if it exists. You can use this mechanism to customize further, e.g. have custom environment variables or cleanup temporary files.
 
 For more tips on how to use a-Shell, see <a href="https://bianshen00009.gitbook.io/a-guide-to-a-shell/">the document</a>.
@@ -43,6 +45,8 @@ Additional prerequisites:
 - For full `a-Shell`, build the local frameworks using [node/README.md](node/README.md), [fd/README.md](fd/README.md), [fzf/README.md](fzf/README.md), [navi/README.md](navi/README.md), [gitoxide/README.md](gitoxide/README.md), [ruff/README.md](ruff/README.md), [rg/README.md](rg/README.md) and [helix/README.md](helix/README.md).
 - The Python targets also reference inputs absent from the downloads, including `openrsync`/`openrsyncA`, `curl-impersonate`, `WasmKitCommand` and `blink`; full `a-Shell` references additional TeX, `cbc` and `perlC` frameworks. This list is not exhaustive; see [#1005](https://github.com/holzschu/a-shell/issues/1005).
 
+For a full app with your own Python frameworks, run `uv run ci/build-app.py local-project` after installing them, then open `a-Shell-local.xcodeproj` and select `a-Shell`. This generates an ignored sibling project from the tracked one. It embeds `cpython/XcFrameworks/libgfortran.xcframework` if it is present and either `flang_rt` or `libomp` is missing. Use it with libraries built against the same Fortran runtime. It skips absent Python extension bundles in `Resources/Frameworks`. If `Python-pandas.pandas.framework` or `PythonApandas.pandas.framework` is present there, it uses that bundle in place of split pandas modules for the corresponding interpreter. Python itself and all non-optional inputs are still required. Rerun the command after changing frameworks or updating the checkout, and use the tracked project for the pinned CI build.
+
 Open `a-Shell.xcodeproj` and select `a-Shell-noPython`. To build an unsigned app for iOS devices:
 
 ```sh
@@ -63,11 +67,9 @@ Because Python 3.x uses functions that are only available on the iOS 14 SDK, I'v
 
 ### Continuous integration
 
-The [App build workflow](.github/workflows/app-build.yml) builds `a-Shell-noPython` on every pull request and can also be run manually with `workflow_dispatch`. It builds unsigned Debug apps for generic iOS devices (arm64) and Simulator (x86_64) with Xcode 26.3 on `macos-15`. These are build checks; they do not run the app or its commands.
+The [App build workflow](.github/workflows/app-build.yml) checks `a-Shell-noPython`, `a-Shell-mini`, and `a-Shell` for generic iOS devices (arm64) and Simulator with Xcode 26.6. On Simulator, noPython and mini are universal (arm64 and x86_64); full is arm64-only because of Node. These are unsigned build checks; they do not run the app or its commands.
 
-CI initializes only the SwiftTerm submodule and runs `./downloadFrameworks.sh --jobs 4`; the script passes extra arguments to `swift package`. It uses `swift package resolve` to download the binary targets and verify their checksums against `xcfs/Package.swift`. A failed download or checksum mismatch stops the script, and a failed `xcodebuild` fails the job. Swift package downloads are cached. The workflow token has read-only access to repository contents.
-
-CI preserves the project's iOS 14.0 deployment target with Xcode 26.3. The Python variants remain outside CI because their required Python 3.13 frameworks are not publicly available.
+CI verifies the framework pins in [`xcfs/frameworks.json`](xcfs/frameworks.json) before building. If an input is unavailable, the job fails and lists every unavailable framework in its summary. See [App build matrix](ci/app-build.md) for the local command and instructions for updating pins.
 
 ## Home directory
 
@@ -188,6 +190,8 @@ On iOS 26 and later, the mini target includes dedicated Generic Non-UI extension
 The host retains each `AppExtensionProcess` and XPC connection until release or interruption. A full pool returns `ENOSPC`; earlier iOS versions return `ENOTSUP`. Cancel and release terminate the dedicated worker through XPC before freeing its reservation; releasing an ExtensionFoundation assertion alone permits process reuse. Commands that ignore EOF therefore cannot retain a released slot. A lost worker reports status 137 while the host and other workers remain available. Directory access uses security-scoped bookmarks and is checked with actual file operations in the worker.
 
 Workers share the host's command libraries. Build with ios_system changes #179–#184 and dash_iOS#1–#2, including the matched libedit dependency described there. The build derives each worker's catalogue and executable markers from `Resources_mini/commandDictionary.plist`; it generates the ExtensionFoundation binding from `PRODUCT_BUNDLE_PREFIX`. Keep worker versions in `ShellWorkers/Worker.xcconfig` aligned with the containing app. The mini bundle suffixes are `.ShellWorkerA` onward; each requires its own App ID and profile for a device build.
+
+The generated worker catalogue maps `wasm` to the host catalogue's WasmKit definition; `.wasm3` keeps its existing interpreter. The main app retains its WebView route. If an interpreter rejects an unsupported module, run it explicitly with `wasm <file>` in the main terminal; commands are never retried automatically after execution starts. Qualify the shared interpreter frameworks with `tests/worker-wasm.md`, including absolute file creation and directory-descriptor handling, before enabling this route in a build.
 
 `tests/worker-pool.m` is a real app-command consumer for Simulator qualification. Device memory limits, background execution without other host background modes, and App Store acceptance require separate validation. Retaining the process handle provides no promise of unlimited background execution.
 

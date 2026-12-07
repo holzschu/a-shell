@@ -37,7 +37,15 @@ typedef struct ashell_pane_options {
     // Output, -1 unless separate_stderr succeeded. The caller owns and closes it. Drain it
     // as well as the main fd; a full unread stderr blocks the command like a full stdout.
     int stderr_fd;
+    // Optional borrowed virtual terminal input, distinct from protocol stdin.
+    // The spawn call duplicates or transfers it before returning.
+    const int *secret_input_fd;
 } ashell_pane_options;
+
+static inline int ashell_pane_secret_input_fd(const ashell_pane_options *options) {
+    return options->size >= sizeof(*options) && options->secret_input_fd
+        ? *options->secret_input_fd : -1;
+}
 
 // ashell_pane_spawn with options. ashell_pane_spawn is this call with tty = 1 and
 // separate_stderr = 0, so its behaviour is unchanged. Returns 0 or positive errno.
@@ -51,7 +59,9 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
 // Lost XPC returns -EPIPE without inventing an exit status. Explicit cancellation
 // returns 137; that status does not identify the cause of an unexpected process loss.
 int ashell_pane_poll(void *job, int *status_out);
-// Optional usage is the worker's RUSAGE_SELF snapshot at exit, unavailable for lost workers.
+// Reports the worker process's RUSAGE_SELF snapshot at exit (process lifetime,
+// not per-command CPU accounting); usage_available is zero for lost workers
+// or when no sample exists.
 int ashell_pane_poll_usage(void *job, int *status_out, struct rusage *usage_out, int *usage_available);
 
 // These operations return 0 or POSITIVE errno, unlike poll.

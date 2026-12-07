@@ -4,13 +4,15 @@ Embeds OpenAI Codex CLI 0.160.0 (source tag `rust-v0.160.0`, commit `a956835d020
 
 ## Build
 
-Use Xcode, Rust 1.96.1 and its `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets. Supply matching device and arm64 Simulator ios_system frameworks with the owned-stream and native-TTY prerequisites below, including `Headers/ios_system.h`:
+The full app embeds `codex/codex.xcframework`. See [the native framework guide](../ci/README.md) to build or stage the verified device and universal Simulator ZIP.
+
+For a local arm64-only build using supplied frameworks, use Xcode, Rust 1.96.1 and its `aarch64-apple-ios` and `aarch64-apple-ios-sim` targets. Supply matching device and arm64 Simulator ios_system frameworks with the owned-stream and native-TTY prerequisites below, including `Headers/ios_system.h`:
 
 ```sh
 nice -n 15 bash codex/build.sh xcframework DEVICE_FRAMEWORKS SIMULATOR_FRAMEWORKS
 ```
 
-The build checks source archive SHA-256 values, applies the patches from clean pinned sources, and runs Cargo with `--locked`, two jobs and fat release LTO, one codegen unit, opt-level z, no debug information and symbol stripping. `CODEX_BUILD_CACHE` selects the disposable source/build directory; `CODEX_CARGO` and `CODEX_RUSTUP` select installed toolchain executables. Standard `CARGO_HOME`, `RUSTUP_HOME` and `CARGO_TARGET_DIR` overrides also work. Build the full a-Shell scheme after generating `codex/codex.xcframework`. The framework is intentionally excluded from git.
+The build checks source archive SHA-256 values, applies the patches from clean pinned sources, and runs Cargo with `--locked`, two jobs and fat release LTO, one codegen unit, opt-level z, no debug information and symbol stripping. `CODEX_BUILD_CACHE` selects the disposable source/build directory; `CODEX_RUSTUP` selects the Rustup executable used to resolve the pinned Cargo, compiler and rustdoc. `CODEX_CARGO` can select a compatible Cargo executable or launcher; the build still passes the pinned toolchain, `RUSTC` and `RUSTDOC` rather than resolving them from `PATH`. Standard `CARGO_HOME`, `RUSTUP_HOME` and `CARGO_TARGET_DIR` overrides also work. Build the full a-Shell scheme after generating `codex/codex.xcframework`. The framework is intentionally excluded from git.
 
 Required ios_system exports are `ashell_register_owned_streams`, `ashell_wait_owned_streams`, `ashell_cancel_owned_streams`, `ashell_unregister_owned_streams`, `ios_useNativeTTY` and `ios_getWindowSize`. Owned command descendants must finish cleanup before their streams close; waits must be cancellation safe. The terminal getter is needed because Rust event/rendering threads have no ios_system session TLS. `storeInteractive()` must return its actual state (a-Shell #1083). The port uses the app's bundled CA asset for HTTPS.
 

@@ -1043,9 +1043,10 @@ final class ConfirmingTerminalView: TerminalView {
 
     override init(frame: CGRect) {
         super.init(frame: frame)
+        opensLinksOnTap = true
         // SwiftTerm's single tap waits for its double and triple taps to fail (about 450 ms) before it calls becomeFirstResponder:
         // while the terminal is not first responder, focus it on the first tap instead.
-        let focusTap = UITapGestureRecognizer(target: self, action: #selector(focusTapped))
+        let focusTap = UITapGestureRecognizer(target: self, action: #selector(focusTapped(_:)))
         for case let tap as UITapGestureRecognizer in gestureRecognizers ?? [] where tap.numberOfTapsRequired == 1 {
             tap.require(toFail: focusTap)
         }
@@ -1055,6 +1056,7 @@ final class ConfirmingTerminalView: TerminalView {
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
+        opensLinksOnTap = true
     }
 
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
@@ -1062,7 +1064,8 @@ final class ConfirmingTerminalView: TerminalView {
         return super.gestureRecognizerShouldBegin(gestureRecognizer)
     }
 
-    @objc private func focusTapped() {
+    @objc private func focusTapped(_ gestureRecognizer: UITapGestureRecognizer) {
+        if gestureRecognizer.modifierFlags.isEmpty && activateLink(at: gestureRecognizer.location(in: self)) { return }
         _ = becomeFirstResponder()
     }
 
@@ -1408,6 +1411,24 @@ public var showKeyboardAtStartup = true
 // Make this a user-defined setup, with "ignoreSafeArea" the default.
 public var viewBehavior: ViewBehavior = .ignoreSafeArea
 final class TerminalHostingController: UIHostingController<ContentView> {
+    private var hidesSystemBars = UserDefaults.standard.bool(forKey: "hide_status_bar")
+
+    override var prefersStatusBarHidden: Bool {
+        hidesSystemBars || super.prefersStatusBarHidden
+    }
+
+    override var prefersHomeIndicatorAutoHidden: Bool {
+        hidesSystemBars || super.prefersHomeIndicatorAutoHidden
+    }
+
+    func updateSystemBarAppearance() {
+        let hidesSystemBars = UserDefaults.standard.bool(forKey: "hide_status_bar")
+        guard self.hidesSystemBars != hidesSystemBars else { return }
+        self.hidesSystemBars = hidesSystemBars
+        setNeedsStatusBarAppearanceUpdate()
+        setNeedsUpdateOfHomeIndicatorAutoHidden()
+    }
+
     override func viewWillTransition(to size: CGSize, with coordinator: UIViewControllerTransitionCoordinator) {
         super.viewWillTransition(to: size, with: coordinator)
         guard PhoneKeyboardToolbar.isCustom, let scene = view.window?.windowScene?.delegate as? SceneDelegate else { return }
@@ -1441,7 +1462,6 @@ struct ContentView: View {
     @State private var keyboardHeight: CGFloat = 0
     @State private var lastKeyboardHeight: CGFloat = 0
     @State private var frameHeight: CGFloat = 0
-    @State private var frameWidth: CGFloat = 0
     @State private var dynamicIsland: CGFloat = 0
     @State private var localShowWebView: Bool = false
 
@@ -1568,12 +1588,8 @@ struct ContentView: View {
                     keyboardHeight = 0
                 }
                 frameHeight = geometry.size.height
-                frameWidth = geometry.size.width
                 if (!isiPad) {
                     // iPhones (only)
-                    if (frameWidth > UIScreen.main.bounds.width) {
-                        frameWidth = UIScreen.main.bounds.width
-                    }
                     let globalFrame = geometry.frame(in: .global)
                     if (globalFrame.minY > 45) {
                         // There is a dynamic island at the top, we need to move the terminal window up a bit.
@@ -1634,7 +1650,6 @@ struct ContentView: View {
             .onReceive(NotificationCenter.default.publisher(for: .init("showWebView"), object: webview.webView)) { _ in
                 keyboardHeight = 0
                 frameHeight = isiPad ? 0 : geometry.size.height
-                frameWidth = geometry.size.width
                 localShowWebView = true
             }
             .onReceive(NotificationCenter.default.publisher(for: .init("hideWebView"))) { _ in
@@ -1646,7 +1661,7 @@ struct ContentView: View {
                                                                 
             // iPhones
             .if(!isiPad && showWebView && localShowWebView) {
-                $0.frame(height: min(frameHeight, geometry.size.height)).position(x: frameWidth / 2, y: frameHeight / 2 - dynamicIsland )
+                $0.frame(height: min(frameHeight, geometry.size.height)).position(x: geometry.size.width / 2, y: frameHeight / 2 - dynamicIsland )
             }
             // if nothing is defined, the size is geometry.size.height
             .if((viewBehavior == .ignoreSafeArea || viewBehavior == .original) && isiPad && showWebView && localShowWebView) {
