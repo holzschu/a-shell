@@ -775,7 +775,7 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
             var shown = Array(visible.prefix(overflow ? slots - 1 : slots))
             var extraButtons = visible.dropFirst(shown.count)
             // Are the arrows in "shown"?
-            if overflow {
+            if overflow && slots > 2 {
                 // if we're still overflowing, arrows must be four-arrow buttons
                 if shown.filter({ isArrow(title: title($0)) }).isEmpty && !extraButtons.filter({ isArrow(title: title($0)) }).isEmpty {
                     // There are no arrow buttons being shown, and there are arrow buttons in extraButtons
@@ -925,8 +925,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var stdout_active = false
     var stdout_button_active = false
     var persistentIdentifier: String? = nil
-    // ios_system borrows this buffer; a temporary NSString conversion can dangle
-    // before Core ML copies the session name for Ctrl-C cancellation.
+    // ios_system indexes scene sessions by address and borrows this buffer.
     var shellContext: NSData? = nil
     var stdin_file: UnsafeMutablePointer<FILE>? = nil
     var stdin_file_input: FileHandle? = nil
@@ -960,6 +959,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var resetDirectoryAfterCommandTerminates = ""
     private var intentSessionsSeen = (generation: 0, active: false) // only used on commandQueue
     var currentCommand = ""
+    private let interactiveCommandRestoration = InteractiveCommandRestoration()
     var interactiveCommandRunning = true
     //
     var windowPrintedContent = ""
@@ -1489,6 +1489,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         terminalView?.controlModifier = false
         webView?.evaluateJavaScript("window.controlOn = false;")
         for item in editorToolbar.items ?? [] where title(item) == "control" { item.toolbarSelected = false }
+        for group in (terminalView?.inputAssistantItem.leadingBarButtonGroups ?? []) +
+                     (terminalView?.inputAssistantItem.trailingBarButtonGroups ?? []) {
+            for item in group.barButtonItems where title(item) == "control" { item.isSelected = false }
+        }
         editorToolbar.setNeedsLayout()
     }
 
@@ -1550,6 +1554,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     terminalView?.cut(sender)
                 case "control":
                     controlOn = !controlOn;
+                    terminalView?.controlModifier = controlOn
                     // This has no impact on the button appearance with systemToolbar and no keyboard visible.
                     sender.isSelected = controlOn
                 case "selectAll":
@@ -3430,6 +3435,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             }
             if #available(iOS 15.0, *), false {
                 // Execution of asynchronous JS code, while still waiting for the result
+                // Note: this code has been deactivated. Try to find out why, possibly reactivate.
                 Task { @MainActor in
                     do {
                         let result = try await jscWebView?.callAsyncJavaScript(javascript, arguments: [:], in: nil, contentWorld: .page)
@@ -4029,7 +4035,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         // we need to have a stdin, even if we won't use it.
                         let stdin_pipe = Pipe()
                         let stdin_file = fdopen(stdin_pipe.fileHandleForReading.fileDescriptor, "r")
-                        ios_switchSession(self.persistentIdentifier?.toCString())
+                        ios_switchSession(self.shellContext?.bytes)
                         ios_setContext(self.shellContext?.bytes)
                         ios_setStreams(stdin_file, stdout_file, stdout_file)
                         // don't run the scheduled command if another command is already running
@@ -4190,7 +4196,26 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         return true
     }
     
-    func executeCommand(command: String) {
+    private func restoreCommandDirectory(_ directory: String) -> Bool {
+        // cd_main writes errors to the thread-local stream, not the session stream.
+        let previousStderr = thread_stderr
+        thread_stderr = stdout_file
+        defer {
+            fflush(thread_stderr)
+            thread_stderr = previousStderr
+        }
+        "cd".withCString { command in
+            directory.withCString { path in
+                // cd_main reads the arguments but takes a mutable C argv.
+                var argv = [UnsafeMutablePointer(mutating: command), UnsafeMutablePointer(mutating: path), nil]
+                _ = cd_main(2, &argv)
+            }
+        }
+        // cd_main can report success even if it did not change directories.
+        return URL(fileURLWithPath: directory).sameFileLocation(path: FileManager.default.currentDirectoryPath)
+    }
+
+    func executeCommand(command: String, restoringDirectory: String? = nil) {
         // This line, specifically, causes a crash with the following command:
         // open shortcuts://run-shortcut?name=%EC%9C%A0%ED%8A%9C%EB%B8%8C%20%EB%B0%9B%EA%B8%B0&input=%22hi%22
         // See: https://discord.com/channels/935519150305050644/1452153688284987443/1534518700500320329
@@ -4322,8 +4347,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             stdout_pipe.fileHandleForReading.readabilityHandler = self.onStdout
             self.stdout_active = true
             // Make sure we're on the right session:
-            ios_switchSession(self.persistentIdentifier?.toCString())
-            ios_setContext(self.shellContext?.bytes);
+            ios_switchSession(self.shellContext?.bytes)
+            let terminalContext = self.shellContext?.bytes
+            ios_setContext(terminalContext)
             // Intents running in the app (Execute Long Command) move the process directory, and ios_switchSession
             // restores this session's directory only when this thread switches sessions:
             let intentsBefore = intentSessionsState()
@@ -4334,7 +4360,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             // Set COLUMNS to term width:
             setenv("COLUMNS", "\(self.width)".toCString(), 1);
             setenv("LINES", "\(self.height)".toCString(), 1);
-            ios_setWindowSize(Int32(self.width), Int32(self.height), self.persistentIdentifier?.toCString())
+            ios_setWindowSize(Int32(self.width), Int32(self.height), self.shellContext?.bytes)
             thread_stdin  = nil
             thread_stdout = nil
             thread_stderr = nil
@@ -4348,7 +4374,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             // Setting these breaks lualatex -- not setting them might break something else.
             // setenv("LC_ALL", "UTF-8", 1);
             // setlocale(LC_ALL, "UTF-8");
-            let commands = command.components(separatedBy: "\n")
+            // Restore in the selected ios_system session, not on UIKit's thread.
+            // Skip dispatch if the workspace is gone; normal cleanup shows the shell prompt.
+            let commands: [String]
+            if let restoringDirectory, !self.restoreCommandDirectory(restoringDirectory) {
+                commands = []
+            } else {
+                commands = command.components(separatedBy: "\n")
+            }
             for command in commands {
                 let arguments = command.components(separatedBy: " ")
                 if let actualCommand = aliasedCommand(arguments[0]) {
@@ -4400,6 +4433,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     }
                 }
                 self.resultStack.removeAll()
+                let workingDirectory = ios_getenv("PWD").flatMap { String(validatingUTF8: $0) }.map {
+                    URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+                }
+                self.interactiveCommandRestoration.bind(to: terminalContext, workingDirectory: workingDirectory)
                 self.pid = ios_fork()
                 DispatchQueue.main.async {
                     UIApplication.shared.isIdleTimerDisabled = true
@@ -4484,7 +4521,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (self.resetDirectoryAfterCommandTerminates != "") {
                 // NSLog("Calling resetDirectoryAfterCommandTerminates to \(self.resetDirectoryAfterCommandTerminates)")
                 if (!changeDirectory(path: self.resetDirectoryAfterCommandTerminates)) {
-                    ios_switchSession(self.persistentIdentifier?.toCString())
+                    ios_switchSession(self.shellContext?.bytes)
                     ios_setContext(self.shellContext?.bytes)
                     changeDirectory(path: self.resetDirectoryAfterCommandTerminates)
                 }
@@ -4550,6 +4587,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 }
             }
             self.currentCommand = ""
+            if let identifier = self.persistentIdentifier,
+               let checkpoint = InteractiveCommandRestoration.checkpointURL(for: identifier) {
+                InteractiveCommandRestoration.discard(at: checkpoint)
+            }
             self.pid = 0
             self.printPrompt() // Needs to be in main queue
         }
@@ -4847,7 +4888,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     if (FileManager().fileExists(atPath: previousDirectory) && FileManager().isReadableFile(atPath: previousDirectory)) {
                         NSLog("set previousDirectory to \(previousDirectory)")
                         // Call cd_main instead of executeCommand("cd dir") to avoid closing a prompt and history.
-                        ios_switchSession(self.persistentIdentifier?.toCString())
+                        ios_switchSession(self.shellContext?.bytes)
                         ios_setContext(self.shellContext?.bytes)
                         changeDirectory(path: previousDirectory) // call cd_main and checks secured bookmarked URLs
                     }
@@ -4872,7 +4913,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     if (FileManager().fileExists(atPath: currentDirectory) && FileManager().isReadableFile(atPath: currentDirectory)) {
                         NSLog("set currentDirectory to \(currentDirectory)")
                         // Call cd_main instead of executeCommand("cd dir") to avoid closing a prompt and history.
-                        ios_switchSession(self.persistentIdentifier?.toCString())
+                        ios_switchSession(self.shellContext?.bytes)
                         ios_setContext(self.shellContext?.bytes)
                         changeDirectory(path: currentDirectory) // call cd_main and checks secured bookmarked URLs
                     }
@@ -5112,13 +5153,16 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 shellContext = Data((session.persistentIdentifier + "\0").utf8) as NSData
             }
             NSLog("Setting identifier to \(session.persistentIdentifier)")
-            ios_switchSession(self.persistentIdentifier?.toCString())
+            ios_switchSession(self.shellContext?.bytes)
             ios_setContext(self.shellContext?.bytes);
             terminalView = contentView?.terminalview.view
             if let terminalFont = terminalView?.font {
                 basicCharWidth = NSAttributedString(string: "m", attributes: [.font: terminalFont]).size().width
             }
             terminalView?.terminalDelegate = self
+            NotificationCenter.default.removeObserver(self, name: .terminalViewControlModifierReset, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(releaseToolbarControl),
+                name: .terminalViewControlModifierReset, object: terminalView)
             observeHardwareKeyboard()
             terminalView?.optionAsMetaKey = false
             /*  tell SwiftTerm to use Metal rendering:
@@ -5253,7 +5297,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         do {
                             let contentOfFile = try String(contentsOf: configFileUrl, encoding: String.Encoding.utf8)
                             let commands = contentOfFile.split(separator: "\n")
-                            ios_switchSession(self.persistentIdentifier?.toCString())
+                            ios_switchSession(self.shellContext?.bytes)
                             ios_setContext(self.shellContext?.bytes);
                             thread_stdin  = nil
                             thread_stdout = nil
@@ -5271,7 +5315,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                             // Set COLUMNS to term width:
                             setenv("COLUMNS", "\(self.width)".toCString(), 1);
                             setenv("LINES", "\(self.height)".toCString(), 1);
-                            ios_setWindowSize(Int32(self.width), Int32(self.height), self.persistentIdentifier?.toCString())
+                            ios_setWindowSize(Int32(self.width), Int32(self.height), self.shellContext?.bytes)
                             // Make sure we're running the right session
                             ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                             for command in commands {
@@ -5297,7 +5341,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             }
             // restore window content, using commandQueue so it happens after the .profile has been loaded:
             // also move the environment variables code here (separate function?)
-            if UserDefaults.standard.bool(forKey: "keep_content") {
+            let keepContent = UserDefaults.standard.bool(forKey: "keep_content")
+            let normalLaunch = connectionOptions.urlContexts.isEmpty && connectionOptions.userActivities.isEmpty
+                && connectionOptions.shortcutItem == nil && connectionOptions.notificationResponse == nil
+            let checkpoint = InteractiveCommandRestoration.checkpointURL(for: session.persistentIdentifier)
+            if keepContent {
                 // commandQueue so that it is executed after the .profile loading,
                 // DispatchQueue.main because SwiftTerm can crash if it receives data outside the main queue.
                 // Note: if the .profile prints something, we can see that something printed twice (once by the
@@ -5315,6 +5363,22 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         self.restoreEnvironment(scene: scene)
                     }
                 }
+            }
+            // Resume after profile loading and optional scrollback restoration.
+            if let checkpoint, normalLaunch {
+                commandQueue.async {
+                    DispatchQueue.main.async {
+                        guard self.currentCommand.isEmpty else {
+                            InteractiveCommandRestoration.discard(at: checkpoint)
+                            return
+                        }
+                        guard let resume = InteractiveCommandRestoration.consume(from: checkpoint) else { return }
+                        self.currentCommand = resume.command
+                        self.executeCommand(command: resume.command, restoringDirectory: resume.workingDirectory)
+                    }
+                }
+            } else if let checkpoint {
+                InteractiveCommandRestoration.discard(at: checkpoint)
             }
             // Now load wasm.html:
             commandQueue.async { // Make sure this is loaded after the .profile + .bashrc + restoreEnvironment
@@ -5490,9 +5554,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (currentCommand == "") {
                 commandQueue.async {
                     DispatchQueue.main.async {
-                        // printPrompt needs to be in the same queue as restoreHistoryAndDirectories
-                        // otherwise the prompt is printed with the wrong directory.
-                        self.printPrompt()
+                        // Restoration may have queued a command after the profile loaded.
+                        // Print only after restoring the directory and only if still idle.
+                        if self.currentCommand.isEmpty {
+                            self.printPrompt()
+                        }
                     }
                 }
             }
@@ -5594,7 +5660,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     }
                     command += fileURL.path.removingPercentEncoding!.replacingOccurrences(of: " ", with: "\\ ") + "\n"
                     if let data = command.data(using: .utf8) {
-                        ios_switchSession(self.persistentIdentifier?.toCString())
+                        ios_switchSession(self.shellContext?.bytes)
                         ios_setContext(self.shellContext?.bytes);
                         ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                         if (stdin_file_input != nil) {
@@ -5656,7 +5722,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (exitCommand != "") {
                 exitCommand += "\n"
                 if let data = exitCommand.data(using: .utf8) {
-                    ios_switchSession(self.persistentIdentifier?.toCString())
+                    ios_switchSession(self.shellContext?.bytes)
                     ios_setContext(self.shellContext?.bytes)
                     ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                     if (stdin_file_input != nil) {
@@ -5831,6 +5897,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // Called when the scene has moved from an inactive state to an active state.
         // Use this method to restart any tasks that were paused (or not yet started) when the scene was inactive.
         NSLog("sceneDidBecomeActive: \(self.persistentIdentifier).")
+        (window?.rootViewController as? TerminalHostingController)?.updateSystemBarAppearance()
         let traitCollection = terminalView!.traitCollection
         // Set scene parameters (unless they were set before)
         let backgroundColor = terminalBackgroundColor ?? UIColor.systemBackground.resolvedColor(with: traitCollection)
@@ -6018,6 +6085,13 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             scene.session.stateRestorationActivity?.userInfo!["fontLigature"] = terminalFontLigature!
         }
         scene.session.stateRestorationActivity?.userInfo!["currentCommand"] = currentCommand
+        if let checkpoint = InteractiveCommandRestoration.checkpointURL(for: scene.session.persistentIdentifier) {
+#if NVIM_EMBEDDED
+            interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand, workingDirectory: currentDirectory)
+#else
+            interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand)
+#endif
+        }
         // save the environment variables:
         var env = [String]()
         var currentPath: String = ""
@@ -6070,7 +6144,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             if (saveCommand != "") {
                 // NSLog("Sending save command: \(saveCommand)")
                 if let data = saveCommand.data(using: .utf8) {
-                    ios_switchSession(self.persistentIdentifier?.toCString())
+                    ios_switchSession(self.shellContext?.bytes)
                     ios_setContext(self.shellContext?.bytes);
                     ios_setStreams(self.stdin_file, self.stdout_file, self.stdout_file)
                     if (stdin_file_input != nil) {
@@ -6449,7 +6523,7 @@ extension SceneDelegate: WKUIDelegate {
                 NSLog("prompt: \(prompt.replacingOccurrences(of: "\n", with: " "))")
             }
             // Make sure we are on the right iOS session. This resets the current working directory.
-            ios_switchSession(self.persistentIdentifier?.toCString())
+            ios_switchSession(self.shellContext?.bytes)
             ios_setContext(self.shellContext?.bytes);
             if (arguments[1] == "open") {
                 // NSLog("opening file: \(arguments[2])")
@@ -7036,7 +7110,7 @@ extension SceneDelegate: WKUIDelegate {
             // Copied from the extensions in iOS_system, making them available to WkWebView JS interpreter.
             // Make sure we are on the right iOS session. This resets the current working directory.
             // TODO: that's one call to ios_switchSession. Reset?
-            ios_switchSession(self.persistentIdentifier?.toCString())
+            ios_switchSession(self.shellContext?.bytes)
             ios_setContext(self.shellContext?.bytes);
             if (arguments[1] == "readFile") {
                 do {
