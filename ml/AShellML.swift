@@ -555,11 +555,13 @@ final class MLRuntime: @unchecked Sendable {
             evict()
             let before = memory()
 #if os(iOS)
+            // os_proc_available_memory() returns 0 when the process has no jetsam limit, as in the
+            // iOS Simulator; 0 means unknown, so only a reported limit gates loading.
             let available = UInt64(os_proc_available_memory())
             let reserve = max(128 * 1024 * 1024, available / 5)
             let profile = record["memory_profile"] as? JSON
             let peak = model == "mnist" ? 64 * 1024 * 1024 : profile?["additional_peak_bytes"] as? UInt64 ?? 0
-            guard available >= reserve + peak else {
+            guard available == 0 || available >= reserve + peak else {
                 throw failure(75, "Insufficient process headroom for model qualification (available=\(available) reserve=\(reserve) additional_peak=\(peak))")
             }
 #endif

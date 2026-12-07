@@ -338,9 +338,10 @@ struct EmbeddingModel {
     init(compiled: URL, content: URL, plan: JSON, units: MLComputeUnits) throws {
         try validateEmbeddingPlan(plan)
 #if os(iOS)
+        // 0 means no jetsam limit is reported (iOS Simulator); only a reported limit gates loading.
         let available = UInt64(os_proc_available_memory())
         let profile = plan["memory_profile"] as? JSON
-        guard available >= max(128 * 1024 * 1024, available / 5) + (profile?["additional_peak_bytes"] as? UInt64 ?? 0) else {
+        guard available == 0 || available >= max(128 * 1024 * 1024, available / 5) + (profile?["additional_peak_bytes"] as? UInt64 ?? 0) else {
             throw failure(75, "Insufficient process headroom for embeddings")
         }
 #endif
