@@ -1,0 +1,13 @@
+--- a/src/nvim/os/stdpaths.c
++++ b/src/nvim/os/stdpaths.c
+@@ -175,6 +175,10 @@
+   } else if (idx == kXDGRuntimeDir) {
+     // Special-case: stdpath('run') is defined at startup.
+     ret = vim_gettempdir();
++    char *socket_dir = nvim_port_socket_dir(ret);
++    if (socket_dir != NULL) {
++      return socket_dir;
++    }
+     if (ret == NULL) {
+       ret = "/tmp/";
+     }

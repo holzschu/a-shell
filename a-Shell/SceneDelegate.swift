@@ -1489,6 +1489,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         terminalView?.controlModifier = false
         webView?.evaluateJavaScript("window.controlOn = false;")
         for item in editorToolbar.items ?? [] where title(item) == "control" { item.toolbarSelected = false }
+        for group in (terminalView?.inputAssistantItem.leadingBarButtonGroups ?? []) +
+                     (terminalView?.inputAssistantItem.trailingBarButtonGroups ?? []) {
+            for item in group.barButtonItems where title(item) == "control" { item.isSelected = false }
+        }
         editorToolbar.setNeedsLayout()
     }
 
@@ -1550,6 +1554,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     terminalView?.cut(sender)
                 case "control":
                     controlOn = !controlOn;
+                    terminalView?.controlModifier = controlOn
                     // This has no impact on the button appearance with systemToolbar and no keyboard visible.
                     sender.isSelected = controlOn
                 case "selectAll":
@@ -5155,6 +5160,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 basicCharWidth = NSAttributedString(string: "m", attributes: [.font: terminalFont]).size().width
             }
             terminalView?.terminalDelegate = self
+            NotificationCenter.default.removeObserver(self, name: .terminalViewControlModifierReset, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(releaseToolbarControl),
+                name: .terminalViewControlModifierReset, object: terminalView)
             observeHardwareKeyboard()
             terminalView?.optionAsMetaKey = false
             /*  tell SwiftTerm to use Metal rendering:
