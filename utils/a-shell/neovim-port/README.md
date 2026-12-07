@@ -34,7 +34,7 @@ RSS includes shared pages. Do not add the two processes or use these readings as
 
 ## Build and package
 
-Requirements: Xcode, CMake, Ninja, host LuaJIT, Perl, curl, rsync, patch and shasum. Ensure CMake, Ninja and LuaJIT are on `PATH`, including when starting with `env -i`. Download and verify the `ios_system` release pinned in [`xcfs/frameworks.json`](../../../xcfs/frameworks.json), then unpack it. Set `NVIM_IOS_FRAMEWORKS` to the directory containing `ios_system.framework` (`ios-arm64` for device, `ios-arm64_x86_64-simulator` for either Simulator architecture), not to the `.xcframework` or `.framework` itself. The framework must include `Headers/ios_spawn.h` and the app must ship a runtime that exports the corresponding spawn ABI. The cache and framework slice paths may be relative to the current directory. The resulting absolute paths must not contain whitespace. The recipe and Xcode SDK paths must also be free of whitespace: the dependency builds pass these paths through shell word lists. Use a separate build cache for each SDK and architecture. The recipe verifies upstream source digests and uses the pinned Neovim dependency superbuild.
+Requirements: Xcode, CMake, Ninja, host LuaJIT, Perl, curl, rsync, patch and shasum. Ensure CMake, Ninja and LuaJIT are on `PATH`, including when starting with `env -i`. Download and verify the `ios_system` release pinned in [`xcfs/frameworks.json`](../../../xcfs/frameworks.json), then unpack it. Set `NVIM_IOS_FRAMEWORKS` to the directory containing `ios_system.framework` (`ios-arm64` for device, `ios-arm64_x86_64-simulator` for either Simulator architecture), not to the `.xcframework` or `.framework` itself. The framework must include `Headers/ios_spawn.h` and the app must ship a runtime that exports the corresponding spawn ABI. The cache and framework slice paths may be relative to the current directory. The resulting absolute paths must not contain whitespace. The recipe and Xcode SDK paths must also be free of whitespace: the dependency builds pass these paths through shell word lists. Use a separate build cache for each SDK and architecture. The recipe verifies upstream source digests and builds Neovim's pinned dependencies separately for the macOS code generator and the iOS target. No host Luv installation is needed.
 
 ```sh
 port=utils/a-shell/neovim-port
@@ -58,7 +58,7 @@ The app build pipeline in [a-Shell #1201](https://github.com/holzschu/a-shell/pu
 
 ## Verify
 
-Run `bash tests/neovim-build-cache.sh` from the repository root to check missing-tool, incomplete-cache and incompatible-patch errors without building Neovim. This check requires Xcode with the iPhoneOS SDK.
+Run `bash tests/neovim-build-cache.sh` from the repository root to check missing tools, incomplete caches, downloads, patch errors and host build setup without building Neovim or using the internet. This check requires Xcode with the macOS and iPhoneOS SDKs.
 
 Use an owned Simulator and an already built mini app. Install AXe, `jq` and `rg` before running the UI driver. `isolation.sh` compiles the retained overlap fixture against the exact SDK headers, then exercises the production command entry point. Run it against a disposable copy of the app; the script temporarily places a standalone probe next to the app binary.
 
@@ -82,6 +82,10 @@ XCTest supplies orientation changes only. AXe sends terminal input and taps the 
 ### Long Lua paths
 
 Neovim 0.12.6 can encode the full source path into a cache filename longer than the filesystem limit. `loader-cache.patch` hashes oversized basenames, keeping normal names and cache validation. Remove the carry when the pinned release includes [Neovim #42179](https://github.com/neovim/neovim/pull/42179) or an equivalent fix, then rebuild both frameworks and rerun the long-path and UI tests. Copy `loader-cache.sh` and `loader-cache.lua` to a fixture directory and invoke the driver via the app with a fresh absolute case path. Require `NVIM_LOADER_CACHE_PASS` and zero status.
+
+### Worker state and RPC paths
+
+To check worker startup paths in the app, copy `paths.lua` and a fresh `sample.txt` to a writable directory and run `nvim --headless -u paths.lua sample.txt` from a Herdr pane in that directory. Require `NVIM_PATHS_PASS` and exit 0. The probe edits the file, checks swap, undo, ShaDa and the log, and sends a MessagePack request through the default Unix socket. The worker supplies the state directory; `paths.patch` only shortens the default socket path. To check the shared worker defaults with Python and `lg2`, copy `tests/worker-xdg.sh` into a fresh fixture directory in a disposable Mini app container and run `dash worker-xdg.sh` from a Herdr pane there. To check that a pane drops the log path exported by Neovim in the main terminal, run `nvim --headless +quit` there, open a tmux pane, and run `dash worker-nvim-log.sh` from a copy of `tests/worker-nvim-log.sh`; require `WORKER_NVIM_LOG_PASS` and exit 0.
 
 ## Rollback
 

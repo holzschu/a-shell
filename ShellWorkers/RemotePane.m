@@ -2,6 +2,7 @@
 #import <ios_system/ios_system.h>
 #import "HostPane.h"
 #include "NativePane.h"
+#include "WorkerLog.h"
 #include <errno.h>
 #include <dirent.h>
 #include <fcntl.h>
@@ -22,7 +23,7 @@ static void log_host_library(const char *phase) {
     DIR *directory = opendir(path.fileSystemRepresentation);
     int error = directory ? 0 : errno;
     if (directory && closedir(directory)) error = errno;
-    NSLog(@"Shell host Library capability: phase=%s path=%@ read_error=%d", phase, path, error);
+    os_log_debug(ashell_worker_log(), "Shell host Library capability: phase=%{public}s path=%{public}@ read_error=%d", phase, path, error);
     errno = saved;
 }
 
@@ -45,7 +46,7 @@ static void log_host_library(const char *phase) {
     log_host_library("before_scope_release");
     for (NSURL *url in _directories) {
         [url stopAccessingSecurityScopedResource];
-        NSLog(@"Shell host directory scope: phase=release url=%@", url.path);
+        os_log_debug(ashell_worker_log(), "Shell host directory scope: phase=release url=%{public}@", url.path);
     }
     log_host_library("after_scope_release");
 }
@@ -167,7 +168,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             BOOL owned = [path isEqualToString:container] || [path hasPrefix:containerPrefix];
             BOOL acquired = !owned && [url startAccessingSecurityScopedResource];
             if (acquired) [pane.directories addObject:url];
-            NSLog(@"Shell host directory scope: phase=acquire url=%@ own_container=%d acquired=%d", path, owned, acquired);
+            os_log_debug(ashell_worker_log(), "Shell host directory scope: phase=acquire url=%{public}@ own_container=%d acquired=%d", path, owned, acquired);
         }
         log_host_library("after_scope_acquire");
         NSError *bookmarkFailure = nil;
@@ -180,8 +181,24 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         NSData *documentsBookmark = homeBookmark ? [documentsURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
         if (!cwdBookmark || !homeBookmark || !documentsBookmark) {
-            NSLog(@"Shell pane directory bookmark failed: %@", bookmarkFailure);
+            os_log_error(ashell_worker_log(), "Shell pane directory bookmark failed: %{public}@", bookmarkFailure);
             return [bookmarkFailure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)bookmarkFailure.code : EIO;
+        }
+        // ios_system expands ~name before the command reaches the worker, so
+        // ~cloud/file arrives as a path outside HOME and cwd. Grant the host's
+        // bookmarked folders as well; skip any that cannot be bookmarked now.
+        NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+        NSDictionary *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"bookmarkNames"];
+        for (id value in [NSSet setWithArray:names.allValues ?: @[]]) {
+            if (![value isKindOfClass:NSString.class]) continue;
+            NSURL *url = [NSURL fileURLWithPath:value isDirectory:YES];
+            NSString *path = url.path.stringByResolvingSymlinksInPath;
+            if ([path isEqualToString:container] || [path hasPrefix:containerPrefix]) continue;
+            if ([url startAccessingSecurityScopedResource]) [pane.directories addObject:url];
+            NSError *failure = nil;
+            NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&failure];
+            if (bookmark) [bookmarks addObject:bookmark];
+            else os_log_info(ashell_worker_log(), "Shell pane bookmarked folder skipped: url=%{public}@ error=%{public}@", path, failure);
         }
         // A real create/read/unlink in this host-owned disposable directory proves
         // the worker capability; bookmark resolution or access(W_OK) alone does not.
@@ -202,7 +219,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             // ExtensionFoundation and Cocoa error numbers are not POSIX errno.
             // In particular, framework code 1 must not masquerade as EPERM.
             error = failure ? ([failure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)failure.code : EIO) : 0;
-            if (failure) NSLog(@"Shell extension launch failed: %@", failure);
+            if (failure) os_log_error(ashell_worker_log(), "Shell extension launch failed: %{public}@", failure);
             dispatch_semaphore_signal(ready);
         });
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
@@ -224,7 +241,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         BOOL separate = options->separate_stderr != 0;
         int secretFd = ashell_pane_secret_input_fd(options);
         NSFileHandle *secretInput = secretFd < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:secretFd closeOnDealloc:NO];
-        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
+        [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:^(int code, NSFileHandle *handle, NSFileHandle *errorHandle, int pid) {
             ashell_extension_observe(pane.connection, pid);
             error = code;
             if (!code && (!handle || (separate && !errorHandle))) error = EPROTO;
@@ -241,7 +258,10 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                 else pane.errorOutput = errorHandle;
                 if (error && fd >= 0) { close(fd); fd = -1; }
             }
-            NSLog(@"Shell extension spawn: real_pid=%d error=%d startup_ms=%.3f", pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
+            int nameLength;
+            const char *name = ashell_worker_command_name(command, &nameLength);
+            os_log_info(ashell_worker_log(), "Shell extension spawn: command=%{public}.*s real_pid=%d error=%d startup_ms=%.3f",
+                nameLength, name, pid, error, (NSProcessInfo.processInfo.systemUptime - started) * 1000);
         }];
         if (rmdir(pane.probeDirectory.fileSystemRepresentation) == 0) pane.probeDirectory = nil;
         if (!error && fd < 0) error = EPROTO;

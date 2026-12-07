@@ -62,7 +62,7 @@ cmake --install "$output/event-build"
 (cd "$output/tmux-3.8" && autoreconf -fi)
 mkdir -p "$output/engine" "$output/sdk" "$output/share/terminfo"
 /usr/bin/tic -x -o "$output/share/terminfo" "$recipe/terminal.terminfo"
-(cd "$output/engine" && "$output/tmux-3.8/configure" --host="$host" --with-TERM=screen.xterm-256color --disable-utf8proc --disable-sixel --disable-jemalloc CC="xcrun --sdk $sdk clang -target $target" CFLAGS="-Oz -fvisibility=hidden -Werror=unguarded-availability-new" CPPFLAGS="-I$output/event/include -I$curses -I$ios_source -I$pane_headers -F$frameworks" LDFLAGS="-L$output/event/lib -F$frameworks -framework ios_system" PKG_CONFIG_LIBDIR="$output/event/lib/pkgconfig")
+(cd "$output/engine" && "$output/tmux-3.8/configure" --host="$host" --with-TERM=screen.xterm-256color --disable-utf8proc --disable-sixel --disable-jemalloc CC="xcrun --sdk $sdk clang -target $target" CFLAGS="-Oz -fvisibility=hidden -Werror=unguarded-availability-new" CPPFLAGS="-I$output/event/include -I$curses  -I$curses/.. -I$ios_source -I$pane_headers -F$frameworks" LDFLAGS="-L$output/event/lib -F$frameworks -framework ios_system" PKG_CONFIG_LIBDIR="$output/event/lib/pkgconfig")
 nice -n 15 make -C "$output/engine" -j2
 for name in TmuxNative TmuxHost TmuxAcceptance; do
     framework="$output/sdk/$name.framework"
