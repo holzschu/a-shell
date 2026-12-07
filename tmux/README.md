@@ -54,4 +54,6 @@ With `set -g mouse on`, a one-finger vertical swipe sends wheel input if no visi
 
 Each active server, client and pane consumes a worker slot. Other commands share that capacity. App or iOS termination loses sessions. Background jobs (`run-shell`, `if-shell`, `#(...)`), `pipe-pane`, popups, copy piping, daemonization, `-D`, `-CC`, kernel process introspection and arbitrary POSIX process/signals are unsupported. Some report errors; popup and copy-pipe operations can return without starting a job. Pane shells must already be registered in the app; this does not execute downloaded native binaries.
 
+On a device, iOS gives each shell worker extension a memory limit of about 35 MB and kills a worker that goes over it. On an iPhone, `sg run` in a pane hit this limit, and tmux reported `no server running` afterwards. Run programs that need more memory, such as `sg`, in the main window.
+
 The recipe copies the tmux and libevent licenses into the native framework and `NCURSES-LICENSE` beside the host framework's compiled terminal description.
