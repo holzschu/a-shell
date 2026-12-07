@@ -24,6 +24,7 @@ from rich.console import Console
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "a-Shell.xcodeproj"
+LOCAL_PROJECT = "a-Shell-local.xcodeproj"
 SCHEMES = ("a-Shell-noPython", "a-Shell-mini", "a-Shell")
 DESTINATIONS = {
     "device": ("iOS", "iphoneos", {"arm64"}),
@@ -529,6 +530,98 @@ def prepare_inputs(root, manifest, scheme, platform, dry_run=False):
     if not dry_run:
         report(scheme, platform, f"Verified all {count} required framework inputs.")
     return paths
+
+
+@cli.command()
+def local_project(root: Annotated[Path, typer.Option(resolve_path=True)] = ROOT):
+    """Generate a sibling Xcode project for locally supplied full-app frameworks."""
+    source = root / PROJECT
+    project = plistlib.loads(
+        subprocess.check_output(
+            ["plutil", "-convert", "xml1", "-o", "-", source / "project.pbxproj"]
+        )
+    )
+    objects = project["objects"]
+    target = next(
+        obj for obj in objects.values()
+        if obj["isa"] == "PBXNativeTarget" and obj["name"] == "a-Shell"
+    )
+    embed = next(
+        objects[key] for key in target["buildPhases"]
+        if objects[key].get("name") == "Embed Frameworks"
+        and objects[key]["isa"] == "PBXCopyFilesBuildPhase"
+    )
+
+    def add_framework(path):
+        ref, build_file = (
+            hashlib.sha256(f"{kind}:{path}".encode()).hexdigest()[:24].upper()
+            for kind in ("ref", "embed")
+        )
+        objects[ref] = {
+            "isa": "PBXFileReference",
+            "path": str(path),
+            "sourceTree": "SOURCE_ROOT",
+            "lastKnownFileType": f"wrapper{path.suffix}",
+        }
+        objects[build_file] = {
+            "isa": "PBXBuildFile", "fileRef": ref,
+            "settings": {"ATTRIBUTES": ["CodeSignOnCopy", "RemoveHeadersOnCopy"]},
+        }
+        objects[objects[project["rootObject"]]["mainGroup"]]["children"].append(ref)
+        embed["files"].append(build_file)
+
+    runtimes = {
+        Path(f"cpython/XcFrameworks/{name}.xcframework") for name in ("flang_rt", "libomp")
+    }
+    gfortran = Path("cpython/XcFrameworks/libgfortran.xcframework")
+    use_gfortran = (root / gfortran).is_dir() and not all(
+        (root / path).is_dir() for path in runtimes
+    )
+    python_folder = Path("Resources/Frameworks")
+    monolithic = {
+        prefix: path
+        for prefix in ("Python-", "PythonA")
+        if (root / (path := python_folder / f"{prefix}pandas.pandas.framework")).is_dir()
+    }
+
+    kept = []
+    for key in embed["files"]:
+        ref = objects.get(objects[key].get("fileRef"), {})
+        path = Path(ref.get("path", ""))
+        if use_gfortran and path in runtimes:
+            continue
+        is_python_extension = (
+            ref.get("sourceTree") == "SOURCE_ROOT"
+            and path.parent == python_folder
+            and path.suffix == ".framework"
+            and path.name.startswith(("Python-", "PythonA"))
+            and path.name != "PythonA.framework"
+        )
+        if is_python_extension and (
+            not (root / path).is_dir()
+            or any(path.name.startswith(f"{prefix}pandas.") for prefix in monolithic)
+        ):
+            continue
+        kept.append(key)
+    omitted = len(embed["files"]) - len(kept)
+    embed["files"] = kept
+    if use_gfortran:
+        add_framework(gfortran)
+        console.print("Embedding libgfortran instead of flang_rt and libomp.")
+    for path in monolithic.values():
+        add_framework(path)
+        console.print(f"Embedding {path.name} instead of split pandas modules.")
+
+    destination = root / LOCAL_PROJECT
+    scheme = Path("xcshareddata/xcschemes/a-Shell.xcscheme")
+    scheme_text = (source / scheme).read_text().replace(
+        f"container:{PROJECT}", f"container:{LOCAL_PROJECT}"
+    )
+    (destination / scheme).parent.mkdir(parents=True, exist_ok=True)
+    (destination / scheme).write_text(scheme_text)
+    (destination / "project.pbxproj").write_bytes(plistlib.dumps(project, sort_keys=False))
+    console.print(f"Omitted {omitted} embed entries from the local project.")
+    typer.echo(destination)
 
 
 @cli.command()

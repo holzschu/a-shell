@@ -45,6 +45,8 @@ Additional prerequisites:
 - For full `a-Shell`, build the local frameworks using [node/README.md](node/README.md), [fd/README.md](fd/README.md), [fzf/README.md](fzf/README.md), [navi/README.md](navi/README.md), [gitoxide/README.md](gitoxide/README.md), [ruff/README.md](ruff/README.md), [rg/README.md](rg/README.md) and [helix/README.md](helix/README.md).
 - The Python targets also reference inputs absent from the downloads, including `openrsync`/`openrsyncA`, `curl-impersonate`, `WasmKitCommand` and `blink`; full `a-Shell` references additional TeX, `cbc` and `perlC` frameworks. This list is not exhaustive; see [#1005](https://github.com/holzschu/a-shell/issues/1005).
 
+For a full app with your own Python frameworks, run `uv run ci/build-app.py local-project` after installing them, then open `a-Shell-local.xcodeproj` and select `a-Shell`. This generates an ignored sibling project from the tracked one. It embeds `cpython/XcFrameworks/libgfortran.xcframework` if it is present and either `flang_rt` or `libomp` is missing. Use it with libraries built against the same Fortran runtime. It skips absent Python extension bundles in `Resources/Frameworks`. If `Python-pandas.pandas.framework` or `PythonApandas.pandas.framework` is present there, it uses that bundle in place of split pandas modules for the corresponding interpreter. Python itself and all non-optional inputs are still required. Rerun the command after changing frameworks or updating the checkout, and use the tracked project for the pinned CI build.
+
 Open `a-Shell.xcodeproj` and select `a-Shell-noPython`. To build an unsigned app for iOS devices:
 
 ```sh
