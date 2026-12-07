@@ -18,6 +18,7 @@
 #include <unistd.h>
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "WorkerLog.h"
 
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
@@ -618,7 +619,10 @@ static int socket_options(int fd) {
 static void *run_pane(void *cookie) {
     pane_job *job = cookie;
     @autoreleasepool {
-        NSLog(@"Shell pane lifecycle: start key=%s cols=%u rows=%u", job->key, job->cols, job->rows);
+        int nameLength;
+        const char *name = ashell_worker_command_name(job->command, &nameLength);
+        os_log_info(ashell_worker_log(), "Shell pane lifecycle: start key=%{public}s command=%{public}.*s cols=%u rows=%u",
+            job->key, nameLength, name, job->cols, job->rows);
         // This runner is new: no parent session or TLS streams are switched or overwritten.
         ios_switchSession(job->key);
         ios_setContext(job->key);
@@ -660,7 +664,7 @@ static void *run_pane(void *cookie) {
             job->initialized = 1;
             pthread_cond_signal(&job->ready);
             pthread_mutex_unlock(&job->mutex);
-            NSLog(@"Shell pane lifecycle: ready key=%s pid=%d pty=%d", job->key, pid, job->is_pty);
+            os_log_info(ashell_worker_log(), "Shell pane lifecycle: ready key=%{public}s pid=%d pty=%d", job->key, pid, job->is_pty);
             atomic_store(&foreground_pane, job);
             ios_system(job->command);
             // ios_system may return before detached children finish when the app sets
@@ -692,7 +696,7 @@ static void *run_pane(void *cookie) {
         job->initialized = 1;
         job->usage_available = getrusage(RUSAGE_SELF, &job->usage) == 0;
         job->done = 1;
-        NSLog(@"Shell pane lifecycle: exit key=%s status=%d error=%d", job->key, job->status, error);
+        os_log_info(ashell_worker_log(), "Shell pane lifecycle: exit key=%{public}s status=%d error=%d", job->key, job->status, error);
         // Close the retained peer before announcing exit so output EOF is observable.
         if (job->peer_control >= 0) close(job->peer_control);
         job->peer_control = -1;
@@ -771,7 +775,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             struct winsize size = {.ws_col = (unsigned short)cols, .ws_row = (unsigned short)rows};
             if (openpty(&fds[0], &fds[1], NULL, NULL, &size)) {
                 error = errno;
-                NSLog(@"Shell pane: openpty failed errno=%d (%s)", error, strerror(error));
+                os_log_error(ashell_worker_log(), "Shell pane: openpty failed errno=%d (%{public}s)", error, strerror(error));
                 if (error != EPERM) goto failed;
                 // Sandboxed devices may deny PTYs. Keep the existing socket transport
                 // explicit and let Dash print its non-TTY prompt; never claim PTY semantics.
@@ -779,7 +783,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                 for (size_t i = 0; i < env_count; i++)
                     if (!strcmp(job->env[i], "ASHELL_IOS_PTY=1"))
                         memcpy(job->env[i], "ASHELL_IOS_PTY=0", sizeof("ASHELL_IOS_PTY=0"));
-                NSLog(@"Shell pane: using socket transport; kernel PTY signals and ioctls unavailable");
+                os_log_debug(ashell_worker_log(), "Shell pane: using socket transport; kernel PTY signals and ioctls unavailable");
             } else job->is_pty = 1;
         }
         if (!wants_pty && socketpair(AF_UNIX, SOCK_STREAM, 0, fds)) { error = errno; goto failed; }
@@ -899,7 +903,7 @@ int ashell_pane_resize(void *handle, unsigned cols, unsigned rows) {
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
     int error = job->done ? ESRCH : 0;
-    NSLog(@"Shell pane lifecycle: resize key=%s cols=%u rows=%u error=%d", job->key, cols, rows, error);
+    os_log_debug(ashell_worker_log(), "Shell pane lifecycle: resize key=%{public}s cols=%u rows=%u error=%d", job->key, cols, rows, error);
     if (!error && job->is_pty) {
         struct winsize size = {.ws_col = (unsigned short)cols, .ws_row = (unsigned short)rows};
         if (ioctl(job->peer_control, TIOCSWINSZ, &size)) error = errno;
@@ -989,7 +993,7 @@ void ashell_pane_release(void *handle) {
     ashell_pane_close_stdin(handle);
     pane_job *job = handle;
     pthread_mutex_lock(&job->mutex);
-    NSLog(@"Shell pane lifecycle: release key=%s done=%d", job->key, job->done);
+    os_log_info(ashell_worker_log(), "Shell pane lifecycle: release key=%{public}s done=%d", job->key, job->done);
     // Do not keep a hidden reader alive after the consumer closes its own fd:
     // abandoned output must reach EPIPE, rather than filling an unread socket forever.
     if (job->peer_control >= 0) close(job->peer_control);
