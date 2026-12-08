@@ -3159,10 +3159,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
     
     func clearScreen() {
-        // clear entire display: ^[[2J
-        // position cursor on top line: ^[[1;1H
-        terminalView?.feed(text: self.escape + "[2J")
-        terminalView?.feed(text: self.escape + "[1;1H")
+        // Reset terminal: ^[c
+        terminalView?.feed(text: self.escape + "c")
         self.windowPrintedContent = "";
     }
     
