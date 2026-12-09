@@ -90,18 +90,27 @@ tar -czf "$fixture/python.tar.gz" -C "$fixture/data" iphonesimulator iphoneos
 (cd "$fixture" && zip -q "$fixture/fork.zip" First.xcframework.zip Second.xcframework.zip python.tar.gz)
 fork=$(shasum -a 256 "$fixture/fork.zip" | cut -d ' ' -f 1)
 cp "$fixture/fork.zip" "$cache/$fork.zip"
+# A release asset that is itself the resource ZIP, like nvim-runtime.zip.
+mkdir -p "$fixture/runtime-data/nvim-runtime/doc"
+printf 'runtime help\n' > "$fixture/runtime-data/nvim-runtime/doc/help.txt"
+ditto -c -k --keepParent "$fixture/runtime-data/nvim-runtime" "$fixture/nvim-runtime.zip"
+runtime=$(shasum -a 256 "$fixture/nvim-runtime.zip" | cut -d ' ' -f 1)
+cp "$fixture/nvim-runtime.zip" "$cache/$runtime.zip"
 cat > "$fixture/manifest.json" <<MANIFEST
 {
   "releases": {"First": {"sha256": "$first", "url": "https://example.invalid/release.zip"}},
   "artifacts": {"fork": {
     "sha256": "$fork", "url": "https://example.invalid/fork.zip",
     "frameworks": {"First": "First.xcframework.zip", "Second": "Second.xcframework.zip"}
+  }, "runtime": {
+    "sha256": "$runtime", "url": "https://example.invalid/nvim-runtime.zip", "frameworks": {}
   }},
   "pending": {},
   "resources": {"a-Shell-mini": {
     "Resources/Library": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}"}],
     "Resources_mini/Library/lib/python3.13": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}/lib"}],
-    "Resources/node-fetch": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}/lib"}]
+    "Resources/node-fetch": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}/lib"}],
+    "Neovim/nvim-runtime": [{"artifact": "runtime", "source": "nvim-runtime"}]
   }}
 }
 MANIFEST
@@ -157,6 +166,7 @@ test -f "$fixture/Resources/Library/lib/bin/python3.13"
 test ! -e "$fixture/Resources_mini/Library/lib/python3.13/.lock"
 test -f "$fixture/Resources_mini/Library/lib/python3.13/keep.pyc"
 test -f "$fixture/Resources/node-fetch/.lock"
+grep -Fqx 'runtime help' "$fixture/Neovim/nvim-runtime/doc/help.txt"
 prepare
 
 test -d "$fixture/Vendor/Second.xcframework"

@@ -154,15 +154,18 @@ payload() {
 <key>CFBundleName</key><string>$image</string>
 <key>CFBundlePackageType</key><string>FMWK</string>
 <key>CFBundleVersion</key><string>0.12.6</string>
+<key>CFBundleShortVersionString</key><string>0.12.6</string>
 <key>MinimumOSVersion</key><string>16.0</string>
 </dict></plist>
 PLIST
     shasum -a 256 "$output/Frameworks/$image.framework/$image"
   done
   local resources="$output/Frameworks/Nvim.framework"
+  # App Store ingestion treats runtime files that look like scripts as unsigned
+  # code inside a framework, so the runtime ships as a separate app resource.
   # Existing build caches may still contain backups from an older patch invocation.
   rsync -a --delete --delete-excluded --exclude='*.orig' --exclude='*.rej' \
-    "$cache/neovim-0.12.6/runtime/" "$resources/runtime/"
+    "$cache/neovim-0.12.6/runtime/" "$output/nvim-runtime/"
   install -m644 "$cache/neovim-0.12.6/LICENSE.txt" "$resources/LICENSE.txt"
   local licenses="$resources/licenses" deps="$cache/deps/build/src" dep notice
   mkdir -p "$licenses"
@@ -183,8 +186,8 @@ xcframeworks() {
   local device=${1:?Device payload} sim_arm=${2:?Arm Simulator payload}
   local sim_intel=${3:?Intel Simulator payload} output=${4:?New output directory}
   local image platform
-  diff -qr "$sim_arm/Frameworks/Nvim.framework/runtime" "$sim_intel/Frameworks/Nvim.framework/runtime"
-  diff -qr "$sim_arm/Frameworks/Nvim.framework/runtime" "$device/Frameworks/Nvim.framework/runtime"
+  diff -qr "$sim_arm/nvim-runtime" "$sim_intel/nvim-runtime"
+  diff -qr "$sim_arm/nvim-runtime" "$device/nvim-runtime"
   mkdir -p "$output"
   mkdir -p "$output/Simulator"
   for image in Nvim NvimCommand; do
@@ -203,6 +206,8 @@ xcframeworks() {
     ditto -c -k --keepParent "$output/$image.xcframework" "$output/$image.xcframework.zip"
     shasum -a 256 "$output/$image.xcframework.zip"
   done
+  ditto -c -k --keepParent "$sim_arm/nvim-runtime" "$output/nvim-runtime.zip"
+  shasum -a 256 "$output/nvim-runtime.zip"
 }
 
 case ${1:-} in
