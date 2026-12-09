@@ -713,7 +713,7 @@
 +		};
 +		int touch = 0;
 +
-+		/* Do not intercept a drag if a visible pane can use it to copy. */
++		/* 1: tmux wants wheel input; 2: a visible pane is also in copy mode. */
 +		if (options_get_number(oo, "mouse")) {
 +			touch = 1;
 +			TAILQ_FOREACH(loop, &w->panes, entry) {

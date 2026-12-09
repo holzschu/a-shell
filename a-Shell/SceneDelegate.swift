@@ -2310,6 +2310,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         if showToolbar { showEditorToolbar() } else { hideToolbar() }
     }
 
+    // tmux also reports copy mode; a swipe keeps scrolling there, and a drag that starts sideways still selects.
     private enum TmuxTouchWheelMode: UInt8 {
         case off = 0x30, wheel = 0x31, copy = 0x32
     }
@@ -2330,10 +2331,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         return view.getTerminal().mouseMode != .off
     }
 
-    private var canStartTmuxWheel: Bool { tmuxTouchWheelMode == .wheel && canSendTmuxWheel }
-
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
-        if gestureRecognizer === tmuxWheelGesture { return canStartTmuxWheel }
+        if gestureRecognizer === tmuxWheelGesture { return canSendTmuxWheel }
         if gestureRecognizer.name == "toolbar-hide", editorToolbar.containsKeyboardGap(touch.location(in: editorToolbar)) { return false }
         return true
     }
@@ -2341,18 +2340,17 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         guard gestureRecognizer === tmuxWheelGesture else { return true }
         let velocity = tmuxWheelGesture.velocity(in: terminalView)
-        return canStartTmuxWheel && abs(velocity.y) > abs(velocity.x)
+        return canSendTmuxWheel && abs(velocity.y) > abs(velocity.x)
     }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
         // Give the vertical swipe priority over SwiftTerm's drag only in tmux mouse mode.
-        guard gestureRecognizer === tmuxWheelGesture, canStartTmuxWheel,
+        guard gestureRecognizer === tmuxWheelGesture, canSendTmuxWheel,
               other.view === terminalView, let pan = other as? UIPanGestureRecognizer else { return false }
         return pan.minimumNumberOfTouches == 1
     }
 
     @objc private func sendTmuxWheel(_ gesture: UIPanGestureRecognizer) {
-        // The first wheel event may enter copy mode. Finish this swipe, but leave the next drag to tmux.
         guard gesture.state == .began || gesture.state == .changed,
               canSendTmuxWheel, let view = terminalView else { return }
         var translation = gesture.translation(in: view)
