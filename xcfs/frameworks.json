@@ -97,8 +97,8 @@
       "sha256": "29b1a83a51021085cd6df8654f780b4f0403f2ae62dc0de6abd8cec2f647c087"
     },
     "TmuxNative": {
-      "url": "https://github.com/demrom/a-shell/releases/download/tmux-3.8-ios/TmuxNative.xcframework.zip",
-      "sha256": "50dcf46939c0d477763666fd006f82626d0cb9878727512c4830744f99f6be38"
+      "url": "https://github.com/holzschu/a-shell/releases/download/tmux-3.8-ios.2/TmuxNative.xcframework.zip",
+      "sha256": "53495bb6679fa48d00b31e9c44ead1dfe32f9514830407197b0f996563fb527f"
     },
     "vim": {
       "url": "https://github.com/holzschu/vim/releases/download/ios_1.0/vim.xcframework.zip",
