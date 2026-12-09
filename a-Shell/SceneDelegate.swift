@@ -3160,8 +3160,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     
     func clearScreen() {
         // Reset terminal: ^[c
-        terminalView?.feed(text: self.escape + "c")
-        self.windowPrintedContent = "";
+        let clear = {
+            self.terminalView?.feed(text: self.escape + "c")
+            self.windowPrintedContent = "";
+        }
+        if Thread.isMainThread { clear() } else { DispatchQueue.main.async(execute: clear) }
     }
     
     func executeWebAssembly(arguments: [String]?) -> Int32 {
