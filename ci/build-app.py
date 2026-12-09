@@ -353,11 +353,16 @@ def stage_resources(
             result = library.joinpath(*path.parts[2:])
         result.mkdir(parents=True)
         for index, layer in enumerate(layers):
-            member = layer["member"]
+            source = artifacts[layer["artifact"]]
+            # Without a member, the pinned download is itself the resource ZIP.
+            member = layer.get("member") or Path(urlsplit(source["url"]).path).name
             archive = group / Path(member).name
             payload = group / str(index)
             payload.mkdir()
-            copy_member(get_archive(artifacts[layer["artifact"]]), member, archive)
+            if layer.get("member"):
+                copy_member(get_archive(source), member, archive)
+            else:
+                shutil.copyfile(get_archive(source), archive)
             if member.endswith(".tar.gz"):
                 shutil.unpack_archive(archive, payload, filter="data")
             elif member.endswith(".zip"):
