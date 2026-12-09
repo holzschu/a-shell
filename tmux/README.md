@@ -6,17 +6,17 @@ The native port keeps tmux 3.8's server, command parser, layouts, renderer and s
 
 This change follows the worker pool in a-shell#1089, the Herdr integration in a-shell#1090, and the nested-worker broker. It also requires the ios_system worker execution, targeted interruption, native lifecycle, worker ownership and command-environment snapshot changes, plus Dash socket input and foreground-input ownership support.
 
-Download [tmux 3.8](https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz) and [libevent 2.1.13](https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz) into `ARCHIVES`; their checksums are listed in `sources.sha256`. Supply the matching ios_system source headers and framework, and ncurses headers. Build each platform separately:
+Download [tmux 3.8](https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz), [libevent 2.1.13](https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz) and [ncurses 6.6](https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz) into `ARCHIVES`; their checksums are listed in `sources.sha256`. Supply the matching ios_system source headers and framework. Build each platform separately:
 
 ```sh
-bash tmux/build.sh iphoneos "$ARCHIVES" "$OUTPUT/iphoneos" "$IOS_SYSTEM_SOURCE" "$DEVICE_FRAMEWORKS" "$NCURSES_INCLUDE"
-bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" "$NCURSES_INCLUDE"
+bash tmux/build.sh iphoneos "$ARCHIVES" "$OUTPUT/iphoneos" "$IOS_SYSTEM_SOURCE" "$DEVICE_FRAMEWORKS"
+bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS"
 ```
 
-The recipe verifies source checksums, applies the iOS boundary patch and builds static libevent with the native tmux framework. It produces `sdk/TmuxNative.framework`, `sdk/TmuxHost.framework` and the separate `sdk/TmuxAcceptance.framework`. Mini CI requires a universal Simulator slice. Build the Intel slice into a separate directory using the same universal Simulator ios_system framework. Merge the two Simulator binaries in each bundle before creating the XCFrameworks:
+The recipe verifies source checksums, applies the iOS boundary patch and builds static libevent and the static ncurses terminfo library with the native tmux framework. iOS has no public terminfo API, so the native framework must not link the system `libncurses`; its ncurses symbols are hidden and stripped. It produces `sdk/TmuxNative.framework`, `sdk/TmuxHost.framework` and the separate `sdk/TmuxAcceptance.framework`. Mini CI requires a universal Simulator slice. Build the Intel slice into a separate directory using the same universal Simulator ios_system framework. Merge the two Simulator binaries in each bundle before creating the XCFrameworks:
 
 ```sh
-bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator-x86_64" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" "$NCURSES_INCLUDE" x86_64
+bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator-x86_64" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" x86_64
 mkdir -p "$OUTPUT/universal-simulator" tmux/build
 for name in TmuxNative TmuxHost TmuxAcceptance; do
     arm="$OUTPUT/iphonesimulator/sdk/$name.framework"
@@ -56,4 +56,4 @@ Each active server, client and pane consumes a worker slot. Other commands share
 
 On a device, iOS gives each shell worker extension a memory limit of about 35 MB and kills a worker that goes over it. On an iPhone, `sg run` in a pane hit this limit, and tmux reported `no server running` afterwards. Run programs that need more memory, such as `sg`, in the main window.
 
-The recipe copies the tmux and libevent licenses into the native framework and `NCURSES-LICENSE` beside the host framework's compiled terminal description.
+The recipe copies the tmux, libevent and ncurses licenses into the native framework and `NCURSES-LICENSE` beside the host framework's compiled terminal description.
