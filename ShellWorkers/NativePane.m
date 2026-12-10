@@ -662,8 +662,7 @@ static int prepare_input_relay(pane_job *job) {
     relay->editor_events = kqueue();
     relay->interactive = dlsym(RTLD_DEFAULT, "storeInteractive");
     relay->job = job;
-    // Echo and line editing belong to a terminal on output; with redirected output they would corrupt it.
-    relay->cooked = !job->session_out;
+    relay->cooked = !job->session_in;
     int error = relay->socket < 0 || relay->editor_reader < 0 || relay->editor_events < 0 ? errno : 0;
     if (!error && setvbuf(reader, NULL, _IONBF, 0)) error = EIO;
     int descriptors[] = {relay->socket, input[0], input[1], relay->editor_reader, wake[0], wake[1], relay->editor_events};
@@ -1064,15 +1063,10 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             if (setvbuf(job->secret_input, NULL, _IONBF, 0)) { error = EIO; goto failed; }
         }
         if (!options->tty) {
-            // ios_system sets ASHELL_IOS_STDIN_TTY=1 when only the output is redirected ("glow file | less"):
-            // stdin stays the terminal. With /dev/null as stdin, that pipeline did not return after q.
-            int stdin_tty = 0;
-            for (size_t i = 0; i < env_count; i++)
-                if (!strcmp(envp[i], "ASHELL_IOS_STDIN_TTY=1")) stdin_tty = 1;
-            job->session_in = stdin_tty ? NULL : fopen("/dev/null", "r");
+            job->session_in = fopen("/dev/null", "r");
             job->session_out = fopen("/dev/null", "w");
             job->session_err = fopen("/dev/null", "w");
-            if ((!job->session_in && !stdin_tty) || !job->session_out || !job->session_err) { error = errno; goto failed; }
+            if (!job->session_in || !job->session_out || !job->session_err) { error = errno; goto failed; }
         }
         if (!job->is_pty) error = prepare_input_relay(job);
         if (!error) error = ashell_register_owned_streams(job->streams[0], job->streams[1], job->streams[2], &job->registration);
