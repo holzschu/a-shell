@@ -1172,7 +1172,7 @@
 		BD38832A31B54982B7A1DF41 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		C02100000000000000000001 /* Neovim/Nvim.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C02100000000000000000003 /* Neovim/Nvim.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C02100000000000000000002 /* Neovim/NvimCommand.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C02100000000000000000004 /* Neovim/NvimCommand.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		C02100000000000000000006 /* nvim-runtime in Resources */ = {isa = PBXBuildFile; fileRef = C02100000000000000000005 /* nvim-runtime */; };
+		C02100000000000000000006 /* nvim in Resources */ = {isa = PBXBuildFile; fileRef = C02100000000000000000005 /* nvim */; };
 		C14B2CCCCE38CFD39751A8F3 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C27C502276A1F0301FBC2CBA /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C3EEB3DED5B57200DA36F34E /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
@@ -3300,7 +3300,7 @@
 		BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/Worker.m; sourceTree = SOURCE_ROOT; };
 		C02100000000000000000003 /* Neovim/Nvim.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Neovim/Nvim.xcframework; sourceTree = SOURCE_ROOT; };
 		C02100000000000000000004 /* Neovim/NvimCommand.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = Neovim/NvimCommand.xcframework; sourceTree = SOURCE_ROOT; };
-		C02100000000000000000005 /* nvim-runtime */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "nvim-runtime"; path = "Neovim/nvim-runtime"; sourceTree = SOURCE_ROOT; };
+		C02100000000000000000005 /* nvim */ = {isa = PBXFileReference; lastKnownFileType = folder; name = nvim; path = Neovim/nvim; sourceTree = SOURCE_ROOT; };
 		CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/NativePane.m; sourceTree = SOURCE_ROOT; };
 		D847238C57D48CADF264887A /* ShellWorkers/Host.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ShellWorkers/Host.swift; sourceTree = SOURCE_ROOT; };
 		E70200000000000000000001 /* tmux/build/TmuxNative.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = tmux/build/TmuxNative.xcframework; sourceTree = SOURCE_ROOT; };
@@ -3661,7 +3661,7 @@
 				A22600000000000000000002 /* codex/codex.xcframework */,
 				C02100000000000000000003 /* Neovim/Nvim.xcframework */,
 				C02100000000000000000004 /* Neovim/NvimCommand.xcframework */,
-				C02100000000000000000005 /* nvim-runtime */,
+				C02100000000000000000005 /* nvim */,
 				2200010030F7400000000003 /* PhotosUI.framework */,
 				227F058230867C0300FCC674 /* node.xcframework */,
 				A22000000000000000000002 /* rg/rg.xcframework */,
@@ -5213,7 +5213,7 @@
 				229D2497257931E4004A78AC /* Preview Assets.xcassets in Resources */,
 				2230F40A257D47D100810B07 /* Assets.xcassets in Resources */,
 				229D2499257931E4004A78AC /* vim in Resources */,
-				C02100000000000000000006 /* nvim-runtime in Resources */,
+				C02100000000000000000006 /* nvim in Resources */,
 				227B24862BE033DE003A8031 /* localCertificate.pem in Resources */,
 				227B24872BE033E1003A8031 /* localCertificateKey.pem in Resources */,
 				22F87DB62EB8B3B7003251CC /* localCertificate.pfx in Resources */,

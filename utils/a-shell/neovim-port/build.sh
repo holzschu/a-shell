@@ -165,7 +165,7 @@ PLIST
   # code inside a framework, so the runtime ships as a separate app resource.
   # Existing build caches may still contain backups from an older patch invocation.
   rsync -a --delete --delete-excluded --exclude='*.orig' --exclude='*.rej' \
-    "$cache/neovim-0.12.6/runtime/" "$output/nvim-runtime/"
+    "$cache/neovim-0.12.6/runtime/" "$output/nvim/"
   install -m644 "$cache/neovim-0.12.6/LICENSE.txt" "$resources/LICENSE.txt"
   local licenses="$resources/licenses" deps="$cache/deps/build/src" dep notice
   mkdir -p "$licenses"
@@ -186,8 +186,8 @@ xcframeworks() {
   local device=${1:?Device payload} sim_arm=${2:?Arm Simulator payload}
   local sim_intel=${3:?Intel Simulator payload} output=${4:?New output directory}
   local image platform
-  diff -qr "$sim_arm/nvim-runtime" "$sim_intel/nvim-runtime"
-  diff -qr "$sim_arm/nvim-runtime" "$device/nvim-runtime"
+  diff -qr "$sim_arm/nvim" "$sim_intel/nvim"
+  diff -qr "$sim_arm/nvim" "$device/nvim"
   mkdir -p "$output"
   mkdir -p "$output/Simulator"
   for image in Nvim NvimCommand; do
@@ -203,11 +203,11 @@ xcframeworks() {
     xcrun vtool -show-build "$device/$relative/$image" | grep -Eq 'platform IOS$'
     xcodebuild -create-xcframework -framework "$device/$relative" -framework "$sim" \
       -output "$output/$image.xcframework"
-    ditto -c -k --keepParent "$output/$image.xcframework" "$output/$image.xcframework.zip"
+    ditto -c -k --norsrc --noextattr --keepParent "$output/$image.xcframework" "$output/$image.xcframework.zip"
     shasum -a 256 "$output/$image.xcframework.zip"
   done
-  ditto -c -k --keepParent "$sim_arm/nvim-runtime" "$output/nvim-runtime.zip"
-  shasum -a 256 "$output/nvim-runtime.zip"
+  ditto -c -k --norsrc --noextattr --keepParent "$sim_arm/nvim" "$output/neovim-runtime.zip"
+  shasum -a 256 "$output/neovim-runtime.zip"
 }
 
 case ${1:-} in

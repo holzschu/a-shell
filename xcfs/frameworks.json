@@ -81,12 +81,12 @@
       "sha256": "4732b1eaad5f9060faaea73b33e43fb5d59af884b3eff678df27e2abb9b98cf0"
     },
     "Nvim": {
-      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.2/Nvim.xcframework.zip",
-      "sha256": "953954a2195a1946d2daac16317a4ec2ab648c67d03d4c78be53d5fe244ad44f"
+      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.3/Nvim.xcframework.zip",
+      "sha256": "a317b9a83942e441dc6c358a38cb8c8863ba6381a991adf7a4a188b586cd6f26"
     },
     "NvimCommand": {
-      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.2/NvimCommand.xcframework.zip",
-      "sha256": "16801aefdc48ffa68ab5a12f3b8d297018a320c6e0d4fb559975712b5ae38d30"
+      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.3/NvimCommand.xcframework.zip",
+      "sha256": "93374c12058d140d2b3c2538890cf011ea9beffa593ebaca3cbb80fed81021c0"
     },
     "TmuxAcceptance": {
       "url": "https://github.com/demrom/a-shell/releases/download/tmux-3.8-ios/TmuxAcceptance.xcframework.zip",
@@ -928,8 +928,8 @@
       }
     },
     "neovim-runtime": {
-      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.2/nvim-runtime.zip",
-      "sha256": "d26db740db7895e050aa88d220ca6f93d31e4b90d716fd131f4e626ae6635bcb",
+      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.3/neovim-runtime.zip",
+      "sha256": "15c8b79b3c34d2f5f547feace658dcf83ee571bdc20f7ee6367e005cccd841cf",
       "frameworks": {}
     }
   },
@@ -952,10 +952,10 @@
           "source": "{sdk}/lib/python3.13"
         }
       ],
-      "Neovim/nvim-runtime": [
+      "Neovim/nvim": [
         {
           "artifact": "neovim-runtime",
-          "source": "nvim-runtime"
+          "source": "nvim"
         }
       ]
     },

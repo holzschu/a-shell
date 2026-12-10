@@ -55,8 +55,8 @@ while IFS= read -r -d '' path; do
     status=1
   fi
 done < <(find "$output/Frameworks" -type f -print0)
-if ! cmp -s "$cache/neovim-0.12.6/runtime/doc/if_pyth.txt" "$output/nvim-runtime/doc/if_pyth.txt"; then
-  printf 'Runtime is missing from %s\n' "nvim-runtime" >&2
+if ! cmp -s "$cache/neovim-0.12.6/runtime/doc/if_pyth.txt" "$output/nvim/doc/if_pyth.txt"; then
+  printf 'Runtime is missing from %s\n' "nvim" >&2
   status=1
 fi
 exit "$status"
