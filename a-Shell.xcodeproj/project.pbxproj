@@ -7,6 +7,7 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		731400000000000000000001 /* SSHServer.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731400000000000000000002 /* SSHServer.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		01254C24560A350B59662101 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		059C086B6EEAB7CA8D2590E6 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		0673335401F0E6294B1D6A65 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
@@ -1390,6 +1391,7 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				731400000000000000000001 /* SSHServer.framework in Embed Frameworks */,
 				E70200000000000000000006 /* tmux/build/TmuxHost.xcframework in Embed Frameworks */,
 				E70200000000000000000009 /* tmux/build/TmuxAcceptance.xcframework in Embed Frameworks */,
 				E70200000000000000000003 /* tmux/build/TmuxNative.xcframework in Embed Frameworks */,
@@ -2314,6 +2316,7 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		731400000000000000000002 /* SSHServer.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = SSHServer.framework; path = SSHServer/build/sdk/SSHServer.framework; sourceTree = SOURCE_ROOT; };
 		070AE9F6D58955EE5B3B2FB9 /* Worker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = Worker.swift; path = "$(DERIVED_FILE_DIR)/Worker.swift"; sourceTree = "<absolute>"; };
 		0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = ShellWorkers/Worker.xcconfig; sourceTree = SOURCE_ROOT; };
 		0D42108A37D6DADFD0F492BE /* ExecuteLongCommandIntent.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; path = ExecuteLongCommandIntent.swift; sourceTree = "<group>"; };
@@ -4592,6 +4595,7 @@
 		22DC1F88257012E60068004E /* ios_system */ = {
 			isa = PBXGroup;
 			children = (
+				731400000000000000000002 /* SSHServer.framework */,
 				228E13F225C95F2D0065D825 /* ios_system.xcframework */,
 				22BA51D0258E476A00923893 /* mandoc.xcframework */,
 				22DC1F8E257012F50068004E /* awk.xcframework */,
@@ -5546,6 +5550,28 @@
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
 			shellScript = "/bin/sh \"$SRCROOT/scripts/python-bytecode.sh\" --remove \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
+		};
+		F4A2D63EB5F44C25000A3200 /* Remove bundled Python bytecode */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Remove bundled Python bytecode";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/python-bytecode.sh\" --remove \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
+		};
+		F4A2D63EB5F44C25000A1200 /* Remove CPython test packages */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			name = "Remove CPython test packages";
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "/bin/sh \"$SRCROOT/scripts/python-stdlib-tests.sh\" --remove \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH\"\n";
 		};
 /* End PBXShellScriptBuildPhase section */
 

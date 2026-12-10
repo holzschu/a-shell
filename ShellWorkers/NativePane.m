@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <poll.h>
+#include <signal.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -35,6 +36,8 @@ typedef struct {
     struct rusage usage;
     int usage_available;
     int peer_control, input_closed, is_pty;
+    atomic_int interactive;
+    atomic_int foreground_command_pid;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -52,15 +55,23 @@ typedef struct {
 // One pane owns this process. Dash's optional evaluation hook borrows a fresh
 // stdin pipe, while the relay keeps the editor pipe and socket alive.
 static _Atomic(pane_job *) foreground_pane;
+
+// ios_system asks the owning pane before calling visible-terminal callbacks.
+// A different session returns -1 so the app's existing UI behavior is retained.
+__attribute__((used, visibility("default"))) int ashell_pane_interactive(const void *context, int mode) {
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!job || context != job->key) return -1;
+    if (mode >= 0) atomic_store(&job->interactive, mode != 0);
+    return atomic_load(&job->interactive);
+}
 // Dash publishes the synthetic child PID before dispatch and restores its
 // parent's PID after waiting. lastThreadId instead names the first descendant,
 // which can be a shell blocked in ios_waitpid rather than the running command.
-static _Atomic int foreground_command_pid;
 
 __attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || ios_getContext() != job->key) return 0;
-    return atomic_exchange(&foreground_command_pid, pid);
+    return atomic_exchange(&job->foreground_command_pid, pid);
 }
 
 typedef struct {
@@ -85,7 +96,6 @@ typedef struct pane_input_relay {
     int request, request_done, request_error;
     command_input *command, *requested_command;
     input_queue editor_queue, command_queue;
-    int (*interactive)(void);
     // A tty pane has no kernel line discipline in front of a cooked command.
     // The relay echoes, edits and turns Ctrl-C into an interrupt, like the
     // main terminal does for non-interactive commands.
@@ -408,7 +418,7 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
     for (size_t i = 0; i < length; i++) {
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
-        int raw = foreground && relay->interactive && relay->interactive();
+        int raw = foreground && atomic_load(&relay->command->job->interactive);
         if (relay->cooked && relay->command && !raw && byte == 3) {
             clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
@@ -484,7 +494,7 @@ static int change_input(pane_input_relay *relay) {
     return 0;
 }
 
-static int foreground_thread(pane_job *job, pthread_t *thread);
+static int foreground_thread(pane_job *job, pthread_t *thread, int *pid);
 
 static void *relay_input(void *cookie) {
     pane_input_relay *relay = cookie;
@@ -503,15 +513,16 @@ static void *relay_input(void *cookie) {
         // keeps running.
         int retry_interrupt = 0;
         if (relay->interrupt && relay->command &&
-            !(relay->interactive && relay->interactive())) {
+            !atomic_load(&relay->job->interactive)) {
             uint64_t now = clock_gettime_nsec_np(CLOCK_MONOTONIC);
             if (!relay->interrupt_deadline) relay->interrupt_deadline = now + NSEC_PER_SEC;
             pthread_t foreground;
+            int pid;
             // A lease ending meanwhile is harmless: the lookup refuses the shell itself.
             pthread_mutex_unlock(&relay->mutex);
-            int error = foreground_thread(relay->job, &foreground);
+            int error = foreground_thread(relay->job, &foreground, &pid);
             if (!error && !pthread_equal(foreground, pthread_self()))
-                pthread_cancel(foreground);
+                ios_interruptpid(pid);
             pthread_mutex_lock(&relay->mutex);
             retry_interrupt = error && now < relay->interrupt_deadline;
         }
@@ -660,7 +671,6 @@ static int prepare_input_relay(pane_job *job) {
     relay->editor_writer = input[1];
     relay->wake[0] = wake[0]; relay->wake[1] = wake[1];
     relay->editor_events = kqueue();
-    relay->interactive = dlsym(RTLD_DEFAULT, "storeInteractive");
     relay->job = job;
     // Echo and line editing belong to a terminal on output; with redirected output they would corrupt it.
     relay->cooked = !job->session_out;
@@ -918,6 +928,7 @@ static void *run_pane(void *cookie) {
         job->completion_error = error;
         job->initialized = 1;
         job->usage_available = getrusage(RUSAGE_SELF, &job->usage) == 0;
+        atomic_store(&job->foreground_command_pid, 0);
         job->done = 1;
         os_log_info(ashell_worker_log(), "Shell pane lifecycle: exit key=%{public}s status=%d error=%d", job->key, job->status, error);
         // Close the retained peer before announcing exit so output EOF is observable.
@@ -965,6 +976,7 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
         int error = ENOMEM, peer = -1, child = -1, err_child = -1;
         pane_job *job = calloc(1, sizeof(*job));
         if (!job) { atomic_store(&pane_in_flight, 0); return ENOMEM; }
+        atomic_init(&job->interactive, 0);
         job->peer_control = -1;
         error = pthread_mutex_init(&job->mutex, NULL);
         if (error) { free(job); atomic_store(&pane_in_flight, 0); return error; }
@@ -1178,12 +1190,11 @@ int ashell_pane_close_stdin(void *handle) {
 
 // The input relay calls this without job->mutex: run_pane holds that mutex
 // while it joins the relay.
-static int foreground_thread(pane_job *job, pthread_t *thread) {
-    ios_switchSession(job->key);
-    const char *name = ios_progname();
-    if (!name || !strcmp(name, "dash") || !strcmp(name, "sh")) return ENOTSUP;
-    int pid = atomic_load(&foreground_command_pid);
-    *thread = pid > 0 ? ios_getThreadId(pid) : NULL;
+static int foreground_thread(pane_job *job, pthread_t *thread, int *pid) {
+    // Scoped Dash publication uses negative PIDs for shell waiters.
+    // Inspect the target without changing the caller's session or cwd.
+    *pid = atomic_load(&job->foreground_command_pid);
+    *thread = *pid > 0 ? ios_getThreadId(*pid) : NULL;
     return !*thread || *thread == (pthread_t)-1 ? ESRCH : 0;
 }
 
@@ -1193,18 +1204,23 @@ int ashell_pane_interrupt(void *handle) {
     pthread_mutex_lock(&job->mutex);
     int error = job->done ? ESRCH : 0;
     pthread_t foreground = 0;
+    int pid = 0;
     struct termios settings;
     if (!error && job->is_pty) {
         if (tcgetattr(job->peer_control, &settings)) error = errno;
         // Raw readers (libedit, Codex, Helix) own their Ctrl-C binding.
         else if (!(settings.c_lflag & ICANON)) error = ENOTSUP;
     }
-    if (!error) error = foreground_thread(job, &foreground);
+    if (!error && !job->is_pty && job->input_relay) {
+        if (atomic_load(&job->interactive)) error = ENOTSUP;
+    }
+    if (!error) error = foreground_thread(job, &foreground, &pid);
     pthread_mutex_unlock(&job->mutex);
     if (error) return error;
     // Never cancel a shell waiter: cancellation of pthread_cond_wait can leave
     // the stock completion mutex locked. Raw TUIs already use the ETX path.
-    return pthread_equal(foreground, pthread_self()) ? ESRCH : pthread_cancel(foreground);
+    // The runtime records SIGINT for worker proxies before cancelling them.
+    return pthread_equal(foreground, pthread_self()) ? ESRCH : ios_interruptpid(pid);
 }
 
 int ashell_pane_cancel(void *handle) {
