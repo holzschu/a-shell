@@ -12,6 +12,7 @@
 #include <signal.h>
 #undef kill
 #include <poll.h>
+#include <sys/resource.h>
 #include <sys/sysctl.h>
 
 // ios_system discovers these stock host callbacks with dlsym. Each extension
@@ -316,6 +317,11 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         os_log_error(ashell_worker_log(), "Shell worker spawn broker disconnected: %{public}@", failure);
     }];
     if (!cwd || !home || !documents || !probe) { reply(EINVAL, nil, nil, getpid()); return; }
+    // The app may download iCloud files on read, but this extension starts with
+    // that policy off: reading a file not downloaded yet failed with EDEADLK, and
+    // Neovim's editor server showed it as an empty buffer.
+    if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_ON))
+        os_log_error(ashell_worker_log(), "Shell worker cannot download iCloud files on read: errno=%d", errno);
     // Resolve the host's ephemeral grants explicitly and retain them for this
     // pane, including HOME for shared command configuration and authentication.
     _directories = [NSMutableArray array];
