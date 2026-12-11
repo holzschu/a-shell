@@ -44,9 +44,7 @@ dash /absolute/path/to/phone-check.sh "$HOME/Documents/tmux-qualification-UNIQUE
 
 `pane-input-check.sh /absolute/new/directory` types into a pane through `send-keys`: a line read by `head` must be echoed and edited by Backspace, the Left and Right arrows and End, also across multibyte characters, a key that would fill a full line in mid-line must be refused, Up must recall the previous line of the same command and nothing from an earlier one, and Ctrl-C must stop `sleep 30`, both when sent while it runs and when sent right behind its command line. The directory must not exist yet.
 
-`host-pipe-check.sh /absolute/new/directory` runs `python3` from a 40x15 pane with `python3` in `ASHELL_HOST_COMMANDS`. Piped into `less`, the host command must see stdin as a terminal, and `q` must end the pipeline. It needs the matching ios_system, which passes `ASHELL_IOS_STDIN_TTY=1` to the host command. Run it first after the app starts: a later host `python3` in the same app session was seen to report a terminal stdin even without that change. The directory must not exist yet.
-
-Use an owned directory and exclusive access to the worker pool. Bound the invocation externally; a failed assertion can leave its test server alive. Expected markers are `TMUX_ACCEPTANCE_PASS`, `TMUX_PHONE_CHECK_PASS`, `TMUX_PANE_INPUT_PASS` and `HOST_PIPE_PASS`.
+Use an owned directory and exclusive access to the worker pool. Bound the invocation externally; a failed assertion can leave its test server alive. Expected markers are `TMUX_ACCEPTANCE_PASS`, `TMUX_PHONE_CHECK_PASS` and `TMUX_PANE_INPUT_PASS`.
 
 ## Runtime boundaries
 
