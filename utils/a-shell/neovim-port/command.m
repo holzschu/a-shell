@@ -32,7 +32,7 @@ int nvim_ios_main(int argc, char **argv) {
     }
     NSString *framework = [bundle stringByAppendingPathComponent:@"Frameworks/Nvim.framework"];
     // Outside the framework: App Store ingestion rejects its script-like files as unsigned code.
-    NSString *runtime = [bundle stringByAppendingPathComponent:@"nvim-runtime"];
+    NSString *runtime = [bundle stringByAppendingPathComponent:@"nvim"];
     NSString *path = [framework stringByAppendingPathComponent:@"Nvim"];
     library = dlopen(path.UTF8String, RTLD_LOCAL | RTLD_NOW);
     if (!library) {

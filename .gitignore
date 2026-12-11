@@ -85,7 +85,7 @@ Configuration.xcconfig
 /codex/codex.xcframework/
 /Herdr/Herdr.xcframework/
 /Neovim/*.xcframework/
-/Neovim/nvim-runtime/
+/Neovim/nvim/
 # Locally built native ripgrep framework
 /rg/rg.xcframework/
 helix/helix.xcframework/
