@@ -5036,6 +5036,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         // unlink(value); // close the old socket
                         continue
                     }
+                    // Do not restore ASHELL_HOST_COMMANDS for now.
+                    if name == "ASHELL_HOST_COMMANDS" {
+                        continue
+                    }
                     if (name == "TERM") && (value == "dumb") { continue }
                     if (name == "TERM") && (value == "xterm") { continue }
                     // Env vars that are files:
