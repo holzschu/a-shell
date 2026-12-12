@@ -2721,6 +2721,8 @@ public func commandUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMut
     // (for now, there's only codex)
     case "herdr":
         minRequiredVersion = "26.2"
+    default:
+        minRequiredVersion = "15"
     }
     fputs("\(args[0]) is only available for iOS \(minRequiredVersion) and above.\n", thread_stdout)
     return 0
