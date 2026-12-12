@@ -140,3 +140,4 @@ run_row "$proof/green" observed-death-after-signal 0 process-broker-executor-dea
 run_row "$proof/green" death-pending-signal 0 process-broker-executor-death-ok death-pending-signal
 run_row "$proof/green" death-lost-signal-reply 0 process-broker-executor-death-ok death-lost-signal-reply
 run_row "$proof/green" death-probe-transport 0 process-broker-executor-death-ok death-probe-transport
+run_row "$proof/green" death-reset-completion 0 process-broker-executor-death-ok death-reset-completion
