@@ -9,6 +9,8 @@ SWIFT_APPROACHABLE_CONCURRENCY = YES
 CLANG_ENABLE_OBJC_ARC = YES
 APPLICATION_EXTENSION_API_ONLY = YES
 GENERATE_INFOPLIST_FILE = YES
+// Merged into the generated Info.plist: ios_system logs under the app's subsystem.
+INFOPLIST_FILE = ShellWorkers/Worker-Info.plist
 EX_ENABLE_EXTENSION_POINT_GENERATION = YES
 ASHELL_WORKER_HOST_IDENTIFIER = $(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell-mini
 ASHELL_WORKER_COMMAND_CATALOG = Resources_mini/commandDictionary.plist

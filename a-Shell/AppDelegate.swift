@@ -231,6 +231,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 // The Stock entries require worker dispatch. Restore the base catalog if opt-in failed.
                 addCommandList(Bundle.main.path(forResource: "commandDictionary", ofType: "plist"))
             }
+            // commands that need to access ~/Library:
+            setenv("ASHELL_HOST_COMMANDS", "wasm wasm3 wasmkit man python node npm jsc jsi", 1)
+            // for a-Shell (main): add clang-llvm and TeX commands
         }
         #endif
         _ = TerminalPrompts.synchronizeSelection()
@@ -308,20 +311,30 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             updateCommands(argc: 1, argv: nil);
         }
         if #unavailable(iOS 18) {
-            replaceCommand("wasmkit", "wasmkitUnavailable", true)
+            replaceCommand("wasmkit", "commandUnavailable", true)
         }
-        if appVersion != "a-Shell-mini" {
-            if #unavailable(iOS 26.2) {
-                replaceCommand("codex", "codexUnavailable", true)
-            } else {
-                // Make sure codex (and other LLMs) are unavailable in mainland China
-                // as requested.
-                // TODO: do the same for herdr.
-                Task {
-                    if (await Storefront.current)?.countryCode == "CHN" {
-                        replaceCommand("codex", "codexUnavailableCountry", true)
-                    }
+        if #unavailable(iOS 26.2) {
+            replaceCommand("codex", "commandUnavailable", true)
+            // technically, herdr runs on iOS before 26.2, but since it cannot install codex
+            // we mark it as unavailable.
+            replaceCommand("herdr", "commandUnavailable", true)
+        } else {
+            // Make sure codex (and other LLMs) are unavailable in mainland China
+            // as requested. herdr as well.
+            Task {
+                if (await Storefront.current)?.countryCode == "CHN" {
+                    replaceCommand("codex", "commandUnavailableCountry", true)
+                    replaceCommand("herdr", "commandUnavailableCountry", true)
                 }
+            }
+        }
+        // ShellWorkers are only available on a-Shell mini, for iOS 26 and above:
+        if appVersion == "a-Shell-mini" {
+            if #unavailable(iOS 26) {
+                replaceCommand("tmux", "commandUnavailable", true)
+                replaceCommand("tmux-acceptance", "commandUnavailable", true)
+                replaceCommand("tmux-native", "commandUnavailable", true)
+                replaceCommand("nvim", "commandUnavailable", true)
             }
         }
         // for debugging TeX issues / installing a new distribution
