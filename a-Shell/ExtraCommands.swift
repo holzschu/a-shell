@@ -2693,21 +2693,36 @@ public func repeatCommand(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutableP
     return 0
 }
 
-@_cdecl("codexUnavailable")
-public func codexUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
-    fputs("codex requires iOS 26.2 or later.\n", thread_stderr)
+@_cdecl("commandUnavailableCountry")
+public func commandUnavailableCountry(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let args = convertCArguments(argc: argc, argv: argv) else { return 1 }
+    fputs("\(args[0]) is not available in your country.\n", thread_stderr)
     return 1
 }
 
-@_cdecl("codexUnavailableCountry")
-public func codexUnavailableCountry(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
-    fputs("codex is not available in your country.\n", thread_stderr)
-    return 1
-}
-
-@_cdecl("wasmkitUnavailable")
-public func wasmkitUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
-    fputs("wasmkit is only available for iOS 18 and above.\n", thread_stdout)
+@_cdecl("commandUnavailable")
+public func commandUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let args = convertCArguments(argc: argc, argv: argv) else { return 1 }
+    var minRequiredVersion = "15"
+    switch (args[0]) {
+    case "wasmkit":
+        minRequiredVersion = "18"
+    case "tmux":
+        fallthrough
+    case "tmux-native":
+        fallthrough
+    case "tmux-acceptance":
+        fallthrough
+    case "nvim":
+        minRequiredVersion = "26"
+    case "codex":
+        minRequiredVersion = "26.2"
+    // The min required version for herdr is the minimum version for all agents
+    // (for now, there's only codex)
+    case "herdr":
+        minRequiredVersion = "26.2"
+    }
+    fputs("\(args[0]) is only available for iOS \(minRequiredVersion) and above.\n", thread_stdout)
     return 0
 }
 
