@@ -6,6 +6,7 @@
 #include <signal.h>
 #include <poll.h>
 #include <stdatomic.h>
+#include <sys/socket.h>
 #include <sys/wait.h>
 #import <objc/runtime.h>
 #include "ProcessGrantWire.h"
@@ -21,6 +22,7 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
 
 // Both connections use Foundation XPC. This Simulator fixture substitutes
 // worker allocation, retirement, observer callbacks, and worker termination in fault rows.
+// The reset row also substitutes the worker's completion descriptor.
 // The command dictionary contains only the fixture; no UIKit alert should run.
 void display_alert(NSString *title, NSString *message) { (void)title; (void)message; abort(); }
 bool ashell_stock_ssh_enabled(void) { return false; }
@@ -80,7 +82,7 @@ void ashell_extension_disconnect(NSXPCConnection *connection) {
 }
 @end
 
-static NSXPCListener *listen(EndpointDelegate *delegate, id service, Protocol *wire) {
+static NSXPCListener *listen_xpc(EndpointDelegate *delegate, id service, Protocol *wire) {
     delegate.service = service;
     delegate.wire = wire;
     NSXPCListener *listener = NSXPCListener.anonymousListener;
@@ -155,6 +157,7 @@ static void wait_for_marker(NSString *path) {
 @property(nonatomic) BOOL deathAfterSignal;
 @property(nonatomic, strong) dispatch_semaphore_t signalEntered;
 @property(atomic, copy) void (^heldSignalReply)(int);
+@property(nonatomic) BOOL resetCompletion;
 @property(nonatomic) int executorStatus;
 @end
 @implementation DropCommitReply
@@ -205,7 +208,20 @@ static void wait_for_marker(NSString *path) {
         [self.worker commitTrackedPaneV1:request completion:device reply:reply];
         return;
     }
-    [self.worker commitTrackedPaneV1:request completion:writer reply:^(int error) {
+    NSFileHandle *completion = writer;
+    NSFileHandle *discardedReader = nil;
+    if (self.resetCompletion) {
+        int endpoints[2];
+        assert(socketpair(AF_UNIX, SOCK_DGRAM, 0, endpoints) == 0);
+        completion = [[NSFileHandle alloc] initWithFileDescriptor:endpoints[1] closeOnDealloc:YES];
+        discardedReader = [[NSFileHandle alloc] initWithFileDescriptor:endpoints[0] closeOnDealloc:YES];
+    }
+    [self.worker commitTrackedPaneV1:request completion:completion reply:^(int error) {
+        if (discardedReader) {
+            // Close the transported writer. The broker drops its own copy after commit returns.
+            [writer closeFile];
+            [discardedReader closeFile];
+        }
         if (error) { reply(error); return; }
         wait_for_marker(self.marker);
         if (self.deathAfterSignal) { reply(0); return; }
@@ -390,8 +406,9 @@ int main(int argc, char **argv) {
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
         bool observedAfterSignal = argc == 3 && strcmp(argv[2], "observed-death-after-signal") == 0;
+        bool resetCompletion = argc == 3 && strcmp(argv[2], "death-reset-completion") == 0;
         bool probeTransportLoss = argc == 3 && strcmp(argv[2], "death-probe-transport") == 0;
-        bool deathAfterSignal = probeTransportLoss || observedAfterSignal || (argc == 3 && strcmp(argv[2], "death-after-signal") == 0);
+        bool deathAfterSignal = resetCompletion || probeTransportLoss || observedAfterSignal || (argc == 3 && strcmp(argv[2], "death-after-signal") == 0);
         bool lostSignalReply = argc == 3 && strcmp(argv[2], "death-lost-signal-reply") == 0;
         bool pendingSignal = lostSignalReply || (argc == 3 && strcmp(argv[2], "death-pending-signal") == 0);
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
@@ -426,11 +443,12 @@ int main(int argc, char **argv) {
             fault.deferExecutorStatus = lateDeathStatus;
             fault.deathAfterSignal = deathAfterSignal || pendingSignal;
             if (pendingSignal) fault.signalEntered = dispatch_semaphore_create(0);
+            fault.resetCompletion = resetCompletion;
             fault.executorStatus = missingDeathStatus ? AShellExecutorDeathWithoutStatus : SIGKILL;
             workerService = fault;
         }
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
-        NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen(worker, workerService, @protocol(AShellPaneWire));
+        NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_xpc(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
         EndpointDelegate *owned __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         EndpointDelegate *foreign __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
@@ -451,8 +469,8 @@ int main(int argc, char **argv) {
             fputs("tracked worker signal unavailable\n", stderr);
             return 87;
         }
-        NSXPCListener *listener = listen(owned, broker, @protocol(AShellSpawnBrokerWire));
-        NSXPCListener *other = listen(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
+        NSXPCListener *listener = listen_xpc(owned, broker, @protocol(AShellSpawnBrokerWire));
+        NSXPCListener *other = listen_xpc(foreign, ashell_spawn_broker(), @protocol(AShellSpawnBrokerWire));
         NSUUID *request = NSUUID.UUID;
         NSXPCConnection *first = connect_broker(listener);
         id<AShellSpawnBrokerWire> initial = broker_proxy(first);
