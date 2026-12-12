@@ -7,6 +7,7 @@
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
+#include <signal.h>
 #include <stdatomic.h>
 #include <stdbool.h>
 #include <limits.h>
@@ -58,7 +59,10 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, strong) NSFileHandle *errorOutput;
 @property(atomic) BOOL interrupted;
 @property(atomic) BOOL cancelled;
-@property(atomic) int executorExit; // 0 pending, -1 no wait status, otherwise kernel status + 1
+@property(atomic) int executorExit; // 0 pending, negative observer outcome, otherwise kernel status + 1
+// Both signal fields are protected by @synchronized(pane).
+@property(nonatomic) NSUInteger pendingTerminations;
+@property(nonatomic) BOOL terminationAcknowledged;
 @property(nonatomic, strong) NSUUID *request;
 @property(nonatomic, strong) NSFileHandle *completionReader;
 @property(nonatomic, strong) NSFileHandle *completionWriter;
@@ -463,6 +467,31 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     if (!child.tracked) { reply(-ECHILD, 0); return; }
     [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
+- (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
+    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    BrokerChild *child = request ? [self child:request.UUIDString] : nil;
+    if (!child.tracked) { reply(ESRCH); return; }
+    RemotePane *pane = (__bridge RemotePane *)child.job;
+    @synchronized (pane) {
+        int observed = pane.executorExit;
+        if (observed > 0 || observed == AShellExecutorDeathWithoutStatus) { reply(ESRCH); return; }
+        if (observed < 0 || pane.interrupted) { reply(EPIPE); return; }
+        if (signal == SIGTERM) pane.pendingTerminations++;
+    }
+    void (^finish)(int) = ^(int result) {
+        if (signal == SIGTERM) {
+            @synchronized (pane) {
+                if (!result) pane.terminationAcknowledged = YES;
+                pane.pendingTerminations--;
+            }
+        }
+        reply(result);
+    };
+    id<AShellPaneWire> proxy = [pane.connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
+        finish(EPIPE);
+    }];
+    [proxy signalPaneV1:request signal:signal reply:finish];
+}
 - (void)pollChild:(NSString *)token reply:(void (^)(int, int))reply {
     [self pollChildUsage:token reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
@@ -676,7 +705,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         if (!error && request) {
             if (workerPID <= 0 || connection.processIdentifier != workerPID) error = EPROTO;
             else error = ashell_extension_observe(connection, workerPID, ^(int status) {
-                weak.executorExit = status < 0 ? -1 : status + 1;
+                weak.executorExit = status < 0 ? status : status + 1;
             });
         } else if (!request && workerPID > 0) {
             // Preserve the legacy best-effort registration after immediate spawn.
@@ -746,15 +775,23 @@ static int remote_pane_poll_usage(void *job, int *status_out, struct rusage *usa
             if (reported == 1 && wait_status) *wait_status = W_EXITCODE(*status_out & 0xff, 0);
             return reported;
         }
-        if (observed > 0) {
+        if (observed < 0 && observed != AShellExecutorDeathWithoutStatus) return -EPIPE;
+        if (observed) {
             int raw = observed - 1;
+            if (observed == AShellExecutorDeathWithoutStatus) {
+                // A confirmed death is terminal even without a kernel status.
+                // The acknowledgment supplies a fallback, not the cause of death.
+                @synchronized (pane) {
+                    if (!pane.terminationAcknowledged && pane.pendingTerminations) return 0;
+                    raw = W_EXITCODE(0, pane.terminationAcknowledged ? SIGTERM : SIGKILL);
+                }
+            }
             if (WIFSIGNALED(raw)) *status_out = 128 + WTERMSIG(raw);
             else if (WIFEXITED(raw)) *status_out = WEXITSTATUS(raw);
             else return -EIO;
             if (wait_status) *wait_status = raw;
             return 1;
         }
-        if (observed < 0) return -EPIPE;
         // Connection loss may arrive before the armed exit observer runs.
         if (pane.interrupted) return 0;
     } else {

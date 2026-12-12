@@ -6,6 +6,7 @@
 - (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
+- (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)poll:(void (^)(int, int))reply;
 - (void)pollUsage:(void (^)(int, int, NSData *))reply;
 - (void)resize:(unsigned)cols rows:(unsigned)rows reply:(void (^)(int))reply;
@@ -31,6 +32,9 @@ static inline NSXPCInterface *ashell_pane_wire_interface(void) {
 }
 
 NSObject<AShellPaneWire> *ashell_worker_service(void);
+
+// The observer returns a raw status or one of these distinct outcomes.
+enum { AShellExecutorDeathWithoutStatus = -1, AShellExecutorObservationExpired = -2 };
 
 // Committed records permission to run. Losing the lease before the runner
 // receives it can leave no command effects and no reportable wait status.
@@ -64,6 +68,8 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
 - (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;
+// 0 probes the tracked lease; SIGTERM asks its executor to terminate.
+- (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)bookmarkedDirectory:(NSString * _Nonnull)path reply:(void (^ _Nonnull)(NSString * _Nonnull))reply;
 - (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;
 - (void)spawnHostChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;

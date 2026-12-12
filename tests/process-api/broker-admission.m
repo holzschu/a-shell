@@ -233,6 +233,9 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 @property(nonatomic) BOOL wrongPeerPID;
 @property(nonatomic) BOOL simulateExecutorDeath;
 @property(nonatomic) BOOL deferExecutorStatus;
+@property(nonatomic) BOOL deathAfterSignal;
+@property(nonatomic, strong) dispatch_semaphore_t signalEntered;
+@property(atomic, copy) void (^heldSignalReply)(int);
 @property(nonatomic) int executorStatus;
 @end
 @implementation DropCommitReply
@@ -246,6 +249,12 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
     [self.worker preparePaneV1:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separate stockSSH:stockSSH reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) {
         reply(result, output, errors, self.wrongPeerPID ? pid + 1 : pid);
     }];
+}
+- (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
+    if (!self.signalEntered) { [self.worker signalPaneV1:request signal:signal reply:reply]; return; }
+    assert(signal == SIGTERM);
+    self.heldSignalReply = reply;
+    dispatch_semaphore_signal(self.signalEntered);
 }
 - (void)terminate:(void (^)(void))reply {
     // Termination is the ExtensionFoundation boundary here: the service and
@@ -281,6 +290,7 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
         if (error) { reply(error); return; }
         for (unsigned i = 0; i < 100 && access(self.marker.fileSystemRepresentation, F_OK); i++) usleep(10000);
         assert(access(self.marker.fileSystemRepresentation, F_OK) == 0);
+        if (self.deathAfterSignal) { reply(0); return; }
         if (self.simulateExecutorDeath) {
             // The co-process fixture cannot kill just the worker. This does
             // not exercise the kqueue source in the host pool.
@@ -441,6 +451,29 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
                (commit ? "process-indexed-commit-ok" : "process-indexed-release-ok"));
 }
 
+static int signalPipe[2];
+static void record_termination(int signal) {
+    int saved = errno;
+    char byte = (char)signal;
+    if (write(signalPipe[1], &byte, 1) != 1) _Exit(86);
+    errno = saved;
+}
+
+static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
+    __block int code = -1;
+    [broker signalChildV1:request signal:SIGINT reply:^(int result) { code = result; }];
+    assert(code == ENOTSUP);
+    [broker signalChildV1:request signal:SIGTERM reply:^(int result) { code = result; }];
+    assert(code == 0);
+    struct pollfd receipt = {.fd = signalPipe[0], .events = POLLIN};
+    int ready;
+    do { ready = poll(&receipt, 1, 1000); } while (ready == -1 && errno == EINTR);
+    char byte;
+    assert(ready == 1 && read(signalPipe[0], &byte, 1) == 1 && byte == SIGTERM);
+    [broker signalChildV1:request signal:0 reply:^(int result) { code = result; }];
+    assert(code == 0);
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -465,8 +498,21 @@ int main(int argc, char **argv) {
         bool wrongPeerPID = argc == 3 && strcmp(argv[2], "wrong-peer-pid") == 0;
         bool missingDeathStatus = argc == 3 && strcmp(argv[2], "death-unobserved-status") == 0;
         bool lateDeathStatus = argc == 3 && strcmp(argv[2], "death-late-status") == 0;
-        bool simulateExecutorDeath = lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
-        assert(argc == 2 || hostAOT || indexedSender || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath);
+        bool observedAfterSignal = argc == 3 && strcmp(argv[2], "observed-death-after-signal") == 0;
+        bool probeTransportLoss = argc == 3 && strcmp(argv[2], "death-probe-transport") == 0;
+        bool deathAfterSignal = probeTransportLoss || observedAfterSignal || (argc == 3 && strcmp(argv[2], "death-after-signal") == 0);
+        bool lostSignalReply = argc == 3 && strcmp(argv[2], "death-lost-signal-reply") == 0;
+        bool pendingSignal = lostSignalReply || (argc == 3 && strcmp(argv[2], "death-pending-signal") == 0);
+        bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
+        bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
+        bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
+        assert(argc == 2 || hostAOT || indexedSender || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        if (needsSignal) {
+            assert(pipe(signalPipe) == 0);
+            struct sigaction handler = { .sa_handler = record_termination };
+            sigemptyset(&handler.sa_mask);
+            assert(sigaction(SIGTERM, &handler, NULL) == 0);
+        }
         signal(SIGALRM, deadline);
         alarm(12);
         joinMainThread = false;
@@ -480,8 +526,9 @@ int main(int argc, char **argv) {
         assert(workerServiceEntry);
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
+        DropCommitReply *fault = nil;
         if (hostAOT || indexedSender || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
-            DropCommitReply *fault = [DropCommitReply new];
+            fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
             fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot;
@@ -491,7 +538,9 @@ int main(int argc, char **argv) {
             fault.wrongPeerPID = wrongPeerPID;
             fault.simulateExecutorDeath = simulateExecutorDeath;
             fault.deferExecutorStatus = lateDeathStatus;
-            fault.executorStatus = missingDeathStatus ? -1 : SIGKILL;
+            fault.deathAfterSignal = deathAfterSignal || pendingSignal;
+            if (pendingSignal) fault.signalEntered = dispatch_semaphore_create(0);
+            fault.executorStatus = missingDeathStatus ? AShellExecutorDeathWithoutStatus : SIGKILL;
             workerService = fault;
         }
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
@@ -541,6 +590,10 @@ int main(int argc, char **argv) {
         }
         if ((indexedCommit || indexedRelease) && ![broker respondsToSelector:@selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:)]) {
             fputs("indexed worker admission unavailable\n", stderr);
+            return 87;
+        }
+        if (needsSignal && ![broker respondsToSelector:@selector(signalChildV1:signal:reply:)]) {
+            fputs("tracked worker signal unavailable\n", stderr);
             return 87;
         }
         NSXPCListener *listener = listen(owned, broker, @protocol(AShellSpawnBrokerWire));
@@ -620,7 +673,7 @@ int main(int argc, char **argv) {
         [initial releaseChild:refused.UUIDString];
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
-        if (simulateExecutorDeath) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
+        if (simulateExecutorDeath || trackedSignal) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
         if (nullDevice) {
             [environment addObject:@"ASHELL_FIXTURE_NULL_DEVICE=1"];
             if ([[NSFileManager defaultManager] fileExistsAtPath:[cwd stringByAppendingPathComponent:@"null-guest.wasm"]])
@@ -659,6 +712,21 @@ int main(int argc, char **argv) {
         assert(code == ESRCH);
         [initial claimPaneCommitV1:request reply:^(int result) { code = result; }];
         assert(code == ESRCH); // Knowing a request does not own the final hop.
+        if (trackedSignal) {
+            [initial signalChildV1:request signal:SIGTERM reply:^(int result) { code = result; }];
+            assert(code == ESRCH); // Prepared is not committed.
+            [initial commitChildV1:request reply:^(int result) { code = result; }];
+            assert(code == 0);
+            [broker_proxy(outsider) signalChildV1:request signal:SIGTERM reply:^(int result) { code = result; }];
+            assert(code == ESRCH);
+            id<AShellPaneWire> workerProxy = [workerConnection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { abort(); }];
+            [workerProxy signalPaneV1:request signal:SIGINT reply:^(int result) { code = result; }];
+            assert(code == ENOTSUP);
+            verify_signal(initial, request);
+            puts("process-broker-tracked-signal-ok");
+            fflush(stdout);
+            _Exit(0);
+        }
         if (dropBeforeClaim || invalidCompletion) {
             int refusal = invalidCompletion ? EPROTO : EPIPE;
             [initial commitChildV1:request reply:^(int result) { code = result; }];
@@ -681,11 +749,20 @@ int main(int argc, char **argv) {
             assert(code == 0);
             [initial childAdmissionV1:request reply:^(int result, int state) { code = result; decision = state; }];
             assert(code == 0 && decision == AShellChildCommitted);
-            // The fixture supplies the observer's unreported-retirement result.
+            [initial reapChildV1:request reply:^(int result, int value) { code = result; assert(value == 0); }];
+            assert(code == 0); // Permission and a dropped connection do not prove death.
             assert(executorExit);
-            executorExit(-1);
+            executorExit(AShellExecutorObservationExpired);
+            __block int expiredStatus = -1;
+            [initial reapChildV1:request reply:^(int result, int value) { code = result; expiredStatus = value; }];
+            if (code != -EPIPE) fprintf(stderr, "wait after observation expiry: %d\n", code);
+            assert(code == -EPIPE && expiredStatus == 0);
+            if ([broker respondsToSelector:@selector(signalChildV1:signal:reply:)]) {
+                [initial signalChildV1:request signal:0 reply:^(int result) { code = result; }];
+                if (code != EPIPE) fprintf(stderr, "signal probe after expiry: %d\n", code);
+                assert(code == EPIPE);
+            }
             [initial reapChildV1:request reply:^(int result, int value) { code = result; }];
-            fprintf(stderr, "claim-without-start wait: %d\n", code);
             assert(code == -EPIPE);
             [initial commitChildV1:request reply:^(int result) { code = result; }];
             assert(code == 0);
@@ -713,13 +790,53 @@ int main(int argc, char **argv) {
                 assert(code == 0);
                 executorExit(SIGKILL);
             }
+            if (deathAfterSignal) {
+                verify_signal(recovered, request);
+                [workerConnection invalidate];
+                if (probeTransportLoss) {
+                    for (unsigned i = 0; i < 100 && !atomic_load(&workerDisconnects); i++) usleep(10000);
+                    assert(atomic_load(&workerDisconnects) > 0);
+                    [recovered signalChildV1:request signal:0 reply:^(int result) { code = result; }];
+                    if (code != EPIPE) fprintf(stderr, "signal probe after transport loss: %d\n", code);
+                    assert(code == EPIPE);
+                }
+                [recovered reapChildV1:request reply:^(int result, int status) { code = result; assert(status == 0); }];
+                if (code != 0) fprintf(stderr, "wait before death: %d\n", code);
+                assert(code == 0);
+                executorExit(observedAfterSignal ? SIGKILL : AShellExecutorDeathWithoutStatus);
+            }
+            if (pendingSignal) {
+                dispatch_semaphore_t done = dispatch_semaphore_create(0);
+                dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+                    [recovered signalChildV1:request signal:SIGTERM reply:^(int result) {
+                        assert(result == (lostSignalReply ? EPIPE : 0));
+                        dispatch_semaphore_signal(done);
+                    }];
+                });
+                assert(dispatch_semaphore_wait(fault.signalEntered, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+                assert(executorExit);
+                executorExit(AShellExecutorDeathWithoutStatus);
+                fputs("reap while SIGTERM reply is held\n", stderr);
+                [recovered reapChildV1:request reply:^(int result, int status) { assert(result == 0 && status == 0); }];
+                void (^acknowledge)(int) = fault.heldSignalReply;
+                assert(acknowledge);
+                fault.heldSignalReply = nil;
+                if (lostSignalReply) [workerConnection invalidate];
+                else acknowledge(0);
+                assert(dispatch_semaphore_wait(done, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC)) == 0);
+            }
+            int expectedSignal = (deathAfterSignal && !observedAfterSignal) || (pendingSignal && !lostSignalReply) ? SIGTERM : SIGKILL;
             [recovered reapChildV1:request reply:^(int result, int status) {
                 code = result;
-                if (result == 1) assert(status == (simulateExecutorDeath ? SIGKILL : W_EXITCODE(3, 0)));
+                if (result == 1) {
+                    if (simulateExecutorDeath) assert(WIFSIGNALED(status) && WTERMSIG(status) == expectedSignal);
+                    else assert(WIFEXITED(status) && WEXITSTATUS(status) == 3);
+                }
             }];
-            assert(code == (missingDeathStatus ? -EPIPE : 1));
+            if (code != 1) fprintf(stderr, "wait after death: %d\n", code);
+            assert(code == 1);
             [recovered reapChildV1:request reply:^(int result, int status) { code = result; }];
-            assert(code == (missingDeathStatus ? -EPIPE : -ECHILD));
+            assert(code == -ECHILD);
             assert([[NSData dataWithContentsOfFile:marker] isEqualToData:[NSData dataWithBytes:"B" length:1]]);
             const char *line = lateDeathStatus ? "process-broker-late-status-ok\n" :
                 simulateExecutorDeath ? "process-broker-executor-death-ok\n" : "process-broker-final-hop-status-ok\n";

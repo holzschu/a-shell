@@ -134,3 +134,9 @@ run_row "$proof/green" wrong-peer-pid 0 process-broker-peer-refusal-ok wrong-pee
 run_row "$proof/green" executor-death 0 process-broker-executor-death-ok executor-death
 run_row "$proof/green" death-late-status 0 process-broker-late-status-ok death-late-status
 run_row "$proof/green" death-unobserved-status 0 process-broker-executor-death-ok death-unobserved-status
+run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
+run_row "$proof/green" death-after-signal 0 process-broker-executor-death-ok death-after-signal
+run_row "$proof/green" observed-death-after-signal 0 process-broker-executor-death-ok observed-death-after-signal
+run_row "$proof/green" death-pending-signal 0 process-broker-executor-death-ok death-pending-signal
+run_row "$proof/green" death-lost-signal-reply 0 process-broker-executor-death-ok death-lost-signal-reply
+run_row "$proof/green" death-probe-transport 0 process-broker-executor-death-ok death-probe-transport
