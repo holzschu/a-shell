@@ -610,6 +610,21 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
 }
+- (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
+    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    @synchronized (self) {
+        if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
+        if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
+        // Queue the reply before allowing SIGTERM to stop this executor.
+        reply(0);
+        if (signal == SIGTERM) [connection scheduleSendBarrierBlock:^{
+            @synchronized (self) {
+                if (self->_pane && [self->_request isEqual:request]) kill(getpid(), SIGTERM);
+            }
+        }];
+    }
+}
 - (void)terminate:(void (^)(void))reply {
     // AppExtensionProcess.invalidate releases the host's assertion but permits
     // process reuse. End this dedicated worker even if its command ignores EOF.
