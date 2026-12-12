@@ -222,5 +222,7 @@
 	<true/>
 	<key>ShellWorkerCount</key>
 	<integer>10</integer>
+	<key>iOS_system_log_subsystem</key>
+	<string>AsheKube.a-Shell</string>
 </dict>
 </plist>
