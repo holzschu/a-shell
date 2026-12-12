@@ -149,8 +149,8 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 - (id)forwardingTargetForSelector:(SEL)selector {
     return [self.worker respondsToSelector:selector] ? self.worker : [super forwardingTargetForSelector:selector];
 }
-- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
-    [self.worker preparePaneV1:request command:command cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separate stockSSH:stockSSH reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) {
+- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self.worker preparePaneV1:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separate stockSSH:stockSSH reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) {
         reply(result, output, errors, self.wrongPeerPID ? pid + 1 : pid);
     }];
 }

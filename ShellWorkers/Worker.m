@@ -2,6 +2,7 @@
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
 #include "ProcessGrantWire.h"
+#include "WorkerLog.h"
 #include <unistd.h>
 #include <stdlib.h>
 #include <stdatomic.h>
@@ -13,6 +14,8 @@
 #include <sys/socket.h>
 #undef kill
 #include <poll.h>
+#include <sys/resource.h>
+#include <sys/sysctl.h>
 
 // ios_system discovers these stock host callbacks with dlsym. Each extension
 // owns one shell; its socket already carries input directly to the command.
@@ -66,12 +69,41 @@ __attribute__((used, visibility("default"))) int clear(int argc, char **argv) {
     return fputs("\033[H\033[2J", thread_stdout) == EOF || fflush(thread_stdout) == EOF ? 1 : 0;
 }
 
+static NSString *app_group_identifier(void) {
+    NSBundle *app = [NSBundle bundleWithURL:NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent];
+    return [app objectForInfoDictionaryKey:@"AppGroupIdentifier"];
+}
+
 // Query the extension's real entitlement through Foundation. The containing
 // app's existing metadata names the shared container; no path is manufactured.
 __attribute__((used, visibility("default"))) int ashell_worker_has_shared_container(void) {
-    NSBundle *app = [NSBundle bundleWithURL:NSBundle.mainBundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent];
-    NSString *group = [app objectForInfoDictionaryKey:@"AppGroupIdentifier"];
+    NSString *group = app_group_identifier();
     return group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group] != nil;
+}
+
+static NSString *const workerBookmarkKey = @"ashellWorkerBookmarkNames";
+
+// List the pane's startup snapshot. Only the app resolves and refreshes
+// security-scoped bookmarks; listing a name does not grant access to its path.
+__attribute__((used, visibility("default"))) int showmarks(int argc, char **argv) {
+    NSDictionary<NSString *, NSString *> *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:workerBookmarkKey];
+    if (argc <= 1) {
+        for (NSString *name in [names.allKeys sortedArrayUsingSelector:@selector(compare:)])
+            fprintf(thread_stdout, "~%s: %s\n", name.UTF8String, names[name].UTF8String);
+    } else {
+        for (int i = 1; i < argc; i++) {
+            if (!argv[i]) return 0;
+            NSString *name = [NSString stringWithUTF8String:argv[i]];
+            NSString *path = name ? names[name] : nil;
+            if (path) {
+                fprintf(thread_stdout, "~%s: %s\n", argv[i], path.UTF8String);
+            } else {
+                fprintf(thread_stderr, "%s: not found", argv[i]);
+                if (i == 1) fprintf(thread_stderr, "Usage: %s (show all bookmarks) \n%s shortName (show bookmark for shortName)\n", argv[0], argv[0]);
+            }
+        }
+    }
+    return 0;
 }
 
 static int check_directory(NSURL *url) {
@@ -254,25 +286,100 @@ __attribute__((used, visibility("default"))) int ashell_worker_host_interrupt(vo
 __attribute__((used, visibility("default"))) int ashell_worker_resize(void *job, unsigned cols, unsigned rows) { return ashell_worker_host_resize(job, cols, rows); }
 __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *job) { return ashell_worker_host_interrupt(job); }
 
+// Foundation and ios_system may spell the same host path with or without /private.
+static NSString *worker_container_path(NSString *path) {
+    return [path hasPrefix:@"/private/var/"] ? [path substringFromIndex:8] : path;
+}
+
+static void worker_storage_environment(NSMutableArray<NSString *> *environment, NSURL *documentsURL) {
+    // The worker has a write grant for Documents, not the host's Library.
+    // Replace only the built-in defaults; keep distinct inherited overrides.
+    NSString *library = [documentsURL.URLByDeletingLastPathComponent.path stringByAppendingPathComponent:@"Library"];
+    NSArray<NSArray<NSString *> *> *paths = @[
+        @[@"XDG_CONFIG_HOME", @"Preferences", @".config"],
+        @[@"XDG_DATA_HOME", @"", @".local/share"],
+        @[@"XDG_STATE_HOME", @"", @".local/state"],
+        @[@"XDG_CACHE_HOME", @"Caches", @".cache"],
+        @[@"PYTHONPYCACHEPREFIX", @"__pycache__", @".cache/python"],
+    ];
+    for (NSArray<NSString *> *path in paths) {
+        NSString *prefix = [path[0] stringByAppendingString:@"="];
+        NSString *stock = worker_container_path(path[1].length ? [library stringByAppendingPathComponent:path[1]] : library);
+        NSString *replacement = [prefix stringByAppendingString:[documentsURL.path stringByAppendingPathComponent:path[2]]];
+        BOOL inherited = NO;
+        for (NSUInteger i = 0; i < environment.count; i++) {
+            NSString *entry = environment[i];
+            if (![entry hasPrefix:prefix]) continue;
+            inherited = YES;
+            NSString *value = worker_container_path([entry substringFromIndex:prefix.length]);
+            if ([value isEqualToString:stock]) environment[i] = replacement;
+        }
+        if (!inherited) [environment addObject:replacement];
+    }
+    // Neovim runs inside the app and exports its default log path under Library;
+    // drop that value so a worker's Neovim logs under the remapped XDG_STATE_HOME.
+    NSString *log = worker_container_path([library stringByAppendingPathComponent:@"nvim/nvim.log"]);
+    for (NSUInteger i = environment.count; i > 0; i--) {
+        NSString *entry = environment[i - 1];
+        if ([entry hasPrefix:@"NVIM_LOG_FILE="] && [worker_container_path([entry substringFromIndex:14]) isEqualToString:log])
+            [environment removeObjectAtIndex:i - 1];
+    }
+}
+
 @interface PaneService : NSObject <AShellPaneWire>
 @end
+
+// ASHELL_WORKER_WAIT_DEBUGGER=1 holds every new worker before its pane setup,
+// any other value only a worker whose command is that name, so a debugger
+// can attach by the logged PID before spawn: sets the pane up and run_pane
+// runs. The host waits for the spawn reply without a deadline; the cap keeps
+// a forgotten variable from hanging the pane.
+static const int debuggerWaitSeconds = 120;
+
+static BOOL being_debugged(void) {
+    struct kinfo_proc info;
+    size_t size = sizeof(info);
+    int name[] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, getpid()};
+    return sysctl(name, 4, &info, &size, NULL, 0) == 0 && (info.kp_proc.p_flag & P_TRACED);
+}
+
+static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
+    NSString *const prefix = @"ASHELL_WORKER_WAIT_DEBUGGER=";
+    const char *wanted = NULL;
+    for (NSString *value in env)
+        if ([value hasPrefix:prefix]) wanted = [value substringFromIndex:prefix.length].UTF8String;
+    if (!wanted || !*wanted) return;
+    int length;
+    const char *name = ashell_worker_command_name(command.UTF8String, &length);
+    if (strcmp(wanted, "1") && (strlen(wanted) != (size_t)length || strncmp(wanted, name, length))) return;
+    os_log_error(ashell_worker_log(), "Shell worker waiting for debugger: identity=%{public}@ pid=%d command=%{public}.*s timeout_s=%d",
+        NSBundle.mainBundle.bundleIdentifier, getpid(), length, name, debuggerWaitSeconds);
+    for (int tick = 0; tick < debuggerWaitSeconds * 10; tick++) {
+        if (being_debugged()) {
+            os_log_info(ashell_worker_log(), "Shell worker debugger attached: pid=%d", getpid());
+            return;
+        }
+        usleep(100000);
+    }
+    os_log_error(ashell_worker_log(), "Shell worker debugger wait timed out: pid=%d timeout_s=%d", getpid(), debuggerWaitSeconds);
+}
 
 @implementation PaneService {
     void *_pane;
     NSUUID *_request;
     NSMutableArray<NSURL *> *_directories;
 }
-- (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
-    [self startPane:nil command:command cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:secretInput stockSSH:stockSSH indexed:nil reply:reply];
+- (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self startPane:nil command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:secretInput stockSSH:stockSSH indexed:nil reply:reply];
 }
-- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (!request) { reply(EINVAL, nil, nil, getpid()); return; }
-    [self startPane:request command:command cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:stockSSH indexed:nil reply:reply];
+    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:stockSSH indexed:nil reply:reply];
 }
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (!request || !image || !continuation || arguments.count < 2) { reply(EINVAL, nil, nil, getpid()); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil, getpid()); return; }
-    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane) {
+    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane) {
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
         size_t count = 0;
         int workingDirectory = -1;
@@ -302,14 +409,20 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
         return error;
     } reply:reply];
 }
-- (void)startPane:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH indexed:(IndexedPanePreparation)indexed reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+- (void)startPane:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH indexed:(IndexedPanePreparation)indexed reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (_pane) { reply(EBUSY, nil, nil, getpid()); return; }
+    wait_for_debugger(command, env);
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     connection.remoteObjectInterface = ashell_spawn_broker_wire_interface();
     spawnBroker = [connection synchronousRemoteObjectProxyWithErrorHandler:^(NSError *failure) {
-        NSLog(@"Shell worker spawn broker disconnected: %@", failure);
+        os_log_error(ashell_worker_log(), "Shell worker spawn broker disconnected: %{public}@", failure);
     }];
     if (!cwd || !home || !documents || !probe) { reply(EINVAL, nil, nil, getpid()); return; }
+    // The app may download iCloud files on read, but this extension starts with
+    // that policy off: reading a file not downloaded yet failed with EDEADLK, and
+    // Neovim's editor server showed it as an empty buffer.
+    if (setiopolicy_np(IOPOL_TYPE_VFS_MATERIALIZE_DATALESS_FILES, IOPOL_SCOPE_PROCESS, IOPOL_MATERIALIZE_DATALESS_FILES_ON))
+        os_log_error(ashell_worker_log(), "Shell worker cannot download iCloud files on read: errno=%d", errno);
     // Resolve the host's ephemeral grants explicitly and retain them for this
     // pane, including HOME for shared command configuration and authentication.
     _directories = [NSMutableArray array];
@@ -317,7 +430,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     NSURL *documentsURL = nil;
     NSMutableArray<NSURL *> *resolved = [NSMutableArray array];
     unsigned index = 0;
-    NSLog(@"Shell worker sandbox: real_pid=%d own_home=%@", getpid(), NSHomeDirectory());
+    os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
     for (NSData *bookmark in @[home, documents, cwd]) {
         NSError *failure = nil;
         BOOL stale = NO;
@@ -325,14 +438,14 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
             options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
             relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
         if (!url) {
-            NSLog(@"Shell worker directory bookmark failed: %@", failure);
+            os_log_error(ashell_worker_log(), "Shell worker directory bookmark failed: %{public}@", failure);
             [self releasePane];
             reply([failure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)failure.code : EIO, nil, nil, getpid());
             return;
         }
         BOOL scoped = [url startAccessingSecurityScopedResource];
         if (scoped) [_directories addObject:url];
-        NSLog(@"Shell worker directory: index=%u url=%@ stale=%d scoped=%d", index, url.path, stale, scoped);
+        os_log_debug(ashell_worker_log(), "Shell worker directory: index=%u url=%{public}@ stale=%d scoped=%d", index, url.path, stale, scoped);
         [resolved addObject:url];
         if (index == 1) documentsURL = url;
         index++;
@@ -341,13 +454,25 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     int readError = 0;
     for (NSURL *url in resolved) {
         int code = check_directory(url);
-        NSLog(@"Shell worker directory capability: url=%@ read_error=%d", url.path, code);
+        os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
     }
     if (readError) { [self releasePane]; reply(readError, nil, nil, getpid()); return; }
     int capabilityError = check_documents_write(documentsURL, probe);
-    NSLog(@"Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
+    os_log_debug(ashell_worker_log(), "Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
     if (capabilityError) { [self releasePane]; reply(capabilityError, nil, nil, getpid()); return; }
+    // Folders behind ~name bookmarks; a stale one must not block the shell.
+    for (id bookmark in bookmarks) {
+        if (![bookmark isKindOfClass:NSData.class]) continue;
+        NSError *failure = nil;
+        BOOL stale = NO;
+        NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
+            options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
+            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        if (scoped) [_directories addObject:url];
+        os_log_debug(ashell_worker_log(), "Shell worker bookmarked folder: url=%{public}@ stale=%d scoped=%d error=%{public}@", url.path, stale, scoped, failure);
+    }
     // ios_system globals are private to this extension. The adapter keeps its
     // original dedicated pthread and stream ownership/cleanup barrier.
     NSString *temporaryDirectory = NSTemporaryDirectory();
@@ -360,6 +485,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
             ![value hasPrefix:@"ASHELL_WORKER_PID="] && ![value hasPrefix:@"ASHELL_WORKER_ROOT_PID="] &&
             ![value hasPrefix:@"ASHELL_IOS_PTY="] && ![value hasPrefix:@"LC_CTYPE="] &&
             ![value hasPrefix:@"ASHELL_IOS_SOCKET_INPUT="]) [environment addObject:value];
+    worker_storage_environment(environment, documentsURL);
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
     // A home-root bookmark can resolve relative to the extension's own home.
     // Documents retains the host path; nested spawns need that same host HOME.
@@ -376,6 +502,19 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    NSString *group = app_group_identifier();
+    if (group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group]) {
+        NSUserDefaults *sharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:group];
+        NSMutableDictionary<NSString *, NSString *> *names = [NSMutableDictionary dictionary];
+        [[sharedDefaults dictionaryForKey:@"bookmarkNames"] enumerateKeysAndObjectsUsingBlock:^(id name, id path, BOOL *stop) {
+            if ([name isKindOfClass:NSString.class] && [path isKindOfClass:NSString.class]) names[name] = path;
+        }];
+        // ios_system expects string paths in standard defaults. Register only
+        // the validated names, in memory under a worker-specific key.
+        [NSUserDefaults.standardUserDefaults registerDefaults:@{workerBookmarkKey: names}];
+        ios_setBookmarkDictionaryName(workerBookmarkKey);
+        replaceCommand(@"showmarks", @"showmarks", true);
+    }
     // This process owns exactly one shell. Native Rust clients enumerate libc's
     // environment as well as ios_system's forked command environment.
     for (NSString *value in env) {
@@ -391,7 +530,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_interrupt(void *j
     // Match stock SceneDelegate before libedit decodes Unicode or measures it.
     const char *locale = setlocale(LC_CTYPE, "UTF-8");
     if (!locale) { [self releasePane]; reply(EINVAL, nil, nil, getpid()); return; }
-    NSLog(@"Shell worker locale: real_pid=%d ctype=%s", getpid(), locale);
+    os_log_debug(ashell_worker_log(), "Shell worker locale: real_pid=%d ctype=%{public}s", getpid(), locale);
     const char **values = calloc(env.count + 1, sizeof(char *));
     if (!values) { [self releasePane]; reply(ENOMEM, nil, nil, getpid()); return; }
     for (NSUInteger i = 0; i < env.count; i++) values[i] = env[i].UTF8String;
