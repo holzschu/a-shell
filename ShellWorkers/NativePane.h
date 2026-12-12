@@ -53,6 +53,30 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
                          const char *const *envp, ashell_pane_options *options,
                          int *fd_out, void **job_out);
 
+// Worker-local: prepare without reserving a PID or running the command.
+// The stream and job have the same ownership rules as ashell_pane_spawn_ex.
+int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
+                               unsigned rows, const char *const *envp, ashell_pane_options *options,
+                               int *fd_out, void **job_out);
+// Indexed admission adopts the decoded state only on success. The worker
+// borrows it and the grant from the parked pane until the typed root exits.
+typedef struct ashell_process_grant_slot ashell_process_grant_slot;
+typedef struct ashell_owned_process_grant ashell_owned_process_grant;
+int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
+    unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
+    int working_directory, void *state, void (*release_state)(void *), ashell_pane_options *options,
+    int *fd_out, void **job_out);
+void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant);
+
+// Commit is idempotent for a prepared job, including after it exits.
+int ashell_worker_pane_commit(void *job);
+// A commit may transfer a Unix datagram sender. The runner consumes it on every path.
+typedef struct ashell_pane_completion {
+    int result, status, usage_available;
+    struct rusage usage;
+} ashell_pane_completion;
+int ashell_worker_pane_commit_reporting(void *job, int writer);
+
 // Returns 0 running, 1 exited (writes final command status), or -errno.
 // Repeated polling after exit preserves status. Drain the returned fd to EOF independently.
 // A cleanup/restore error returns -errno after completion instead of hiding the failure.
@@ -70,7 +94,8 @@ int ashell_pane_resize(void *job, unsigned cols, unsigned rows);
 // Half-close socket stdin while keeping output open. Repeated calls are harmless.
 int ashell_pane_close_stdin(void *job);
 // Host cancellation terminates the entire worker process. The worker-local
-// adapter returns ENOTSUP while running; interrupt targets only its foreground command.
+// adapter aborts a prepared pane and returns ENOTSUP while running;
+// interrupt targets only its foreground command.
 int ashell_pane_cancel(void *job);
 // Interrupt a cooked foreground command; ENOTSUP means forward ETX to the TUI/editor.
 int ashell_pane_interrupt(void *job);
