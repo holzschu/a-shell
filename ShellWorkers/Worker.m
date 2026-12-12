@@ -10,6 +10,7 @@
 #include <fcntl.h>
 #include <locale.h>
 #include <signal.h>
+#include <sys/socket.h>
 #undef kill
 #include <poll.h>
 #include <sys/resource.h>
@@ -306,9 +307,17 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
 
 @implementation PaneService {
     void *_pane;
+    NSUUID *_request;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self startPane:nil command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:secretInput stockSSH:stockSSH reply:reply];
+}
+- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    if (!request) { reply(EINVAL, nil, nil, getpid()); return; }
+    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:stockSSH reply:reply];
+}
+- (void)startPane:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (_pane) { reply(EBUSY, nil, nil, getpid()); return; }
     wait_for_debugger(command, env);
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
@@ -437,12 +446,44 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     int secretFd = secretInput ? secretInput.fileDescriptor : -1;
     ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separateStderr,
         .secret_input_fd = secretInput ? &secretFd : NULL};
-    int error = ashell_pane_spawn_ex(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane);
+    int error = request
+        ? ashell_worker_pane_prepare(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane)
+        : ashell_pane_spawn_ex(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane);
     free(values);
     if (error) [self releasePane];
+    else if (request) @synchronized (self) { _request = request; }
     NSFileHandle *handle = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     NSFileHandle *errorHandle = !error && options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
     reply(error, handle, errorHandle, getpid());
+}
+- (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply {
+    BOOL prepared;
+    @synchronized (self) { prepared = _pane && [_request isEqual:request]; }
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    if (!prepared || !connection) { reply(ESRCH); return; }
+    if (!writer) { reply(EPROTO); return; }
+    int fd = fcntl(writer.fileDescriptor, F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) { reply(errno); return; }
+    int kind, noSignal = 1;
+    socklen_t length = sizeof(kind);
+    struct sockaddr_storage peer;
+    socklen_t peerLength = sizeof(peer);
+    if (getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &length) || kind != SOCK_DGRAM ||
+        getpeername(fd, (struct sockaddr *)&peer, &peerLength) || peer.ss_family != AF_UNIX ||
+        setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, sizeof(noSignal))) {
+        close(fd);
+        reply(EPROTO);
+        return;
+    }
+    // Let the host record the claim before switching the runner out of its parked state.
+    id<AShellSpawnBrokerWire> broker = [connection remoteObjectProxyWithErrorHandler:^(NSError *failure) { close(fd); reply(EPIPE); }];
+    [broker claimPaneCommitV1:request reply:^(int error) {
+        if (error) { close(fd); reply(error); return; }
+        @synchronized (self) {
+            error = ashell_worker_pane_commit_reporting([_request isEqual:request] ? _pane : NULL, fd);
+        }
+        reply(error);
+    }];
 }
 - (void)poll:(void (^)(int, int))reply {
     [self pollUsage:^(int result, int status, NSData *usage) { reply(result, status); }];
@@ -469,8 +510,11 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     reply(_pane ? ashell_pane_interrupt(_pane) : ESRCH);
 }
 - (void)releasePane {
-    if (_pane) ashell_pane_release(_pane);
-    _pane = NULL;
+    @synchronized (self) {
+        if (_pane) ashell_pane_release(_pane);
+        _pane = NULL;
+        _request = nil;
+    }
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
 }

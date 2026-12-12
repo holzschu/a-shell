@@ -1,0 +1,52 @@
+;; Redirect child stdout to an owned pipe. Keep an alias after closing the
+;; original writer, then verify bytes, EOF, and the child's wait status.
+(module
+  (import "ashell_v1" "process_pipe" (func $pipe (param i32) (result i32)))
+  (import "ashell_v1" "process_dup2" (func $dup2 (param i32 i32) (result i32)))
+  (import "ashell_v1" "process_spawn"
+    (func $spawn (param i32 i32 i32 i32 i32 i32 i32 i32 i32 i32) (result i32)))
+  (import "ashell_v1" "process_wait" (func $wait (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_close" (func $close (param i32) (result i32)))
+  (import "wasi_snapshot_preview1" "fd_read" (func $read (param i32 i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 8) "dash")
+  (data (i32.const 16) "-c")
+  (data (i32.const 24) "printf x; exit 7")
+  (data (i32.const 80)
+    "\08\00\00\00\04\00\00\00"
+    "\10\00\00\00\02\00\00\00"
+    "\18\00\00\00\10\00\00\00")
+  ;; Spawn action: dup2(42, STDOUT_FILENO).
+  (data (i32.const 112) "\01\00\00\00\2a\00\00\00\01\00\00\00")
+  ;; Spawn action: close(STDOUT_FILENO).
+  (data (i32.const 176) "\02\00\00\00\01\00\00\00\00\00\00\00")
+  ;; Read iovec: one byte at offset 168.
+  (data (i32.const 152) "\a8\00\00\00\01\00\00\00")
+  (func (export "_start")
+    (local $reader i32) (local $writer i32)
+    (if (call $pipe (i32.const 136)) (then (call $exit (i32.const 90))))
+    (local.set $reader (i32.load (i32.const 136)))
+    (local.set $writer (i32.load (i32.const 140)))
+    (if (call $dup2 (local.get $writer) (i32.const 42)) (then (call $exit (i32.const 91))))
+    (if (i32.or (call $dup2 (local.get $writer) (i32.const 42)) (call $close (local.get $writer)))
+      (then (call $exit (i32.const 91))))
+    (if (i32.ne (call $spawn (i32.const 8) (i32.const 4) (i32.const 80) (i32.const 3)
+          (i32.const 0) (i32.const 0) (i32.const 176) (i32.const 1) (i32.const 3) (i32.const 128)) (i32.const -58))
+      (then (call $exit (i32.const 98))))
+    (if (call $spawn (i32.const 8) (i32.const 4) (i32.const 80) (i32.const 3)
+          (i32.const 0) (i32.const 0) (i32.const 112) (i32.const 1) (i32.const 3) (i32.const 128))
+      (then (call $exit (i32.const 92))))
+    (if (call $close (i32.const 42)) (then (call $exit (i32.const 93))))
+    (if (i32.or (call $read (local.get $reader) (i32.const 152) (i32.const 1) (i32.const 164))
+          (i32.or (i32.ne (i32.load (i32.const 164)) (i32.const 1))
+                  (i32.ne (i32.load8_u (i32.const 168)) (i32.const 120))))
+      (then (call $exit (i32.const 94))))
+    (if (i32.or (call $read (local.get $reader) (i32.const 152) (i32.const 1) (i32.const 164))
+                (i32.load (i32.const 164)))
+      (then (call $exit (i32.const 95))))
+    (if (call $close (local.get $reader)) (then (call $exit (i32.const 96))))
+    (if (i32.or (i32.ne (call $wait (i32.load (i32.const 128)) (i32.const 0) (i32.const 132))
+                       (i32.load (i32.const 128)))
+                (i32.ne (i32.load (i32.const 132)) (i32.const 1792)))
+      (then (call $exit (i32.const 97))))))
