@@ -5,6 +5,7 @@
 #include <unistd.h>
 FILE *nvim_port_stream(int index);
 char *nvim_port_runtime(void);
+char *nvim_port_socket_dir(const char *tempdir);
 int nvim_port_isatty(int index);
 void nvim_port_start_terminal(void);
 int nvim_port_dimensions(int *width, int *height);

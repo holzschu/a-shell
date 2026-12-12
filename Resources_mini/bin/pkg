@@ -55,31 +55,31 @@ install() {
 		then
 			echo Processing $name
 		fi
-		$APPDIR/bin/curl -L $server/list --silent | $APPDIR/bin/grep ^$name > ~/tmp/packageList
-		length=`wc -l < ~/tmp/packageList`
+		$APPDIR/bin/curl -L $server/list --silent | $APPDIR/bin/grep ^$name > $TMPDIR/packageList
+		length=`wc -l < $TMPDIR/packageList`
 		if [ $length -eq 0 ]
 		then
 			echo Package $name not found
 		elif [ $length -eq 1 ]
 		then
-			packageName=`cat ~/tmp/packageList`
+			packageName=`cat $TMPDIR/packageList`
 			echo Downloading $packageName
-			$APPDIR/bin/curl -L $server/packages/$packageName -o ~/tmp/$packageName --silent
-			$APPDIR/bin/chmod +x ~/tmp/$packageName
-			$APPDIR/bin/sh ~/tmp/$packageName
-			$APPDIR/bin/rm ~/tmp/$packageName
+			$APPDIR/bin/curl -L $server/packages/$packageName -o $TMPDIR/$packageName --silent
+			$APPDIR/bin/chmod +x $TMPDIR/$packageName
+			$APPDIR/bin/sh $TMPDIR/$packageName
+			$APPDIR/bin/rm $TMPDIR/$packageName
 			echo Done
 		else
 			packageFound=0
-			for packageName in `cat ~/tmp/packageList`
+			for packageName in `cat $TMPDIR/packageList`
 			do
 				if [ $packageName = $name ]
 				then
 					echo Downloading $packageName
-					$APPDIR/bin/curl -L $server/packages/$packageName -o ~/tmp/$packageName --silent
-					$APPDIR/bin/chmod +x ~/tmp/$packageName
-					$APPDIR/bin/sh ~/tmp/$packageName
-					$APPDIR/bin/rm ~/tmp/$packageName
+					$APPDIR/bin/curl -L $server/packages/$packageName -o $TMPDIR/$packageName --silent
+					$APPDIR/bin/chmod +x $TMPDIR/$packageName
+					$APPDIR/bin/sh $TMPDIR/$packageName
+					$APPDIR/bin/rm $TMPDIR/$packageName
 					packageFound=1
 					echo Done
 					break
@@ -88,10 +88,10 @@ install() {
 			if [ $packageFound -eq 0 ]
 			then
 				echo Package name $name unclear. Did you mean:
-				$APPDIR/bin/cat ~/tmp/packageList
+				$APPDIR/bin/cat $TMPDIR/packageList
 			fi
 		fi
-		$APPDIR/bin/rm ~/tmp/packageList
+		$APPDIR/bin/rm $TMPDIR/packageList
 	done
 }
 

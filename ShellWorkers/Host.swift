@@ -1,5 +1,8 @@
 import ExtensionFoundation
 import Foundation
+import os
+
+private let workerLog = Logger(ashell_worker_log())
 
 @available(iOS 26.0, *)
 extension AppExtensionPoint {
@@ -104,6 +107,8 @@ final class ShellWorkerPool {
     func observe(_ connection: NSXPCConnection, pid: pid_t, registered: @escaping () -> Void) {
         for (key, slot) in slots {
             guard case .connected(let generation, let process, let stored, nil) = slot, stored === connection else { continue }
+            // Names the process to attach a debugger to; see docs/debugging-workers.md.
+            workerLog.info("Shell worker process: identity=\(key, privacy: .public) real_pid=\(pid)")
             let exit = DispatchSource.makeProcessSource(identifier: pid, eventMask: .exit, queue: .main)
             slots[key] = .connected(generation, process, connection, exit)
             exit.setEventHandler { [weak self] in
@@ -118,6 +123,7 @@ final class ShellWorkerPool {
                     connection.invalidate()
                     process.invalidate()
                     self.slots.removeValue(forKey: key)
+                    workerLog.info("Shell worker process exited: identity=\(key, privacy: .public) real_pid=\(pid)")
                 }
             }
             // Arm observation while the admitted process is still alive.
