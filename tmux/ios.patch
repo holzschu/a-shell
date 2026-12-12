@@ -35,7 +35,15 @@
  	u_int		 id;
  	int		 references;
  	u_int		 active_point;
-@@ -2308,6 +2310,7 @@
+@@ -1782,6 +1785,7 @@
+ 	u_int		 osy;
+ 
+ 	int		 mode;
++	int		 ios_touch_wheel;
+ 	int              fg;
+ 	int              bg;
+ 
+@@ -2308,6 +2312,7 @@
  #define CLIENT_WRITE_ACK 0x4000000000ULL
  #define CLIENT_NO_DETACH_ON_DESTROY 0x8000000000ULL
  #define CLIENT_CONTROL_DISCARD 0x10000000000ULL
@@ -695,7 +703,36 @@
  server_child_stopped(pid_t pid, int status)
 --- a/server-client.c
 +++ b/server-client.c
-@@ -2710,9 +2710,15 @@
+@@ -2313,6 +2313,28 @@
+ 
+ 	/* Set the terminal mode and reset attributes. */
+ 	tty_update_mode(tty, mode, s);
++	if (c->flags & CLIENT_IOS_TERMINAL) {
++		static const char *const sequences[] = {
++			"\033]9001;0\007", "\033]9001;1\007", "\033]9001;2\007"
++		};
++		int touch = 0;
++
++		/* 1: tmux wants wheel input; 2: a visible pane is also in copy mode. */
++		if (options_get_number(oo, "mouse")) {
++			touch = 1;
++			TAILQ_FOREACH(loop, &w->panes, entry) {
++				if ((!(w->flags & WINDOW_ZOOMED) || loop == wp) &&
++				    window_pane_mode(loop) == WINDOW_PANE_COPY_MODE) {
++					touch = 2;
++					break;
++				}
++			}
++		}
++		if (tty->ios_touch_wheel != touch) {
++			tty_puts(tty, sequences[touch]);
++			tty->ios_touch_wheel = touch;
++		}
++	}
+ 	tty_reset(tty);
+ 
+ 	/* All writing must be done, send a sync end (if it was started). */
+@@ -2710,9 +2732,15 @@
  		if (server_client_dispatch_command(c, imsg) != 0)
  			goto bad;
  		break;

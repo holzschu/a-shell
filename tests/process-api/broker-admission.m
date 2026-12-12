@@ -242,8 +242,8 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
 - (id)forwardingTargetForSelector:(SEL)selector {
     return [self.worker respondsToSelector:selector] ? self.worker : [super forwardingTargetForSelector:selector];
 }
-- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
-    [self.worker preparePaneV1:request command:command cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separate stockSSH:stockSSH reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) {
+- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self.worker preparePaneV1:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separate stockSSH:stockSSH reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) {
         reply(result, output, errors, self.wrongPeerPID ? pid + 1 : pid);
     }];
 }
@@ -571,7 +571,7 @@ int main(int argc, char **argv) {
             [parent resume];
             __block int admission = -1;
             id<AShellPaneWire> proxy = [parent synchronousRemoteObjectProxyWithErrorHandler:^(NSError *error) { admission = EPIPE; }];
-            [proxy preparePaneV1:NSUUID.UUID command:@"broker-admission-fixture" cwd:nil home:nil documents:nil probe:nil env:@[] cols:80 rows:24 tty:NO separateStderr:NO stockSSH:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) { admission = result; }];
+            [proxy preparePaneV1:NSUUID.UUID command:@"broker-admission-fixture" cwd:nil home:nil documents:nil bookmarks:@[] probe:nil env:@[] cols:80 rows:24 tty:NO separateStderr:NO stockSSH:NO reply:^(int result, NSFileHandle *output, NSFileHandle *errors, int pid) { admission = result; }];
             assert(admission == EINVAL);
             assert(setenv("ASHELL_FIXTURE_HOME", home.fileSystemRepresentation, 1) == 0);
             assert(chdir(cwd.fileSystemRepresentation) == 0);
