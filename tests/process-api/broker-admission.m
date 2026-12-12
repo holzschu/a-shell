@@ -108,6 +108,18 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
     }];
 }
 
+// The file exists between open and write. Wait for the worker's byte before
+// simulating a disconnect or reporting that the command started.
+static void wait_for_marker(NSString *path) {
+    NSData *contents = nil;
+    for (unsigned i = 0; i < 100; i++) {
+        contents = [NSData dataWithContentsOfFile:path];
+        if (contents.length) break;
+        usleep(10000);
+    }
+    assert([contents isEqualToData:[NSData dataWithBytes:"B" length:1]]);
+}
+
 // Inject transport failure after forwarding the commit to the real worker.
 @interface DropCommitReply : NSObject
 @property(nonatomic, strong) NSObject<AShellPaneWire> *worker;
@@ -157,8 +169,7 @@ static id<AShellSpawnBrokerWire> broker_proxy(NSXPCConnection *connection) {
     }
     [self.worker commitTrackedPaneV1:request completion:writer reply:^(int error) {
         if (error) { reply(error); return; }
-        for (unsigned i = 0; i < 100 && access(self.marker.fileSystemRepresentation, F_OK); i++) usleep(10000);
-        assert(access(self.marker.fileSystemRepresentation, F_OK) == 0);
+        wait_for_marker(self.marker);
         if (self.simulateExecutorDeath) {
             // The co-process fixture cannot kill just the worker. This does
             // not exercise the kqueue source in the host pool.
@@ -304,8 +315,7 @@ int main(int argc, char **argv) {
                 code = result; assert(token.length && stream && stderrStream);
             }];
             assert(code == 0);
-            for (unsigned i = 0; i < 100 && access(marker.fileSystemRepresentation, F_OK); i++) usleep(10000);
-            assert(access(marker.fileSystemRepresentation, F_OK) == 0);
+            wait_for_marker(marker);
             const char *line = "process-broker-legacy-ok\n";
             assert(write(STDOUT_FILENO, line, strlen(line)) == (ssize_t)strlen(line));
             _Exit(0);
@@ -430,8 +440,7 @@ int main(int argc, char **argv) {
         // Ignore the receipt. Independent observation of the file proves the
         // guest entered, while the extra writer holds the socket open.
         [[first remoteObjectProxyWithErrorHandler:^(NSError *failure) {}] commitChildV1:request reply:^(int result) {}];
-        for (unsigned i = 0; i < 100 && access(marker.fileSystemRepresentation, F_OK); i++) usleep(10000);
-        assert(access(marker.fileSystemRepresentation, F_OK) == 0);
+        wait_for_marker(marker);
         [first invalidate];
 
         NSXPCConnection *second = connect_broker(listener);
