@@ -30,6 +30,10 @@ sleep 2
 # unchanged for installed scripts that resolve modules under HOME/Documents.
 pane send-keys -t check 'echo "$ASHELL_WORKER_PID" > before; start=$PWD; expected=$HOME; test -r "$HOME" || expected=$HOME/Documents; test -d "$HOME/Documents" && cd && test . -ef "$expected" && cd "$start" && cd ~ && test . -ef "$expected" && cd "$start" && cd "$HOME" && test . -ef "$expected" && cd "$start" && echo ok > home-ok' Enter
 wait_for home-ok
+# The packaged nnn opens XDG_CONFIG_HOME before creating its own files.
+pane send-keys -t check 'test -d "$XDG_CONFIG_HOME"; echo $? > config-status' Enter
+wait_for config-status
+test "$(cat config-status)" = 0
 pane send-keys -t check 'ls | absent-consumer-1280; echo $? > missing' Enter
 wait_for missing
 test "$(cat missing)" = 127
@@ -39,7 +43,7 @@ grep -qx 42 value
 grep -q pane-visible rendered
 pane send-keys -t check 'clear; nnn; echo $? > nnn-exit' Enter
 i=0
-until pane capture-pane -p -t check | grep -q live-entry.txt; do
+until pane capture-pane -p -t check > screen && grep -q live-entry.txt screen; do
     i=$((i + 1))
     test ! -e nnn-exit && test "$i" -le 30 || { pane capture-pane -p -t check; exit 1; }
     sleep 0.5

@@ -351,7 +351,8 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     for (NSArray<NSString *> *path in paths) {
         NSString *prefix = [path[0] stringByAppendingString:@"="];
         NSString *stock = worker_container_path(path[1].length ? [library stringByAppendingPathComponent:path[1]] : library);
-        NSString *replacement = [prefix stringByAppendingString:[documentsURL.path stringByAppendingPathComponent:path[2]]];
+        NSString *directory = [documentsURL.path stringByAppendingPathComponent:path[2]];
+        NSString *replacement = [prefix stringByAppendingString:directory];
         BOOL inherited = NO;
         for (NSUInteger i = 0; i < environment.count; i++) {
             NSString *entry = environment[i];
@@ -361,6 +362,11 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
             if ([value isEqualToString:stock]) environment[i] = replacement;
         }
         if (!inherited) [environment addObject:replacement];
+        // nnn opens the config directory before creating its own subdirectory.
+        // Leave custom paths and commands that can run without it alone.
+        if ([path[0] isEqualToString:@"XDG_CONFIG_HOME"] && [environment containsObject:replacement] &&
+            mkdir(directory.fileSystemRepresentation, 0700) != 0 && errno != EEXIST)
+            os_log_debug(ashell_worker_log(), "Cannot create worker config directory: %d", errno);
     }
     // Neovim runs inside the app and exports its default log path under Library;
     // drop that value so a worker's Neovim logs under the remapped XDG_STATE_HOME.
