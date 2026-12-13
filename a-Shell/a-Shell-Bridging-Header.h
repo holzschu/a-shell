@@ -35,6 +35,7 @@ static inline pid_t ashellWaitWorker(pid_t pid, int *status, int options) {
     return -1;
 #endif
 }
+#import "../ShellWorkers/WorkerLog.h"
 
 // Existing ios_system status setter; pthread cancellation skips a command return.
 void set_session_errno(int status);
