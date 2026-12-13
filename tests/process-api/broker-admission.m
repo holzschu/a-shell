@@ -249,10 +249,47 @@ static int command_eof_fixture(void) {
         ssize_t count = checkedRead ? checkedRead(fd, line, sizeof(line)) : read(fd, line, sizeof(line));
         if (count != 2 || memcmp(line, "x\n", 2)) status = 121;
     }
+    if (!status && afterEOF && checkedRead) {
+        int (*control)(int, int, struct termios *) = dlsym(worker, "ashell_worker_command_terminal_control");
+        struct termios attrs;
+        if (!control || control(AShellTTYGetAttributes, 0, &attrs)) status = 122;
+        if (!status) {
+            char record[8];
+            if (checkedRead(fd, &byte, 1) != 1 || byte != 'a' ||
+                checkedRead(fd, record, sizeof(record)) != 1 || record[0] != 'b' ||
+                checkedRead(fd, record, sizeof(record)) != 2 || memcmp(record, "cd", 2)) status = 125;
+        }
+        if (!status) {
+            // The queued 'z' and empty Ctrl-D were accepted before this change.
+            attrs.c_cc[VEOF] = 'z';
+            if (control(AShellTTYSetAttributes, TCSANOW, &attrs)) status = 122;
+            char line[8];
+            if (checkedRead(fd, line, sizeof(line)) != 2 || memcmp(line, "z\n", 2) ||
+                checkedRead(fd, &byte, 1) != 0) status = 126;
+            attrs.c_cc[VEOF] = 5;
+            if (control(AShellTTYSetAttributes, TCSANOW, &attrs)) status = 122;
+        }
+        if (!status) {
+            fputs("custom-eof\n", thread_stdout);
+            fflush(thread_stdout);
+            struct pollfd next = {.fd = fd, .events = POLLIN};
+            if (poll(&next, 1, 2000) != 1 || checkedRead(fd, &byte, 1) != 0) status = 122;
+            // Leave the second canonical EOF queued across the switch to raw input.
+            if (poll(&next, 1, 2000) != 1) status = 127;
+            attrs.c_lflag &= ~ICANON;
+            if (control(AShellTTYSetAttributes, TCSANOW, &attrs)) status = 123;
+        }
+    }
     if (!status) {
         fputs("first-eof\n", thread_stdout);
         fflush(thread_stdout);
         ssize_t count = checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1);
+        if (afterEOF) {
+            if (count == -2) count = read(fd, &byte, 1);
+            if (count != 1 || byte != 5) status = 128;
+            count = checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1);
+            if (count == -2) count = read(fd, &byte, 1);
+        }
         if (count != 1) status = 113;
         else if (byte != 'R') status = 116;
     }
@@ -1006,9 +1043,13 @@ int main(int argc, char **argv) {
             int result = 0;
             if (!expect_terminal_line(fd, "ready\n")) result = 111;
             if (!result) {
-                const char *input = commandLineEOF ? "x\n\004" : commandAfterEOF ? "\004x\r" : "\004";
+                const char *input = commandLineEOF ? "x\n\004" : commandAfterEOF ? "\004y\177x\rab\004cd\004z\r\004" : "\004";
+                const char *echo = commandLineEOF ? "x\r\n" : commandAfterEOF ? "y\033[1D\033[Kx\r\nabcdz\r\n" : "";
                 assert(write(fd, input, strlen(input)) == (ssize_t)strlen(input));
-                if (!expect_terminal_line(fd, "first-eof\n")) {
+                bool echoed = expect_terminal_line(fd, echo);
+                if (echoed && commandAfterEOF && expect_terminal_line(fd, "custom-eof\n"))
+                    assert(write(fd, "\005\005", 2) == 2);
+                if (!echoed || !expect_terminal_line(fd, "first-eof\n")) {
                     __block int done = 0, status = 0;
                     for (unsigned i = 0; !done && i < 100; i++) {
                         [initial pollChild:child reply:^(int ready, int value) { done = ready; status = value; }];
@@ -1024,7 +1065,9 @@ int main(int argc, char **argv) {
                     if (ended) result = 113;
                     else usleep(10000);
                 }
-                if (!result) assert(write(fd, "R", 1) == 1);
+                if (!result) {
+                    assert(write(fd, commandAfterEOF ? "\005R" : "R\r", 2) == 2);
+                }
             }
             if (!result) {
                 __block int status = 0;
