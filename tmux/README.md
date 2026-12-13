@@ -6,18 +6,25 @@ The native port keeps tmux 3.8's server, command parser, layouts, renderer and s
 
 This change follows the worker pool in a-shell#1089, the Herdr integration in a-shell#1090, and the nested-worker broker. It also requires the ios_system worker execution, targeted interruption, native lifecycle, worker ownership and command-environment snapshot changes, plus Dash socket input and foreground-input ownership support.
 
-Download [tmux 3.8](https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz) and [libevent 2.1.13](https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz) into `ARCHIVES`; their checksums are listed in `sources.sha256`. Supply the matching ios_system source headers and framework, and ncurses headers. Build each platform separately:
+Download [tmux 3.8](https://github.com/tmux/tmux/releases/download/3.8/tmux-3.8.tar.gz), [libevent 2.1.13](https://github.com/libevent/libevent/releases/download/release-2.1.13-stable/libevent-2.1.13-stable.tar.gz) and [ncurses 6.6](https://ftp.gnu.org/gnu/ncurses/ncurses-6.6.tar.gz) into `ARCHIVES`; their checksums are listed in `sources.sha256`. Supply the matching ios_system source headers and framework. Build each platform separately:
 
 ```sh
-bash tmux/build.sh iphoneos "$ARCHIVES" "$OUTPUT/iphoneos" "$IOS_SYSTEM_SOURCE" "$DEVICE_FRAMEWORKS" "$NCURSES_INCLUDE"
-bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" "$NCURSES_INCLUDE"
+bash tmux/build.sh iphoneos "$ARCHIVES" "$OUTPUT/iphoneos" "$IOS_SYSTEM_SOURCE" "$DEVICE_FRAMEWORKS"
+bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS"
 ```
 
-The recipe verifies source checksums, applies the iOS boundary patch and builds static libevent with the native tmux framework. It produces `sdk/TmuxNative.framework`, `sdk/TmuxHost.framework` and the separate `sdk/TmuxAcceptance.framework`. Package both platform slices as XCFrameworks in `tmux/build` before building the mini app:
+The recipe verifies source checksums, applies the iOS boundary patch and builds static libevent and the static ncurses terminfo library with the native tmux framework. iOS has no public terminfo API, so the native framework must not link the system `libncurses`; its ncurses symbols are hidden and stripped. It produces `sdk/TmuxNative.framework`, `sdk/TmuxHost.framework` and the separate `sdk/TmuxAcceptance.framework`. Mini CI requires a universal Simulator slice. Build the Intel slice into a separate directory using the same universal Simulator ios_system framework. Merge the two Simulator binaries in each bundle before creating the XCFrameworks:
 
 ```sh
+bash tmux/build.sh iphonesimulator "$ARCHIVES" "$OUTPUT/iphonesimulator-x86_64" "$IOS_SYSTEM_SOURCE" "$SIMULATOR_FRAMEWORKS" x86_64
+mkdir -p "$OUTPUT/universal-simulator" tmux/build
 for name in TmuxNative TmuxHost TmuxAcceptance; do
-    xcodebuild -create-xcframework -framework "$OUTPUT/iphoneos/sdk/$name.framework" -framework "$OUTPUT/iphonesimulator/sdk/$name.framework" -output "tmux/build/$name.xcframework"
+    arm="$OUTPUT/iphonesimulator/sdk/$name.framework"
+    intel="$OUTPUT/iphonesimulator-x86_64/sdk/$name.framework"
+    universal="$OUTPUT/universal-simulator/$name.framework"
+    ditto "$arm" "$universal"
+    xcrun lipo -create "$arm/$name" "$intel/$name" -output "$universal/$name"
+    xcodebuild -create-xcframework -framework "$OUTPUT/iphoneos/sdk/$name.framework" -framework "$universal" -output "tmux/build/$name.xcframework"
 done
 ```
 
@@ -35,12 +42,20 @@ dash /absolute/path/to/phone-check.sh "$HOME/Documents/tmux-qualification-UNIQUE
 
 `socket-check.sh /absolute/unused/long-prefix` checks long sockets, stale-socket restart, command aliases and socket selection. The prefix must exceed 104 bytes and permit worker socket access. The labelled case uses a unique name in the App Group default directory; the unsuffixed cases use an owned `TMUX_TMPDIR`. Neither touches the user's default server. Successful completion removes its test files.
 
-Use an owned directory and exclusive access to the worker pool. Bound the invocation externally; a failed assertion can leave its test server alive. Expected markers are `TMUX_ACCEPTANCE_PASS` and `TMUX_PHONE_CHECK_PASS`.
+`pane-input-check.sh /absolute/new/directory` types into a pane through `send-keys`: a line read by `head` must be echoed and edited by Backspace, the Left and Right arrows and End, also across multibyte characters, a key that would fill a full line in mid-line must be refused, Up must recall the previous line of the same command and nothing from an earlier one, and Ctrl-C must stop `sleep 30`, both when sent while it runs and when sent right behind its command line. The directory must not exist yet.
+
+`host-pipe-check.sh /absolute/new/directory` runs `python3` from a 40x15 pane with `python3` in `ASHELL_HOST_COMMANDS`. Piped into `less`, the host command must see stdin as a terminal, and `q` must end the pipeline. It needs the matching ios_system, which passes `ASHELL_IOS_STDIN_TTY=1` to the host command. Run it first after the app starts: a later host `python3` in the same app session was seen to report a terminal stdin even without that change. The directory must not exist yet.
+
+Use an owned directory and exclusive access to the worker pool. Bound the invocation externally; a failed assertion can leave its test server alive. Expected markers are `TMUX_ACCEPTANCE_PASS`, `TMUX_PHONE_CHECK_PASS`, `TMUX_PANE_INPUT_PASS` and `HOST_PIPE_PASS`.
 
 ## Runtime boundaries
 
 The default Unix socket lives in the app's existing shared App Group. Host and engine workers require real membership; a bookmark granting file access to Documents does not grant Unix socket binding there. Explicit `-S` and `TMUX_TMPDIR` overrides need actual worker bind/connect permission. Long paths are handled by changing directory only for bind/connect and retaining the full path for discovery and cleanup.
 
+With `set -g mouse on`, a one-finger vertical swipe sends wheel input, also when a pane is already in copy mode, so repeated swipes keep scrolling. The swipe uses its starting cell as the wheel target, and tmux's normal wheel bindings determine how far to scroll. To select with a finger, start the drag sideways; tmux then receives a normal mouse drag and selects as usual. A vertical finger drag starting on a pane divider is also wheel input and does not resize the divider. A swipe does not take over a selection that is already active in the terminal. The default `mouse off` leaves scrolling and selection to the terminal or the program in the pane. To check this on the Simulator, print at least two screens of numbered lines in an attached pane. With mouse off, swipe down and confirm that older pane lines do not appear; with mouse on, repeat and confirm that older lines appear in tmux copy mode, then lift the finger, swipe down again and confirm that still older lines appear without a selection. Exit copy mode, set mouse off again, and check that a one-finger swipe does not enter copy mode. With mouse off, a program in the pane can still receive mouse clicks when it requests tracking; a one-finger swipe is not converted to a wheel event.
+
 Each active server, client and pane consumes a worker slot. Other commands share that capacity. App or iOS termination loses sessions. Background jobs (`run-shell`, `if-shell`, `#(...)`), `pipe-pane`, popups, copy piping, daemonization, `-D`, `-CC`, kernel process introspection and arbitrary POSIX process/signals are unsupported. Some report errors; popup and copy-pipe operations can return without starting a job. Pane shells must already be registered in the app; this does not execute downloaded native binaries.
 
-The recipe copies the tmux and libevent licenses into the native framework and `NCURSES-LICENSE` beside the host framework's compiled terminal description.
+On a device, iOS gives each shell worker extension a memory limit of about 35 MB and kills a worker that goes over it. On an iPhone, `sg run` in a pane hit this limit, and tmux reported `no server running` afterwards. Run programs that need more memory, such as `sg`, in the main window.
+
+The recipe copies the tmux, libevent and ncurses licenses into the native framework and `NCURSES-LICENSE` beside the host framework's compiled terminal description.
