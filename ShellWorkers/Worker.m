@@ -478,12 +478,12 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     NSMutableArray<NSURL *> *resolved = [NSMutableArray array];
     unsigned index = 0;
     os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
-    for (NSData *bookmark in @[home, documents, cwd]) {
+    for (NSData *bookmark in @[documents, home, cwd]) {
         NSError *failure = nil;
         BOOL stale = NO;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
             options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
-            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+            relativeToURL:(index == 1 ? documentsURL : nil) bookmarkDataIsStale:&stale error:&failure];
         if (!url) {
             os_log_error(ashell_worker_log(), "Shell worker directory bookmark failed: %{public}@", failure);
             [self releasePane];
@@ -494,10 +494,14 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         if (scoped) [_directories addObject:url];
         os_log_debug(ashell_worker_log(), "Shell worker directory: index=%u url=%{public}@ stale=%d scoped=%d", index, url.path, stale, scoped);
         [resolved addObject:url];
-        if (index == 1) documentsURL = url;
+        if (index == 0) documentsURL = url;
         index++;
         directory = url;
     }
+    // Check the same host HOME that Dash will use, even if Foundation
+    // resolved the container root to the extension's own home.
+    NSURL *homeURL = documentsURL.URLByDeletingLastPathComponent;
+    resolved[1] = homeURL;
     int readError = 0;
     for (NSURL *url in resolved) {
         int code = check_directory(url);
@@ -538,9 +542,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     }
     worker_storage_environment(environment, documentsURL);
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
-    // A home-root bookmark can resolve relative to the extension's own home.
-    // Documents retains the host path; nested spawns need that same host HOME.
-    [environment addObject:[@"HOME=" stringByAppendingString:documentsURL.URLByDeletingLastPathComponent.path]];
+    [environment addObject:[@"HOME=" stringByAppendingString:homeURL.path]];
     // Dash imports libc environ when it initializes its own variable table.
     [environment addObject:[NSString stringWithFormat:@"ASHELL_WORKER_PID=%d", getpid()]];
     // Use socket input on both SDKs; device workers cannot own a kernel PTY.
