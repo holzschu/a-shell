@@ -15,6 +15,7 @@ var process = require('process');
 /* Array of bytes to base64 string decoding */
 // Modules for @wasmer:
 const { WASI, WASIExitError } = require('@wasmer/wasi/lib');
+const { WASI_FILETYPE_SOCKET_STREAM, WASI_RIGHT_FD_READ, WASI_RIGHT_FD_WRITE } = require('@wasmer/wasi/lib/constants');
 const browserBindings = require('@wasmer/wasi/lib/bindings/browser').default;
 const WasmFs = require('@wasmer/wasmfs').WasmFs;
 // Experiment: don't call lowerI64Imports, see if that works.
@@ -130,7 +131,9 @@ function prompt(string) {
 
 // ashell_v1 process imports use the Preview 1 errno numbering.
 function processImports(wasi, memory, env) {
-	const errno = { tooBig: 1, badFD: 8, fault: 21, encoding: 25, invalid: 28, io: 29, notSupported: 58 };
+	const errno = { tooBig: 1, badFD: 8, fault: 21, encoding: 25, invalid: 28, io: 29, tooManyFDs: 33, notSupported: 58 };
+	const ioLimit = 4096;
+	const standardStreams = new Map([0, 1, 2].map(fd => [wasi.FD_MAP.get(fd), fd]));
 	const utf8 = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 	const encoder = new TextEncoder();
 	const maxRequestBytes = 256 * 1024;
@@ -148,8 +151,8 @@ function processImports(wasi, memory, env) {
 		const length = Atomics.load(responseLength, 0) - 1;
 		// TextDecoder does not accept shared-buffer views in every browser.
 		const reply = decoder.decode(new Uint8Array(response, 4, length).slice());
-		if (!/^-?\d+ \d+$/.test(reply)) return [-errno.io, 0];
-		return reply.split(' ').map(Number);
+		const fields = /^(-?\d+) (\d+)(?: ([A-Za-z0-9+/=]+))?$/.exec(reply);
+		return fields ? [Number(fields[1]), Number(fields[2]), fields[3]] : [-errno.io, 0];
 	}
 
 	function decode(view, pointer, length) {
@@ -183,17 +186,104 @@ function processImports(wasi, memory, env) {
 		return strings;
 	}
 
-	function viewAt(output) {
+	function viewAt(output, length = 4) {
 		const buffer = memory()?.buffer;
-		if (!buffer || (output >>> 0) + 4 > buffer.byteLength) throw -errno.fault;
+		if (!buffer || (output >>> 0) + length > buffer.byteLength) throw -errno.fault;
 		return new DataView(buffer);
+	}
+
+	function nextFD(excluding) {
+		for (let fd = 0; fd <= 0x7fffffff; fd++) {
+			if (fd !== excluding && !wasi.FD_MAP.has(fd)) return fd;
+		}
+		throw -errno.tooManyFDs;
+	}
+
+	function childStreams(view, actions, count) {
+		count >>>= 0;
+		actions >>>= 0;
+		if (count > maxVector) throw -errno.tooBig;
+		if (actions + count * 12 > view.byteLength) throw -errno.fault;
+		const fds = new Map(wasi.FD_MAP);
+		for (let i = 0; i < count; i++, actions += 12) {
+			const op = view.getInt32(actions, true);
+			const source = view.getInt32(actions + 4, true);
+			const target = view.getInt32(actions + 8, true);
+			if (!fds.has(source)) throw -errno.badFD;
+			if (op === 1) {
+				if (target < 0 || target > 2) throw -errno.notSupported;
+				fds.set(target, fds.get(source));
+			} else if (op === 2) {
+				fds.delete(source);
+			} else {
+				throw -errno.invalid;
+			}
+		}
+		return [0, 1, 2].map(fd => {
+			const entry = fds.get(fd);
+			if (!entry) throw wasi.FD_MAP.has(fd) ? -errno.notSupported : -errno.badFD;
+			const handle = entry.pipeHandle ?? standardStreams.get(entry);
+			if (handle === undefined) throw -errno.notSupported;
+			return handle;
+		});
+	}
+
+	const originalClose = wasi.wasiImport.fd_close;
+	wasi.wasiImport.fd_close = fd => {
+		const entry = wasi.FD_MAP.get(fd >>> 0);
+		if (entry?.pipeHandle === undefined) return originalClose(fd);
+		const [status] = request({ op: 'close', fd: entry.pipeHandle });
+		// The host consumes the handle even if close reports an error.
+		wasi.FD_MAP.delete(fd >>> 0);
+		return -status;
+	};
+
+	for (const [name, write] of [['fd_read', false], ['fd_write', true]]) {
+		const original = wasi.wasiImport[name];
+		wasi.wasiImport[name] = (fd, iovs, count, transferred) => {
+			const entry = wasi.FD_MAP.get(fd >>> 0);
+			if (entry?.pipeHandle === undefined) return original(fd, iovs, count, transferred);
+			const right = write ? WASI_RIGHT_FD_WRITE : WASI_RIGHT_FD_READ;
+			if ((entry.rights.base & right) !== right) return errno.badFD;
+			try {
+				const view = viewAt(transferred);
+				iovs >>>= 0;
+				count >>>= 0;
+				if (iovs + count * 8 > view.byteLength) return errno.fault;
+				for (let i = 0; i < count; i++) {
+					const slot = iovs + i * 8;
+					if (view.getUint32(slot, true) + view.getUint32(slot + 4, true) > view.byteLength) return errno.fault;
+				}
+				for (let i = 0; i < count; i++) {
+					const slot = iovs + i * 8;
+					const length = Math.min(view.getUint32(slot + 4, true), ioLimit);
+					if (length === 0) continue;
+					const buffer = new Uint8Array(view.buffer, view.getUint32(slot, true), length);
+					const [status, moved, data] = request(write
+						? { op: 'write', fd: entry.pipeHandle, data: bytesToBase64(buffer) }
+						: { op: 'read', fd: entry.pipeHandle, length });
+					if (status !== 0) return -status;
+					if (moved > length) return errno.io;
+					if (!write && moved !== 0) {
+						const bytes = base64DecToArr(data ?? '');
+						if (bytes.length !== moved) return errno.io;
+						buffer.set(bytes);
+					}
+					view.setUint32(transferred >>> 0, moved, true);
+					return 0;
+				}
+				view.setUint32(transferred >>> 0, 0, true);
+				return 0;
+			} catch (_) {
+				return errno.fault;
+			}
+		};
 	}
 
 	return {
 		process_spawn(path, pathLength, argv, argc, envp, envc, actions, actionCount, flags, child) {
 			try {
 				if (flags & ~3 || argc === 0 || ((flags & 2) && envc !== 0)) return -errno.invalid;
-				if (actionCount !== 0) return -errno.notSupported;
 				const view = viewAt(child);
 				const [result, pid] = request({
 					op: 'spawn',
@@ -202,6 +292,7 @@ function processImports(wasi, memory, env) {
 					env: flags & 2 ? Object.entries(env).map(([name, value]) => name + '=' + value)
 					              : vector(view, envp, envc),
 					searchPath: Boolean(flags & 1),
+					streams: childStreams(view, actions, actionCount),
 				});
 				if (result === 0) view.setInt32(child >>> 0, pid, true);
 				return result;
@@ -209,11 +300,44 @@ function processImports(wasi, memory, env) {
 				return Number.isInteger(error) ? error : -errno.io;
 			}
 		},
+		process_pipe(pair) {
+			try {
+				// This out-pointer is supplied by libc, where zero is NULL.
+				if (!pair) return -errno.fault;
+				const view = viewAt(pair, 8);
+				const reader = nextFD();
+				const writer = nextFD(reader);
+				const [status, readHandle, encodedWrite] = request({ op: 'pipe' });
+				if (status !== 0) return status;
+				const writeHandle = Number(encodedWrite);
+				const valid = handle => Number.isInteger(handle) && handle >= 3 && handle <= 0x7fffffff;
+				if (!valid(readHandle) || !valid(writeHandle) || readHandle === writeHandle) {
+					for (const fd of new Set([readHandle, writeHandle].filter(valid))) request({ op: 'close', fd });
+					return -errno.io;
+				}
+				for (const [fd, pipeHandle, base] of [[reader, readHandle, WASI_RIGHT_FD_READ], [writer, writeHandle, WASI_RIGHT_FD_WRITE]]) {
+					wasi.FD_MAP.set(fd, { pipeHandle, real: -1, filetype: WASI_FILETYPE_SOCKET_STREAM, rights: { base, inheriting: 0n } });
+				}
+				view.setInt32(pair >>> 0, reader, true);
+				view.setInt32((pair >>> 0) + 4, writer, true);
+				return 0;
+			} catch (error) {
+				return Number.isInteger(error) ? error : -errno.io;
+			}
+		},
 		process_dup2(source, target) {
-			if (source < 0 || target < 0 || !wasi.FD_MAP.has(source)) return -errno.badFD;
-			// Gnulib probes an open descriptor with dup2(fd, fd). Remapping
-			// needs an independently owned handle, not a second map entry.
-			return source === target ? 0 : -errno.notSupported;
+			const entry = wasi.FD_MAP.get(source);
+			if (source < 0 || target < 0 || !entry) return -errno.badFD;
+			if (source === target) return 0;
+			const existing = wasi.FD_MAP.get(target);
+			if (entry.pipeHandle === undefined || (existing && existing.pipeHandle === undefined)) return -errno.notSupported;
+			const [status, pipeHandle] = request({ op: 'dup', fd: entry.pipeHandle });
+			if (status !== 0) return status;
+			if (pipeHandle < 3 || pipeHandle > 0x7fffffff) return -errno.io;
+			// dup2 ignores close errors on the target, which has been consumed.
+			if (existing) wasi.wasiImport.fd_close(target);
+			wasi.FD_MAP.set(target, { ...entry, pipeHandle, rights: { ...entry.rights } });
+			return 0;
 		},
 		process_wait(child, flags, status) {
 			try {
