@@ -27,6 +27,12 @@ enum { AShellExecutorDeathWithoutStatus = -1, AShellExecutorObservationExpired =
 enum { AShellChildPrepared = 1, AShellChildCommitted = 2 };
 enum { ASHELL_BROKER_REQUEST_LIMIT = 128 };
 
+enum {
+    AShellProcessGetPID, AShellProcessGetParentPID, AShellProcessGetPGID,
+    AShellProcessSetPGID, AShellProcessGetSID, AShellProcessSetSID,
+};
+enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
+
 // A worker asks its owning host to allocate another isolated process.
 @protocol AShellSpawnBrokerWire
 // The broker records permission on the connection that owns this worker.
@@ -37,6 +43,11 @@ enum { ASHELL_BROKER_REQUEST_LIMIT = 128 };
 - (void)childAdmissionV1:(NSUUID *)request reply:(void (^)(int, int))reply;
 // Nonblocking consume: 1 with raw wait status, 0 running, or negative errno.
 - (void)reapChildV1:(NSUUID *)request reply:(void (^)(int, int))reply;
+// Logical IDs are not Darwin PIDs. The adapter must resolve and validate a tty
+// before sending its device identity to foregroundGroupV1.
+- (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
+- (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
+- (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;
 // 0 probes the tracked lease; SIGTERM asks its executor to terminate.
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)bookmarkedDirectory:(NSString * _Nonnull)path reply:(void (^ _Nonnull)(NSString * _Nonnull))reply;
