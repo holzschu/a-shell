@@ -6,8 +6,8 @@ if [ "$#" -ne 4 ]; then
 fi
 sdk=$1; inputs=$2; output=$3; frameworks=$4
 case "$sdk" in
-    iphoneos) target=arm64-apple-ios16.0 ;;
-    iphonesimulator) target=arm64-apple-ios16.0-simulator ;;
+    iphoneos) target=arm64-apple-ios16.0; archs=(arm64) ;;
+    iphonesimulator) target=arm64-apple-ios16.0-simulator; archs=(arm64 x86_64) ;;
     *) echo "Unsupported SDK: $sdk" >&2; exit 64 ;;
 esac
 recipe=$(cd "$(dirname "$0")" && pwd)
@@ -15,7 +15,8 @@ inputs=$(cd "$inputs" && pwd)
 frameworks=$(cd "$frameworks" && pwd)
 mkdir -p "$output"
 output=$(cd "$output" && pwd)
-(cd "$inputs" && printf '%s\n' '49560f677d96e3706a904ac2de1116e25f3680937d51e5c92198fcba4a1c1e9f  libssh-0.12.2.tar.xz' | shasum -a 256 -c -)
+pin=$(plutil -extract sources.libssh.sha256 raw -o - "$recipe/../xcfs/frameworks.json")
+(cd "$inputs" && printf '%s  libssh-0.12.2.tar.xz\n' "$pin" | shasum -a 256 -c -)
 for path in ios_system.framework/ios_system openssl.framework/openssl openssl.framework/Headers/opensslv.h; do
     test -f "$frameworks/$path" || { echo "Missing verified framework input: $path" >&2; exit 1; }
 done
@@ -40,11 +41,14 @@ fi
 mkdir -p "$output/crypto/include" "$output/crypto/lib"
 ln -sfn "$frameworks/openssl.framework/Headers" "$output/crypto/include/openssl"
 ln -sfn "$frameworks/openssl.framework/openssl" "$output/crypto/lib/libcrypto.dylib"
-cmake -S "$output/source" -B "$output/build" -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_BUILD_TYPE=MinSizeRel -DBUILD_SHARED_LIBS=OFF -DWITH_GSSAPI=OFF -DWITH_EXAMPLES=OFF -DWITH_SYMBOL_VERSIONING=OFF -DPKG_CONFIG_EXECUTABLE=/usr/bin/false -DOPENSSL_INCLUDE_DIR="$output/crypto/include" -DOPENSSL_CRYPTO_LIBRARY="$output/crypto/lib/libcrypto.dylib"
+cmake_archs=$(IFS=';'; printf '%s' "${archs[*]}")
+clang_archs=()
+for arch in "${archs[@]}"; do clang_archs+=(-arch "$arch"); done
+cmake -S "$output/source" -B "$output/build" -G Ninja -DCMAKE_SYSTEM_NAME=iOS -DCMAKE_OSX_SYSROOT="$sdk" -DCMAKE_OSX_ARCHITECTURES="$cmake_archs" -DCMAKE_C_FLAGS="-ffile-prefix-map=\"$output/source\"=libssh" -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 -DCMAKE_BUILD_TYPE=MinSizeRel -DBUILD_SHARED_LIBS=OFF -DWITH_GSSAPI=OFF -DWITH_EXAMPLES=OFF -DWITH_SYMBOL_VERSIONING=OFF -DPKG_CONFIG_EXECUTABLE=/usr/bin/false -DOPENSSL_INCLUDE_DIR="$output/crypto/include" -DOPENSSL_CRYPTO_LIBRARY="$output/crypto/lib/libcrypto.dylib"
 nice -n 15 cmake --build "$output/build" -j2
 framework="$output/sdk/SSHServer.framework"
 mkdir -p "$framework"
-xcrun --sdk "$sdk" clang -target "$target" -Oz -fPIC -Wall -Wextra -Werror -I"$output/source/include" -I"$output/build/include" -I"$recipe/../ShellWorkers" -dynamiclib -Wl,-exported_symbol,_ashell_sshd_main -Wl,-install_name,@rpath/SSHServer.framework/SSHServer "$recipe/server.c" "$output/build/src/libssh.a" -F"$frameworks" -framework ios_system -framework openssl -lz -o "$framework/SSHServer"
+xcrun --sdk "$sdk" clang -target "$target" "${clang_archs[@]}" -Oz -fPIC -Wall -Wextra -Werror -I"$output/source/include" -I"$output/build/include" -I"$recipe/../ShellWorkers" -dynamiclib -Wl,-exported_symbol,_ashell_sshd_main -Wl,-install_name,@rpath/SSHServer.framework/SSHServer "$recipe/server.c" "$output/build/src/libssh.a" -F"$frameworks" -framework ios_system -framework openssl -lz -o "$framework/SSHServer"
 cat > "$framework/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
