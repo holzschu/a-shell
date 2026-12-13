@@ -1427,7 +1427,7 @@ extension SceneDelegate {
             commandBeforeCursor = ""
             commandAfterCursor = ""
             printPrompt()
-        case carriageReturn:
+        case carriageReturn, "\n":
             if (autocompleteRunning) {
                 // validate current suggestion
                 // overwrite suggestion in default color
@@ -1619,9 +1619,9 @@ extension SceneDelegate {
                 // control-delete (on screen keyboard) is mapped to alt-delete
                 if (myData[0] == 0x7f) {
                     myData.insert(27, at: 0) // escape + 0x7f
-                } else if (myData[0] > 96) { // control + a-z
+                } else if (myData[0] >= 97 && myData[0] <= 122) { // control + a-z
                     myData[0] -= 96
-                } else if (myData[0] > 64) { // control + A-Z
+                } else if (myData[0] >= 64 && myData[0] <= 95) { // control + @..._ (including A-Z)
                     myData[0] -= 64
                 }
                 NSLog("control-character: \(myData)")
@@ -1842,18 +1842,13 @@ extension SceneDelegate {
     }
     
     func requestOpenLink(source: SwiftTerm.TerminalView, link: String, params: [String : String]) {
-        if let fixedup = link.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
-            if let url = NSURLComponents(string: fixedup) {
-                if let nested = url.url {
-                    if let browserEnvVar = ios_getenv("BROWSER") {
-                        let browser = (String(utf8String: browserEnvVar) ?? "safari").lowercased()
-                        NSLog("nested: \(nested) string: \(nested.absoluteString)")
-                        openurl_internal(browser: browser, url: nested)
-                    } else {
-                        UIApplication.shared.open (nested)
-                    }
-                }
-            }
+        guard let url = URL(string: link), let scheme = url.scheme?.lowercased(),
+              scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else { return }
+        if let browserEnvVar = ios_getenv("BROWSER") {
+            let browser = (String(utf8String: browserEnvVar) ?? "safari").lowercased()
+            openurl_internal(browser: browser, url: url)
+        } else {
+            UIApplication.shared.open(url)
         }
     }
     

@@ -6,7 +6,7 @@
 #
 # ShellWorkerCount in a-Shell-mini-Info.plist is the one source. ShellWorkerA is the template:
 # every other worker is a copy of its objects (target, build configurations, build phases and
-# files, product, embed entry, host dependency) with ids derived from the letter, so a second run
+# files, product, embed entry, host dependency and its proxy) with ids derived from the letter, so a second run
 # changes nothing. The "Shell workers" list in Resources_mini/Settings.bundle/Root.plist is
 # regenerated between its BEGIN/END markers.
 set -eu
@@ -33,6 +33,12 @@ count=$(plutil -extract ShellWorkerCount raw -o - "$INFO")
 # Project: add or remove whole workers.
 awk -v count="$count" '
 function val(id, key,   i, s) {
+	if (!(id in endl)) return ""
+	if (start[id] == endl[id]) {
+		s = line[start[id]]
+		if (match(s, "[;{] *" key " = \"?")) return substr(s, RSTART + RLENGTH, 24)
+		return ""
+	}
 	for (i = start[id] + 1; i < endl[id]; i++)
 		if (index(line[i], "\t\t\t" key " = ") == 1) {
 			s = line[i]; sub(/^\t+[A-Za-z]+ = "?/, "", s); return substr(s, 1, 24)
@@ -40,6 +46,7 @@ function val(id, key,   i, s) {
 	return ""
 }
 function items(id, key, out,   i, s, k, inlist) {
+	if (!(id in endl)) return 0
 	k = 0
 	for (i = start[id] + 1; i < endl[id]; i++) {
 		if (index(line[i], "\t\t\t" key " = (") == 1) { inlist = 1; continue }
@@ -55,9 +62,14 @@ function closure(letter, out,   prod, t, cl, k, i, j, a, b, ph, nb, np) {
 	nb = items(cl, "buildConfigurations", a); for (i = 1; i <= nb; i++) out[++k] = a[i]
 	np = items(t, "buildPhases", ph); for (i = 1; i <= np; i++) out[++k] = ph[i]
 	for (i = 1; i <= np; i++) { nb = items(ph[i], "files", b); for (j = 1; j <= nb; j++) out[++k] = b[j] }
+	out[++k] = val(dep[t], "targetProxy")
 	prod = val(t, "productReference"); out[++k] = prod
 	out[++k] = embed[prod]
 	out[++k] = dep[t]
+	for (i = 1; i <= k; i++)
+		if (!(out[i] in endl)) {
+			print "incomplete Xcode graph for ShellWorker" letter > "/dev/stderr"; exit 1
+		}
 	return k
 }
 function listline(id,   i) {
@@ -76,10 +88,12 @@ END {
 	for (i = 1; i <= n; i++) {
 		if (line[i] ~ /^\t\t"?[0-9A-F]+"?( \/\*.*\*\/)? = \{$/) {
 			s = line[i]; sub(/^\t\t"?/, "", s); cur = substr(s, 1, 24); start[cur] = i
+		} else if (line[i] ~ /^\t\t"?[0-9A-F]+"?( \/\*.*\*\/)? = \{isa = [A-Za-z]+;.*\};$/) {
+			s = line[i]; sub(/^\t\t"?/, "", s); id = substr(s, 1, 24); start[id] = endl[id] = i
 		} else if (cur != "" && line[i] == "\t\t};") { endl[cur] = i; cur = "" }
 	}
 	for (id in start) {
-		kind = line[start[id] + 1]
+		kind = line[start[id] + (start[id] != endl[id])]
 		if (kind ~ /PBXNativeTarget/) {
 			for (i = start[id]; i < endl[id]; i++)
 				if (line[i] ~ /^\t\t\tname = "?ShellWorker[A-Z]"?;$/) { s = line[i]; tid[substr(s, index(s, "ShellWorker") + 11, 1)] = id }
@@ -93,7 +107,8 @@ END {
 	for (c = present; c > count; c--) {            # remove the surplus, last letter first
 		m = closure(substr(L, c, 1), T)
 		for (k = 1; k <= m; k++) for (i = start[T[k]]; i <= endl[T[k]]; i++) skip[i] = 1
-		skip[listline(T[1])] = 1; skip[listline(T[m - 1])] = 1; skip[listline(T[m])] = 1
+		skip[listline(T[1])] = 1
+		for (k = m - 2; k <= m; k++) skip[listline(T[k])] = 1
 	}
 	if (count > present) {
 		m = closure("A", T); closure(substr(L, present, 1), P)
@@ -108,11 +123,10 @@ END {
 					after[endl[P[k]]] = after[endl[P[k]]] s "\n"
 				}
 			}
-			for (k = 1; k <= 3; k++) {          # target, embed and dependency lists
-				id = (k == 1) ? T[1] : (k == 2) ? T[m - 1] : T[m]
-				pid = (k == 1) ? P[1] : (k == 2) ? P[m - 1] : P[m]
-				at = listline(pid); ind = line[at]; sub(/[^\t].*$/, "", ind)
-				after[at] = after[at] ind "\"" map[id] "\",\n"
+			for (k = 1; k <= m; k++) {          # target, product, embed and dependency lists
+				if (k > 1 && k < m - 2) continue
+				at = listline(P[k]); ind = line[at]; sub(/[^\t].*$/, "", ind)
+				after[at] = after[at] ind "\"" map[T[k]] "\",\n"
 			}
 		}
 	}

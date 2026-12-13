@@ -4,6 +4,9 @@
 set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)
+# The fixture cannot catch dangling build phases in the shipping Mini target.
+uv run "$repo/ci/build-app.py" prepare a-Shell-mini simulator --dry-run > /dev/null
+
 fixture=$(mktemp -d)
 trap 'rm -r "$fixture"' EXIT
 mkdir "$fixture/a-Shell.xcodeproj"
@@ -78,24 +81,40 @@ first=$(shasum -a 256 "$fixture/First.xcframework.zip" | cut -d ' ' -f 1)
 cp "$fixture/First.xcframework.zip" "$cache/$first.zip"
 make_framework First universal
 make_framework Second universal
-mkdir -p "$fixture/data/iphonesimulator/lib" "$fixture/data/iphoneos/lib"
+mkdir -p "$fixture/data/iphonesimulator/lib/bin" "$fixture/data/iphonesimulator/bin" "$fixture/data/iphoneos/lib"
 printf 'simulator library\n' > "$fixture/data/iphonesimulator/lib/receipt.txt"
+for file in lib/.lock lib/sample.a lib/sample.dylib lib/sample.so lib/sample.exe lib/sample.dll lib/cbc bin/maturin bin/python3.13; do
+  printf 'packaged file\n' > "$fixture/data/iphonesimulator/$file"
+done
+touch "$fixture/data/iphonesimulator/bin/python3" \
+  "$fixture/data/iphonesimulator/lib/keep.pyc" "$fixture/data/iphonesimulator/lib/bin/python3.13"
 printf 'device library\n' > "$fixture/data/iphoneos/lib/receipt.txt"
 tar -czf "$fixture/python.tar.gz" -C "$fixture/data" iphonesimulator iphoneos
 (cd "$fixture" && zip -q "$fixture/fork.zip" First.xcframework.zip Second.xcframework.zip python.tar.gz)
 fork=$(shasum -a 256 "$fixture/fork.zip" | cut -d ' ' -f 1)
 cp "$fixture/fork.zip" "$cache/$fork.zip"
+# A release asset that is itself the resource ZIP, like neovim-runtime.zip.
+mkdir -p "$fixture/runtime-data/nvim/doc"
+printf 'runtime help\n' > "$fixture/runtime-data/nvim/doc/help.txt"
+ditto -c -k --keepParent "$fixture/runtime-data/nvim" "$fixture/neovim-runtime.zip"
+runtime=$(shasum -a 256 "$fixture/neovim-runtime.zip" | cut -d ' ' -f 1)
+cp "$fixture/neovim-runtime.zip" "$cache/$runtime.zip"
 cat > "$fixture/manifest.json" <<MANIFEST
 {
   "releases": {"First": {"sha256": "$first", "url": "https://example.invalid/release.zip"}},
   "artifacts": {"fork": {
     "sha256": "$fork", "url": "https://example.invalid/fork.zip",
     "frameworks": {"First": "First.xcframework.zip", "Second": "Second.xcframework.zip"}
+  }, "runtime": {
+    "sha256": "$runtime", "url": "https://example.invalid/neovim-runtime.zip", "frameworks": {}
   }},
   "pending": {},
-  "resources": {"a-Shell-mini": {"Resources/Library/lib": [
-    {"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}/lib"}
-  ]}}
+  "resources": {"a-Shell-mini": {
+    "Resources/Library": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}"}],
+    "Resources_mini/Library/lib/python3.13": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}/lib"}],
+    "Resources/node-fetch": [{"artifact": "fork", "member": "python.tar.gz", "source": "{sdk}/lib"}],
+    "Neovim/nvim": [{"artifact": "runtime", "source": "nvim"}]
+  }}
 }
 MANIFEST
 
@@ -138,6 +157,19 @@ file "$fixture/Vendor/First.xcframework/ios-sim/libFixture.a" > "$fixture/file.t
 grep -Fq '[arm64:' "$fixture/file.txt"
 grep -Fq '[x86_64:' "$fixture/file.txt"
 grep -Fqx 'simulator library' "$fixture/Resources/Library/lib/receipt.txt"
+for file in lib/.lock lib/sample.a lib/sample.dylib lib/sample.so lib/sample.exe lib/sample.dll lib/cbc bin/maturin; do
+  test ! -e "$fixture/Resources/Library/$file"
+done
+for file in python3 python3.13; do
+  test -f "$fixture/Resources/Library/bin/$file"
+  test ! -s "$fixture/Resources/Library/bin/$file"
+done
+test -f "$fixture/Resources/Library/lib/keep.pyc"
+test -f "$fixture/Resources/Library/lib/bin/python3.13"
+test ! -e "$fixture/Resources_mini/Library/lib/python3.13/.lock"
+test -f "$fixture/Resources_mini/Library/lib/python3.13/keep.pyc"
+test -f "$fixture/Resources/node-fetch/.lock"
+grep -Fqx 'runtime help' "$fixture/Neovim/nvim/doc/help.txt"
 prepare
 
 test -d "$fixture/Vendor/Second.xcframework"
@@ -145,8 +177,31 @@ printf 'corrupted cache\n' > "$cache/$fork.zip"
 status=0
 prepare || status=$?
 [[ $status == 1 ]]
-grep -Fq -- '- `Vendor/First.xcframework`: cached SHA-256 mismatch' "$fixture/summary"
-grep -Fq -- '- `Vendor/Second.xcframework`: cached SHA-256 mismatch' "$fixture/summary"
+grep -Fq -- 'required by `Vendor/First.xcframework`, `Vendor/Second.xcframework`' "$fixture/summary"
+[[ $(grep -cF 'Archive fork.zip: cached SHA-256 mismatch' "$fixture/summary") == 1 ]]
+
+# One failed request describes every dependent input, with an archive-wide retry bound.
+rm "$cache/$fork.zip"
+cp "$fixture/manifest.json" "$fixture/good-manifest.json"
+jq '.artifacts.fork.url = "https://nightly.link/example/source/actions/artifacts/15063107116.zip"' \
+  "$fixture/good-manifest.json" > "$fixture/manifest.json"
+mkdir "$fixture/bin"
+cat > "$fixture/bin/curl" <<'CURL'
+#!/bin/sh
+printf '%s\n' "$*" >> "$CURL_CALLS"
+printf 200
+exit 28
+CURL
+chmod +x "$fixture/bin/curl"
+status=0
+CURL_CALLS="$fixture/curl.calls" PATH="$fixture/bin:$PATH" prepare > "$fixture/download.log" 2>&1 || status=$?
+[[ $status == 1 ]]
+[[ $(wc -l < "$fixture/curl.calls") -eq 1 ]]
+grep -Fq -- '--retry-max-time 210' "$fixture/curl.calls"
+grep -Fq -- '--max-time 90' "$fixture/curl.calls"
+[[ $(grep -cF 'Archive 15063107116.zip: download failed (curl exit 28, HTTP 200)' "$fixture/summary") == 1 ]]
+grep -Fq -- 'required by `Vendor/First.xcframework`, `Vendor/Second.xcframework`' "$fixture/summary"
+mv "$fixture/good-manifest.json" "$fixture/manifest.json"
 
 # Package the same interpreter and extension under two load identities.
 cat > "$fixture/a-Shell.xcodeproj/project.pbxproj" <<'PROJECT'

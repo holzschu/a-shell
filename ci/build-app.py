@@ -17,12 +17,14 @@ import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 
 import typer
 from rich.console import Console
 
 ROOT = Path(__file__).resolve().parents[1]
 PROJECT = "a-Shell.xcodeproj"
+LOCAL_PROJECT = "a-Shell-local.xcodeproj"
 SCHEMES = ("a-Shell-noPython", "a-Shell-mini", "a-Shell")
 DESTINATIONS = {
     "device": ("iOS", "iphoneos", {"arm64"}),
@@ -43,6 +45,10 @@ class InputError(Exception):
 
 
 class IncompatibleSlice(InputError):
+    pass
+
+
+class ArchiveError(InputError):
     pass
 
 
@@ -123,10 +129,14 @@ def fetch(cache, source):
                     "--fail",
                     "--retry",
                     "2",
+                    # curl only checks the retry clock before an attempt; the
+                    # last 90-second attempt can extend the 210-second window.
+                    "--retry-max-time",
+                    "210",
                     "--connect-timeout",
                     "15",
                     "--max-time",
-                    "300",
+                    "90",
                     "--write-out",
                     "%{http_code}",
                     "--output",
@@ -137,15 +147,17 @@ def fetch(cache, source):
                 text=True,
                 check=False,
             )
+            label = Path(urlsplit(url).path).name or sha
             if response.returncode:
-                raise InputError(
-                    f"download failed (curl exit {response.returncode}, HTTP {response.stdout})"
+                raise ArchiveError(
+                    f"Archive {label}: download failed (curl exit {response.returncode}, HTTP {response.stdout})"
                 )
             if digest(incoming) != sha:
-                raise InputError("download SHA-256 mismatch")
+                raise ArchiveError(f"Archive {label}: download SHA-256 mismatch")
             incoming.replace(archive)
     elif digest(archive) != sha:
-        raise InputError(f"cached SHA-256 mismatch: {archive}")
+        label = Path(urlsplit(url).path).name or sha
+        raise ArchiveError(f"Archive {label}: cached SHA-256 mismatch: {archive}")
     return archive
 
 
@@ -329,15 +341,28 @@ def stage_resources(
 ):
     _, sdk, _ = DESTINATIONS[platform]
     for group_index, (destination, layers) in enumerate(plan.items()):
+        path = Path(destination)
+        if ".." in path.parts:
+            raise InputError(f"resource destination contains a parent reference: {path}")
+        checkout_path(root, path)
         group = directory / f"resources-{group_index}"
+        library = None
         result = group / "resource"
+        if path.parts[:2] in {("Resources", "Library"), ("Resources_mini", "Library")}:
+            library = group / "Library"
+            result = library.joinpath(*path.parts[2:])
         result.mkdir(parents=True)
         for index, layer in enumerate(layers):
-            member = layer["member"]
+            source = artifacts[layer["artifact"]]
+            # Without a member, the pinned download is itself the resource ZIP.
+            member = layer.get("member") or Path(urlsplit(source["url"]).path).name
             archive = group / Path(member).name
             payload = group / str(index)
             payload.mkdir()
-            copy_member(get_archive(artifacts[layer["artifact"]]), member, archive)
+            if layer.get("member"):
+                copy_member(get_archive(source), member, archive)
+            else:
+                shutil.copyfile(get_archive(source), archive)
             if member.endswith(".tar.gz"):
                 shutil.unpack_archive(archive, payload, filter="data")
             elif member.endswith(".zip"):
@@ -348,7 +373,11 @@ def stage_resources(
             if not subtree.is_dir() or not subtree.resolve().is_relative_to(payload):
                 raise InputError(f"resource directory missing from {member}: {subtree}")
             shutil.copytree(subtree, result, dirs_exist_ok=True, symlinks=True)
-        install(root, Path(destination), result, owned, owned_file)
+        if library is not None:
+            subprocess.run(
+                ["sh", ROOT / "scripts/clean-python-library.sh", library], check=True
+            )
+        install(root, path, result, owned, owned_file)
 
 
 def report(scheme, platform, result):
@@ -442,6 +471,9 @@ def stage(root, manifest, scheme, platform, dry_run):
                 except IncompatibleSlice as error:
                     if attempt == len(choices) - 1:
                         missing[path] = str(error)
+                except ArchiveError as error:
+                    missing[path] = error
+                    break
                 except (
                     InputError,
                     OSError,
@@ -489,14 +521,112 @@ def prepare_inputs(root, manifest, scheme, platform, dry_run=False):
             f"{len(missing)} of {count} required framework inputs unavailable:",
             "",
         ]
-        lines.extend(
-            f"- `{path}`: {reason}" for path, reason in sorted(missing.items())
-        )
+        archives = {}
+        for path, reason in sorted(missing.items()):
+            if isinstance(reason, ArchiveError):
+                # The shared future raises the same exception for every dependent path.
+                archives.setdefault(reason, []).append(path)
+            else:
+                lines.append(f"- `{path}`: {reason}")
+        for error, affected in archives.items():
+            lines.append(f"- {error}; required by " + ", ".join(f"`{path}`" for path in affected))
         report(scheme, platform, "\n".join(lines))
         raise typer.Exit(1)
     if not dry_run:
         report(scheme, platform, f"Verified all {count} required framework inputs.")
     return paths
+
+
+@cli.command()
+def local_project(root: Annotated[Path, typer.Option(resolve_path=True)] = ROOT):
+    """Generate a sibling Xcode project for locally supplied full-app frameworks."""
+    source = root / PROJECT
+    project = plistlib.loads(
+        subprocess.check_output(
+            ["plutil", "-convert", "xml1", "-o", "-", source / "project.pbxproj"]
+        )
+    )
+    objects = project["objects"]
+    target = next(
+        obj for obj in objects.values()
+        if obj["isa"] == "PBXNativeTarget" and obj["name"] == "a-Shell"
+    )
+    embed = next(
+        objects[key] for key in target["buildPhases"]
+        if objects[key].get("name") == "Embed Frameworks"
+        and objects[key]["isa"] == "PBXCopyFilesBuildPhase"
+    )
+
+    def add_framework(path):
+        ref, build_file = (
+            hashlib.sha256(f"{kind}:{path}".encode()).hexdigest()[:24].upper()
+            for kind in ("ref", "embed")
+        )
+        objects[ref] = {
+            "isa": "PBXFileReference",
+            "path": str(path),
+            "sourceTree": "SOURCE_ROOT",
+            "lastKnownFileType": f"wrapper{path.suffix}",
+        }
+        objects[build_file] = {
+            "isa": "PBXBuildFile", "fileRef": ref,
+            "settings": {"ATTRIBUTES": ["CodeSignOnCopy", "RemoveHeadersOnCopy"]},
+        }
+        objects[objects[project["rootObject"]]["mainGroup"]]["children"].append(ref)
+        embed["files"].append(build_file)
+
+    runtimes = {
+        Path(f"cpython/XcFrameworks/{name}.xcframework") for name in ("flang_rt", "libomp")
+    }
+    gfortran = Path("cpython/XcFrameworks/libgfortran.xcframework")
+    use_gfortran = (root / gfortran).is_dir() and not all(
+        (root / path).is_dir() for path in runtimes
+    )
+    python_folder = Path("Resources/Frameworks")
+    monolithic = {
+        prefix: path
+        for prefix in ("Python-", "PythonA")
+        if (root / (path := python_folder / f"{prefix}pandas.pandas.framework")).is_dir()
+    }
+
+    kept = []
+    for key in embed["files"]:
+        ref = objects.get(objects[key].get("fileRef"), {})
+        path = Path(ref.get("path", ""))
+        if use_gfortran and path in runtimes:
+            continue
+        is_python_extension = (
+            ref.get("sourceTree") == "SOURCE_ROOT"
+            and path.parent == python_folder
+            and path.suffix == ".framework"
+            and path.name.startswith(("Python-", "PythonA"))
+            and path.name != "PythonA.framework"
+        )
+        if is_python_extension and (
+            not (root / path).is_dir()
+            or any(path.name.startswith(f"{prefix}pandas.") for prefix in monolithic)
+        ):
+            continue
+        kept.append(key)
+    omitted = len(embed["files"]) - len(kept)
+    embed["files"] = kept
+    if use_gfortran:
+        add_framework(gfortran)
+        console.print("Embedding libgfortran instead of flang_rt and libomp.")
+    for path in monolithic.values():
+        add_framework(path)
+        console.print(f"Embedding {path.name} instead of split pandas modules.")
+
+    destination = root / LOCAL_PROJECT
+    scheme = Path("xcshareddata/xcschemes/a-Shell.xcscheme")
+    scheme_text = (source / scheme).read_text().replace(
+        f"container:{PROJECT}", f"container:{LOCAL_PROJECT}"
+    )
+    (destination / scheme).parent.mkdir(parents=True, exist_ok=True)
+    (destination / scheme).write_text(scheme_text)
+    (destination / "project.pbxproj").write_bytes(plistlib.dumps(project, sort_keys=False))
+    console.print(f"Omitted {omitted} embed entries from the local project.")
+    typer.echo(destination)
 
 
 @cli.command()
@@ -596,10 +726,22 @@ def build(
             cwd=root,
             check=True,
         )
-        verify_archs(
-            derived / "Build/Products" / f"Debug-{sdk}" / f"{scheme}.app" / scheme,
-            archs,
-        )
+        app = derived / "Build/Products" / f"Debug-{sdk}" / f"{scheme}.app"
+        verify_archs(app / scheme, archs)
+        if scheme == "a-Shell":
+            subprocess.run(
+                ["sh", root / "scripts/matplotlib-tests.sh", "--check", app],
+                check=True,
+            )
+        if scheme in {"a-Shell", "a-Shell-mini"}:
+            subprocess.run(
+                ["sh", root / "scripts/python-stdlib-tests.sh", "--check", app],
+                check=True,
+            )
+            subprocess.run(
+                ["sh", root / "scripts/python-bytecode.sh", "--check", app],
+                check=True,
+            )
     except (InputError, OSError, subprocess.CalledProcessError) as error:
         report(scheme, platform, f"Build or executable verification failed: {error}")
         raise typer.Exit(1) from error

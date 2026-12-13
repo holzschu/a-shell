@@ -37,6 +37,7 @@ struct javascriptCommand {
     var jsCommand: String = ""
     var webAssemblyGroup: DispatchGroup? = nil
     var originalCommand: String = ""
+    var workingDirectory: String? = nil
     var stdout_fileName: String = ""
     var stderr_fileName: String = ""
 }
@@ -897,6 +898,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     // TODO: remove all references to stdinString
     var stdinString: String = ""
     var commandsStack: [javascriptCommand?] = []
+    private var webAssemblyChildren: Set<pid_t> = []
+    private var webAssemblyPipeHandles: [Int32: Int32] = [:]
+    private var webAssemblyNextPipeHandle: Int32 = 3
+    private var webAssemblyPipeReply: ((String?) -> Void)?
+    private static let webAssemblyPipeLimit = 128
+    private static let webAssemblyPipeIOSize = 4096
+    private var webAssemblyProcessDirectory: String?
+    private var webAssemblyProcessGeneration: UInt64 = 0
     var resultStack: [Int32?] = []
     var javascriptRunning = false // We can't execute JS while we are already executing JS.
     var executeWebAssemblyCommandsRunning = false // We can't execute JS while we are already executing JS.
@@ -958,7 +967,17 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var closeAfterCommandTerminates = false
     var resetDirectoryAfterCommandTerminates = ""
     private var intentSessionsSeen = (generation: 0, active: false) // only used on commandQueue
-    var currentCommand = ""
+    var currentCommand = "" {
+        didSet {
+            guard currentCommand != oldValue else { return }
+            let isTmux = currentCommand == "tmux" || currentCommand.hasPrefix("tmux ")
+            // Command lifecycle changes can arrive from commandQueue. Keep gesture state on main.
+            DispatchQueue.main.async { [weak self] in
+                self?.tmuxTouchWheelCommand = isTmux
+                self?.tmuxTouchWheelMode = .off
+            }
+        }
+    }
     private let interactiveCommandRestoration = InteractiveCommandRestoration()
     var interactiveCommandRunning = true
     //
@@ -1489,6 +1508,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         terminalView?.controlModifier = false
         webView?.evaluateJavaScript("window.controlOn = false;")
         for item in editorToolbar.items ?? [] where title(item) == "control" { item.toolbarSelected = false }
+        for group in (terminalView?.inputAssistantItem.leadingBarButtonGroups ?? []) +
+                     (terminalView?.inputAssistantItem.trailingBarButtonGroups ?? []) {
+            for item in group.barButtonItems where title(item) == "control" { item.isSelected = false }
+        }
         editorToolbar.setNeedsLayout()
     }
 
@@ -1550,6 +1573,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     terminalView?.cut(sender)
                 case "control":
                     controlOn = !controlOn;
+                    terminalView?.controlModifier = controlOn
                     // This has no impact on the button appearance with systemToolbar and no keyboard visible.
                     sender.isSelected = controlOn
                 case "selectAll":
@@ -2295,9 +2319,72 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         if showToolbar { showEditorToolbar() } else { hideToolbar() }
     }
 
+    // tmux also reports copy mode; a swipe keeps scrolling there, and a drag that starts sideways still selects.
+    private enum TmuxTouchWheelMode: UInt8 {
+        case off = 0x30, wheel = 0x31, copy = 0x32
+    }
+
+    private var tmuxTouchWheelCommand = false
+    private var tmuxTouchWheelMode = TmuxTouchWheelMode.off
+    private var tmuxWheelOrigin = CGPoint.zero
+    private lazy var tmuxWheelGesture: UIPanGestureRecognizer = {
+        let gesture = UIPanGestureRecognizer(target: self, action: #selector(sendTmuxWheel(_:)))
+        gesture.maximumNumberOfTouches = 1
+        gesture.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+        gesture.delegate = self
+        return gesture
+    }()
+
+    private var canSendTmuxWheel: Bool {
+        guard tmuxTouchWheelMode != .off, let view = terminalView, view.allowMouseReporting, !view.hasActiveSelection else { return false }
+        return view.getTerminal().mouseMode != .off
+    }
+
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        if gestureRecognizer === tmuxWheelGesture { return canSendTmuxWheel }
         if gestureRecognizer.name == "toolbar-hide", editorToolbar.containsKeyboardGap(touch.location(in: editorToolbar)) { return false }
         return true
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        guard gestureRecognizer === tmuxWheelGesture else { return true }
+        let velocity = tmuxWheelGesture.velocity(in: terminalView)
+        return canSendTmuxWheel && abs(velocity.y) > abs(velocity.x)
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldBeRequiredToFailBy other: UIGestureRecognizer) -> Bool {
+        // Give the vertical swipe priority over SwiftTerm's drag only in tmux mouse mode.
+        guard gestureRecognizer === tmuxWheelGesture, canSendTmuxWheel,
+              other.view === terminalView, let pan = other as? UIPanGestureRecognizer else { return false }
+        return pan.minimumNumberOfTouches == 1
+    }
+
+    @objc private func sendTmuxWheel(_ gesture: UIPanGestureRecognizer) {
+        guard gesture.state == .began || gesture.state == .changed,
+              canSendTmuxWheel, let view = terminalView else { return }
+        var translation = gesture.translation(in: view)
+        if gesture.state == .began {
+            let point = gesture.location(in: view)
+            tmuxWheelOrigin = CGPoint(x: point.x - translation.x, y: point.y - translation.y)
+        }
+        let terminal = view.getTerminal()
+        let size = view.getOptimalFrameSize().size
+        guard terminal.cols > 0, terminal.rows > 0, size.width > 0, size.height > 0 else { return }
+        let cellWidth = size.width / CGFloat(terminal.cols)
+        let cellHeight = size.height / CGFloat(terminal.rows)
+        let steps = Int(translation.y / cellHeight)
+        guard steps != 0 else { return }
+        translation.y -= CGFloat(steps) * cellHeight
+        gesture.setTranslation(translation, in: view)
+        // Keep the wheel target in the starting cell, even if the finger crosses a pane border.
+        let x = max(0, tmuxWheelOrigin.x - view.bounds.minX)
+        let y = max(0, tmuxWheelOrigin.y - view.bounds.minY)
+        let column = min(terminal.cols - 1, Int(x / cellWidth))
+        let row = min(terminal.rows - 1, Int(y / cellHeight))
+        let button = terminal.encodeButton(button: steps > 0 ? 4 : 5, release: false, shift: false, meta: false, control: false)
+        for _ in 0..<abs(steps) {
+            terminal.sendEvent(buttonFlags: button, x: column, y: row, pixelX: Int(x), pixelY: Int(y))
+        }
     }
 
     private var precisionArrowOrigin = CGPoint.zero
@@ -3079,11 +3166,12 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
     
     func clearScreen() {
-        // clear entire display: ^[[2J
-        // position cursor on top line: ^[[1;1H
-        terminalView?.feed(text: self.escape + "[2J")
-        terminalView?.feed(text: self.escape + "[1;1H")
-        self.windowPrintedContent = "";
+        // Reset terminal: ^[c
+        let clear = {
+            self.terminalView?.feed(text: self.escape + "c")
+            self.windowPrintedContent = "";
+        }
+        if Thread.isMainThread { clear() } else { DispatchQueue.main.async(execute: clear) }
     }
     
     func executeWebAssembly(arguments: [String]?) -> Int32 {
@@ -3154,6 +3242,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         webAssemblyCommand.thread_stderr_copy = thread_stderr
         webAssemblyCommand.webAssemblyGroup = DispatchGroup()
         webAssemblyCommand.originalCommand = argumentString
+        webAssemblyCommand.workingDirectory = currentDirectory
         webAssemblyCommand.stdout_fileName = ""
         webAssemblyCommand.stderr_fileName = ""
 
@@ -3200,6 +3289,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     
     func endWebAssemblyCommand(error: Int32, message: String) {
         if executeWebAssemblyCommandsRunning && webAssemblyTimer.isValid {
+            discardWebAssemblyChildren()
             errorCode = error
             errorMessage = message
             currentDispatchGroup?.leave()
@@ -3252,8 +3342,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             DispatchQueue.main.async {
                 // Check the webassembly interpreter regularly (required in iOS 18 and above, a good idea nevertheless)
                 // See https://discord.com/channels/935519150305050644/935519150305050647/1431680783122174205
-                self.webAssemblyTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { _ in
+                self.webAssemblyTimer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { timer in
                     self.webView?.evaluateJavaScript("commandIsRunning;") { (result, error) in
+                        // A queued callback can arrive after the next guest starts.
+                        guard self.webAssemblyTimer === timer, timer.isValid else { return }
                         if let error = error {
                             print(error)
                             wasmEndedWithError = true
@@ -3266,6 +3358,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         }
                     }
                 }
+                self.webAssemblyProcessDirectory = command!.workingDirectory
                 self.thread_stdin_copy = command!.thread_stdin_copy
                 if (command!.stdout_fileName == "") {
                     self.thread_stdout_copy = command!.thread_stdout_copy
@@ -4191,7 +4284,26 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         return true
     }
     
-    func executeCommand(command: String) {
+    private func restoreCommandDirectory(_ directory: String) -> Bool {
+        // cd_main writes errors to the thread-local stream, not the session stream.
+        let previousStderr = thread_stderr
+        thread_stderr = stdout_file
+        defer {
+            fflush(thread_stderr)
+            thread_stderr = previousStderr
+        }
+        "cd".withCString { command in
+            directory.withCString { path in
+                // cd_main reads the arguments but takes a mutable C argv.
+                var argv = [UnsafeMutablePointer(mutating: command), UnsafeMutablePointer(mutating: path), nil]
+                _ = cd_main(2, &argv)
+            }
+        }
+        // cd_main can report success even if it did not change directories.
+        return URL(fileURLWithPath: directory).sameFileLocation(path: FileManager.default.currentDirectoryPath)
+    }
+
+    func executeCommand(command: String, restoringDirectory: String? = nil) {
         // This line, specifically, causes a crash with the following command:
         // open shortcuts://run-shortcut?name=%EC%9C%A0%ED%8A%9C%EB%B8%8C%20%EB%B0%9B%EA%B8%B0&input=%22hi%22
         // See: https://discord.com/channels/935519150305050644/1452153688284987443/1534518700500320329
@@ -4326,7 +4438,6 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             ios_switchSession(self.shellContext?.bytes)
             let terminalContext = self.shellContext?.bytes
             ios_setContext(terminalContext)
-            self.interactiveCommandRestoration.bind(to: terminalContext)
             // Intents running in the app (Execute Long Command) move the process directory, and ios_switchSession
             // restores this session's directory only when this thread switches sessions:
             let intentsBefore = intentSessionsState()
@@ -4351,7 +4462,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             // Setting these breaks lualatex -- not setting them might break something else.
             // setenv("LC_ALL", "UTF-8", 1);
             // setlocale(LC_ALL, "UTF-8");
-            let commands = command.components(separatedBy: "\n")
+            // Restore in the selected ios_system session, not on UIKit's thread.
+            // Skip dispatch if the workspace is gone; normal cleanup shows the shell prompt.
+            let commands: [String]
+            if let restoringDirectory, !self.restoreCommandDirectory(restoringDirectory) {
+                commands = []
+            } else {
+                commands = command.components(separatedBy: "\n")
+            }
             for command in commands {
                 let arguments = command.components(separatedBy: " ")
                 if let actualCommand = aliasedCommand(arguments[0]) {
@@ -4403,6 +4521,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                     }
                 }
                 self.resultStack.removeAll()
+                let workingDirectory = ios_getenv("PWD").flatMap { String(validatingUTF8: $0) }.map {
+                    URL(fileURLWithPath: $0).resolvingSymlinksInPath().path
+                }
+                self.interactiveCommandRestoration.bind(to: terminalContext, workingDirectory: workingDirectory)
                 self.pid = ios_fork()
                 DispatchQueue.main.async {
                     UIApplication.shared.isIdleTimerDisabled = true
@@ -4928,6 +5050,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                         // unlink(value); // close the old socket
                         continue
                     }
+                    // Do not restore ASHELL_HOST_COMMANDS for now.
+                    if name == "ASHELL_HOST_COMMANDS" {
+                        continue
+                    }
                     if (name == "TERM") && (value == "dumb") { continue }
                     if (name == "TERM") && (value == "xterm") { continue }
                     // Env vars that are files:
@@ -5122,10 +5248,19 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             ios_switchSession(self.shellContext?.bytes)
             ios_setContext(self.shellContext?.bytes);
             terminalView = contentView?.terminalview.view
+            // The bundled tmux client reports its option independently of mouse modes requested by pane programs.
+            terminalView?.getTerminal().registerOscHandler(code: 9001) { [weak self] value in
+                guard let self, self.tmuxTouchWheelCommand, value.count == 1,
+                      let byte = value.first, let mode = TmuxTouchWheelMode(rawValue: byte) else { return }
+                self.tmuxTouchWheelMode = mode
+            }
             if let terminalFont = terminalView?.font {
                 basicCharWidth = NSAttributedString(string: "m", attributes: [.font: terminalFont]).size().width
             }
             terminalView?.terminalDelegate = self
+            NotificationCenter.default.removeObserver(self, name: .terminalViewControlModifierReset, object: nil)
+            NotificationCenter.default.addObserver(self, selector: #selector(releaseToolbarControl),
+                name: .terminalViewControlModifierReset, object: terminalView)
             observeHardwareKeyboard()
             terminalView?.optionAsMetaKey = false
             /*  tell SwiftTerm to use Metal rendering:
@@ -5335,13 +5470,9 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                             InteractiveCommandRestoration.discard(at: checkpoint)
                             return
                         }
-                        guard let command = InteractiveCommandRestoration.consume(from: checkpoint) else { return }
-                        if !keepContent {
-                            self.restoreHistoryAndDirectories(scene: scene)
-                            self.restoreEnvironment(scene: scene)
-                        }
-                        self.currentCommand = command
-                        self.executeCommand(command: command)
+                        guard let resume = InteractiveCommandRestoration.consume(from: checkpoint) else { return }
+                        self.currentCommand = resume.command
+                        self.executeCommand(command: resume.command, restoringDirectory: resume.workingDirectory)
                     }
                 }
             } else if let checkpoint {
@@ -5649,6 +5780,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
     
     func sceneDidDisconnect(_ scene: UIScene) {
+        discardWebAssemblyChildren()
         editorToolbar.closeSymbols()
         arrowTipTask?.cancel()
         arrowTipTask = nil
@@ -5863,6 +5995,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         // Called when the scene has moved from an inactive state to an active state.
         // Use this method to restart any tasks that were paused (or not yet started) when the scene was inactive.
         NSLog("sceneDidBecomeActive: \(self.persistentIdentifier).")
+        (window?.rootViewController as? TerminalHostingController)?.updateSystemBarAppearance()
         let traitCollection = terminalView!.traitCollection
         // Set scene parameters (unless they were set before)
         let backgroundColor = terminalBackgroundColor ?? UIColor.systemBackground.resolvedColor(with: traitCollection)
@@ -5918,6 +6051,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         scrollGesture.minimumNumberOfTouches = 2
         scrollGesture.maximumNumberOfTouches = 2
         terminalView?.addGestureRecognizer(scrollGesture)
+        terminalView?.addGestureRecognizer(tmuxWheelGesture)
         activateVoiceOver(value: UIAccessibility.isVoiceOverRunning)
     }
     
@@ -6051,7 +6185,11 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         }
         scene.session.stateRestorationActivity?.userInfo!["currentCommand"] = currentCommand
         if let checkpoint = InteractiveCommandRestoration.checkpointURL(for: scene.session.persistentIdentifier) {
+#if NVIM_EMBEDDED
+            interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand, workingDirectory: currentDirectory)
+#else
             interactiveCommandRestoration.save(to: checkpoint, runningCommand: currentCommand)
+#endif
         }
         // save the environment variables:
         var env = [String]()
@@ -6472,7 +6610,291 @@ extension SceneDelegate: WKUIDelegate {
         return fd
     }
     
+    private struct WebAssemblyProcessRequest: Decodable {
+        let op: String
+        let path: String?
+        let argv: [String]?
+        let env: [String]?
+        let searchPath: Bool?
+        let child: pid_t?
+        let streams: [Int32]?
+        let fd: Int32?
+        let length: Int?
+        let data: String?
+    }
+
+    private func webAssemblyProcessError(_ error: Int32) -> String {
+        let wasi: Int
+        switch error {
+        case E2BIG: wasi = 1
+        case EACCES: wasi = 2
+        case EAGAIN: wasi = 6
+        case EBADF: wasi = 8
+        case ECHILD: wasi = 12
+        case EEXIST: wasi = 20
+        case EINTR: wasi = 27
+        case EINVAL: wasi = 28
+        case EISDIR: wasi = 31
+        case ELOOP: wasi = 32
+        case EMFILE: wasi = 33
+        case ENAMETOOLONG: wasi = 37
+        case ENFILE: wasi = 41
+        case ENOENT: wasi = 44
+        case ENOEXEC: wasi = 45
+        case ENOMEM: wasi = 48
+        case ENOSPC: wasi = 51
+        case ENOSYS: wasi = 52
+        case ENOTDIR: wasi = 54
+        case ENOTSUP: wasi = 58
+        case EPERM: wasi = 63
+        case EPIPE: wasi = 64
+        case ESRCH: wasi = 71
+        case ETIMEDOUT: wasi = 73
+        default: wasi = 29
+        }
+        return "-\(wasi) 0"
+    }
+
+    private func discardWebAssemblyChildren() {
+        webAssemblyProcessGeneration &+= 1
+        webAssemblyProcessDirectory = nil
+        for fd in webAssemblyPipeHandles.values { _ = close(fd) }
+        webAssemblyPipeHandles.removeAll()
+        let pipeReply = webAssemblyPipeReply
+        webAssemblyPipeReply = nil
+        pipeReply?(webAssemblyProcessError(EINTR))
+        let children = webAssemblyChildren
+        webAssemblyChildren.removeAll()
+        retireWebAssemblyChildren(children)
+    }
+
+    private func retireWebAssemblyChildren(_ children: Set<pid_t>) {
+        for child in children {
+            DispatchQueue.global().async {
+                var status: Int32 = 0
+                // A failed reap can mean the runtime already invalidated this PID.
+                guard ashellWaitWorker(child, &status, WNOHANG) == 0 else { return }
+                let error = ios_killpid(child, SIGKILL)
+                if error != 0 && error != ESRCH {
+                    NSLog("wasm: could not cancel worker PID %d (error %d); waiting for exit", child, error)
+                }
+                _ = ashellWaitWorker(child, &status, 0)
+            }
+        }
+    }
+
+    private func keepWebAssemblyPipeHandle(_ fd: Int32) -> Int32 {
+        let handle = webAssemblyNextPipeHandle
+        webAssemblyNextPipeHandle += 1
+        webAssemblyPipeHandles[handle] = fd
+        return handle
+    }
+
+    private func webAssemblyPipeIO(_ request: WebAssemblyProcessRequest, reply: @escaping (String?) -> Void) {
+        guard webAssemblyPipeReply == nil else { return reply(webAssemblyProcessError(EAGAIN)) }
+        guard let handle = request.fd, let source = webAssemblyPipeHandles[handle] else {
+            return reply(webAssemblyProcessError(EBADF))
+        }
+        let length: Int
+        let bytes: Data?
+        if request.op == "write" {
+            guard let encoded = request.data,
+                  encoded.utf8.count <= ((Self.webAssemblyPipeIOSize + 2) / 3) * 4,
+                  let decoded = Data(base64Encoded: encoded), decoded.count <= Self.webAssemblyPipeIOSize else {
+                return reply(webAssemblyProcessError(EINVAL))
+            }
+            bytes = decoded
+            length = decoded.count
+        } else {
+            guard let count = request.length, (0...Self.webAssemblyPipeIOSize).contains(count) else {
+                return reply(webAssemblyProcessError(EINVAL))
+            }
+            bytes = nil
+            length = count
+        }
+        guard length > 0 else { return reply("0 0") }
+        let fd = fcntl(source, F_DUPFD_CLOEXEC, 0)
+        guard fd >= 0 else { return reply(webAssemblyProcessError(errno)) }
+        let generation = webAssemblyProcessGeneration
+        webAssemblyPipeReply = reply
+        // The syscall owns this duplicate. Teardown closes the other endpoints
+        // and retires child workers. Blocked I/O ends when its peers close.
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result: Int
+            var output = Data()
+            if let bytes {
+                result = bytes.withUnsafeBytes { write(fd, $0.baseAddress, length) }
+            } else {
+                output = Data(count: length)
+                result = output.withUnsafeMutableBytes { read(fd, $0.baseAddress, length) }
+            }
+            let error = errno
+            _ = close(fd)
+            let encoded = bytes == nil && result > 0 ? output.prefix(result).base64EncodedString() : nil
+            DispatchQueue.main.async {
+                guard generation == self.webAssemblyProcessGeneration, let reply = self.webAssemblyPipeReply else { return }
+                self.webAssemblyPipeReply = nil
+                guard result >= 0 else { return reply(self.webAssemblyProcessError(error)) }
+                reply("0 \(result)" + (encoded.map { " \($0)" } ?? ""))
+            }
+        }
+    }
+
+    private func webAssemblyProcess(_ payload: Substring, reply: @escaping (String?) -> Void) {
+        guard executeWebAssemblyCommandsRunning, webAssemblyTimer.isValid,
+              let directory = webAssemblyProcessDirectory else {
+            return reply(webAssemblyProcessError(EINVAL))
+        }
+        guard payload.utf8.count <= 256 * 1024 else { return reply(webAssemblyProcessError(E2BIG)) }
+        guard let request = try? JSONDecoder().decode(WebAssemblyProcessRequest.self, from: Data(payload.utf8)) else {
+            return reply(webAssemblyProcessError(EINVAL))
+        }
+        switch request.op {
+        case "pipe":
+            guard webAssemblyPipeHandles.count <= Self.webAssemblyPipeLimit - 2,
+                  webAssemblyNextPipeHandle <= Int32.max - 2 else { return reply(webAssemblyProcessError(EMFILE)) }
+            var fds: [Int32] = [-1, -1]
+            guard pipe(&fds) == 0 else { return reply(webAssemblyProcessError(errno)) }
+            guard fds.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }), fcntl(fds[1], F_SETNOSIGPIPE, 1) == 0 else {
+                let error = errno
+                fds.forEach { _ = close($0) }
+                return reply(webAssemblyProcessError(error))
+            }
+            let reader = keepWebAssemblyPipeHandle(fds[0])
+            let writer = keepWebAssemblyPipeHandle(fds[1])
+            return reply("0 \(reader) \(writer)")
+        case "dup":
+            guard let handle = request.fd, let source = webAssemblyPipeHandles[handle] else {
+                return reply(webAssemblyProcessError(EBADF))
+            }
+            guard webAssemblyPipeHandles.count < Self.webAssemblyPipeLimit,
+                  webAssemblyNextPipeHandle < Int32.max else { return reply(webAssemblyProcessError(EMFILE)) }
+            let fd = fcntl(source, F_DUPFD_CLOEXEC, 0)
+            guard fd >= 0 else { return reply(webAssemblyProcessError(errno)) }
+            return reply("0 \(keepWebAssemblyPipeHandle(fd))")
+        case "close":
+            guard let handle = request.fd, let fd = webAssemblyPipeHandles.removeValue(forKey: handle) else {
+                return reply(webAssemblyProcessError(EBADF))
+            }
+            return reply(close(fd) == 0 ? "0 0" : webAssemblyProcessError(errno))
+        case "read", "write":
+            return webAssemblyPipeIO(request, reply: reply)
+        default: break
+        }
+        if request.op == "wait" {
+            guard let child = request.child, child == -1 || webAssemblyChildren.contains(child) else {
+                return reply(webAssemblyProcessError(ECHILD))
+            }
+            let candidates = child == -1 ? webAssemblyChildren : [child]
+            guard !candidates.isEmpty else { return reply(webAssemblyProcessError(ECHILD)) }
+            for candidate in candidates {
+                var status: Int32 = 0
+                let result = ashellWaitWorker(candidate, &status, WNOHANG)
+                if result < 0 {
+                    let error = errno
+                    if error == ECHILD || error == ESRCH {
+                        webAssemblyChildren.remove(candidate)
+                        if child == -1 { continue }
+                    }
+                    return reply(webAssemblyProcessError(error))
+                }
+                if result > 0 {
+                    webAssemblyChildren.remove(candidate)
+                    return reply("\(result) \(status)")
+                }
+            }
+            return reply(webAssemblyChildren.isEmpty ? webAssemblyProcessError(ECHILD) : "0 0")
+        }
+
+        guard request.op == "spawn", let path = request.path, !path.isEmpty,
+              let argv = request.argv, !argv.isEmpty, let env = request.env,
+              let searchPath = request.searchPath,
+              argv.count <= 4096, env.count <= 4096,
+              !path.utf8.contains(0), !argv.contains(where: { $0.utf8.contains(0) }),
+              env.allSatisfy({ !$0.utf8.contains(0) && !$0.hasPrefix("=") && $0.contains("=") }) else {
+            return reply(webAssemblyProcessError(EINVAL))
+        }
+        // The current broker carries a command line, not an independent argv[0].
+        guard argv[0].utf8.elementsEqual(path.utf8), searchPath || path.contains("/") else {
+            return reply(webAssemblyProcessError(ENOTSUP))
+        }
+        guard let input = thread_stdin_copy, let output = thread_stdout_copy, let error = thread_stderr_copy else {
+            return reply(webAssemblyProcessError(EBADF))
+        }
+        let inherited = [fileno(input), fileno(output), fileno(error)]
+        let streams = request.streams ?? [0, 1, 2]
+        guard streams.count == 3 else { return reply(webAssemblyProcessError(EINVAL)) }
+        var descriptors: [Int32] = []
+        for handle in streams {
+            let source = (0...2).contains(handle) ? inherited[Int(handle)] : webAssemblyPipeHandles[handle] ?? -1
+            let fd = fcntl(source, F_DUPFD_CLOEXEC, 0)
+            if fd < 0 {
+                let error = errno
+                descriptors.forEach { _ = close($0) }
+                return reply(webAssemblyProcessError(error))
+            }
+            descriptors.append(fd)
+        }
+
+        let generation = webAssemblyProcessGeneration
+        // Admission uses a MainActor ExtensionKit pool. The synchronous C call must not run there.
+        DispatchQueue.global(qos: .userInitiated).async { [descriptors] in
+            let (error, child) = Self.admitWebAssemblyChild(path: path, directory: directory, argv: argv, env: env, fds: descriptors)
+            DispatchQueue.main.async {
+                guard generation == self.webAssemblyProcessGeneration else {
+                    if error == 0 { self.retireWebAssemblyChildren([child]) }
+                    return reply(self.webAssemblyProcessError(EINTR))
+                }
+                guard error == 0 else { return reply(self.webAssemblyProcessError(error)) }
+                self.webAssemblyChildren.insert(child)
+                reply("0 \(child)")
+            }
+        }
+    }
+
+    private nonisolated static func admitWebAssemblyChild(
+        path: String, directory: String, argv: [String], env: [String], fds: [Int32]
+    ) -> (error: Int32, child: pid_t) {
+        var streams: [UnsafeMutablePointer<FILE>] = []
+        defer {
+            streams.forEach { _ = fclose($0) }
+            fds.dropFirst(streams.count).forEach { _ = close($0) }
+        }
+        for (index, fd) in fds.enumerated() {
+            guard let stream = fdopen(fd, index == 0 ? "rb" : "wb") else { return (errno, 0) }
+            streams.append(stream)
+        }
+        let args = argv.map { strdup($0) }
+        let environment = env.map { strdup($0) }
+        defer {
+            args.forEach { free($0) }
+            environment.forEach { free($0) }
+        }
+        guard !args.contains(nil), !environment.contains(nil) else { return (ENOMEM, 0) }
+
+        let original = (thread_stdin, thread_stdout, thread_stderr)
+        (thread_stdin, thread_stdout, thread_stderr) = (streams[0], streams[1], streams[2])
+        defer { (thread_stdin, thread_stdout, thread_stderr) = original }
+
+        var child: pid_t = 0
+        let result = (args + [nil]).withUnsafeBufferPointer { args in
+            (environment + [nil]).withUnsafeBufferPointer { environment in
+                ashellSpawnWorkerWithDirectory(&child, path, directory, args.baseAddress, environment.baseAddress)
+            }
+        }
+        return (result, child)
+    }
+
     func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        let processPrefix = "ashell-process\n"
+        if prompt.hasPrefix(processPrefix) {
+            guard webView === self.webView, frame.isMainFrame, frame.request.url == LocalServerPorts.wasmURL else {
+                completionHandler(webAssemblyProcessError(EACCES))
+                return
+            }
+            webAssemblyProcess(prompt.dropFirst(processPrefix.count), reply: completionHandler)
+            return
+        }
         // communication with libc from webAssembly:
         let arguments = prompt.components(separatedBy: "\n")
         // NSLog("prompt: \(prompt)")

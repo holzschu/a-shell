@@ -1700,11 +1700,12 @@ public func deactivate(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePoin
 }
 
 // tries to change the directory, returns false if path is a file:
-public func changeDirectory(path: String) -> Bool {
+public func changeDirectory(path: String, decodePath: Bool = true) -> Bool {
     NSLog("calling changeDirectory with \(path)")
     var fileURL = URL(fileURLWithPath: path)
     let originalFileURL = URL(fileURLWithPath: path)
-    let argv: [UnsafeMutablePointer<Int8>?] = [UnsafeMutablePointer(mutating: "cd".toCString()!), UnsafeMutablePointer(mutating: path.removingPercentEncoding!.toCString()!)]
+    let directory = decodePath ? path.removingPercentEncoding! : path
+    let argv: [UnsafeMutablePointer<Int8>?] = [UnsafeMutablePointer(mutating: "cd".toCString()!), UnsafeMutablePointer(mutating: directory.toCString()!)]
     // temporarily redirect stderr
     let old_thread_stderr = thread_stderr
     thread_stderr = fopen("/dev/null", "w")
@@ -1779,7 +1780,7 @@ public func changeDirectory(path: String) -> Bool {
                 if (!targetURL.sameFileLocation(path: path)) {
                     fclose(thread_stderr)
                     thread_stderr = old_thread_stderr
-                    return changeDirectory(path: targetURL.path)
+                    return changeDirectory(path: targetURL.path, decodePath: decodePath)
                 }
                 stale = false
             }
@@ -2692,21 +2693,38 @@ public func repeatCommand(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutableP
     return 0
 }
 
-@_cdecl("codexUnavailable")
-public func codexUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
-    fputs("codex requires iOS 26.2 or later.\n", thread_stderr)
+@_cdecl("commandUnavailableCountry")
+public func commandUnavailableCountry(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let args = convertCArguments(argc: argc, argv: argv) else { return 1 }
+    fputs("\(args[0]) is not available in your country.\n", thread_stderr)
     return 1
 }
 
-@_cdecl("codexUnavailableCountry")
-public func codexUnavailableCountry(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
-    fputs("codex is not available in your country.\n", thread_stderr)
-    return 1
-}
-
-@_cdecl("wasmkitUnavailable")
-public func wasmkitUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
-    fputs("wasmkit is only available for iOS 18 and above.\n", thread_stdout)
+@_cdecl("commandUnavailable")
+public func commandUnavailable(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let args = convertCArguments(argc: argc, argv: argv) else { return 1 }
+    var minRequiredVersion = "15"
+    switch (args[0]) {
+    case "wasmkit":
+        minRequiredVersion = "18"
+    case "tmux":
+        fallthrough
+    case "tmux-native":
+        fallthrough
+    case "tmux-acceptance":
+        fallthrough
+    case "nvim":
+        minRequiredVersion = "26"
+    case "codex":
+        minRequiredVersion = "26.2"
+    // The min required version for herdr is the minimum version for all agents
+    // (for now, there's only codex)
+    case "herdr":
+        minRequiredVersion = "26.2"
+    default:
+        minRequiredVersion = "15"
+    }
+    fputs("\(args[0]) is only available for iOS \(minRequiredVersion) and above.\n", thread_stdout)
     return 0
 }
 
