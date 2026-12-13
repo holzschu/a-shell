@@ -16,7 +16,7 @@ final class PaneExtension: AppExtension {
 
 struct PaneConfiguration: AppExtensionConfiguration {
     func accept(connection: NSXPCConnection) -> Bool {
-        connection.exportedInterface = NSXPCInterface(with: AShellPaneWire.self)
+        connection.exportedInterface = ashell_pane_wire_interface()
         guard let service = ashell_worker_service() else { return false }
         connection.exportedObject = service
         // ios_system interposes exit/_exit as pthread_exit, which is invalid on

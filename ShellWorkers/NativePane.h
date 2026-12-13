@@ -58,6 +58,16 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
 int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned cols,
                                unsigned rows, const char *const *envp, ashell_pane_options *options,
                                int *fd_out, void **job_out);
+// Indexed admission adopts the decoded state only on success. The worker
+// borrows it and the grant from the parked pane until the typed root exits.
+typedef struct ashell_process_grant_slot ashell_process_grant_slot;
+typedef struct ashell_owned_process_grant ashell_owned_process_grant;
+int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
+    unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
+    int working_directory, void *state, void (*release_state)(void *), ashell_pane_options *options,
+    int *fd_out, void **job_out);
+void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant);
+
 // Commit is idempotent for a prepared job, including after it exits.
 int ashell_worker_pane_commit(void *job);
 // A commit may transfer a Unix datagram sender. The runner consumes it on every path.
