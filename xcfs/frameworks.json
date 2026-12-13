@@ -81,12 +81,24 @@
       "sha256": "4732b1eaad5f9060faaea73b33e43fb5d59af884b3eff678df27e2abb9b98cf0"
     },
     "Nvim": {
-      "url": "https://github.com/demrom/a-shell/releases/download/neovim-v0.12.6-ios/Nvim.xcframework.zip",
-      "sha256": "7626f6010296de833e79d95edaebce0dd0a6802dafe88788309701fb4bf0812a"
+      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.3/Nvim.xcframework.zip",
+      "sha256": "a317b9a83942e441dc6c358a38cb8c8863ba6381a991adf7a4a188b586cd6f26"
     },
     "NvimCommand": {
-      "url": "https://github.com/demrom/a-shell/releases/download/neovim-v0.12.6-ios/NvimCommand.xcframework.zip",
-      "sha256": "13c2a395b151549477b7a7d15174c8174d7100fae6db4c07948b2af93386124b"
+      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.3/NvimCommand.xcframework.zip",
+      "sha256": "93374c12058d140d2b3c2538890cf011ea9beffa593ebaca3cbb80fed81021c0"
+    },
+    "TmuxAcceptance": {
+      "url": "https://github.com/demrom/a-shell/releases/download/tmux-3.8-ios/TmuxAcceptance.xcframework.zip",
+      "sha256": "55168af03e80532df1e555467743add2bf2ebf431d3f32e4273e6570a4954875"
+    },
+    "TmuxHost": {
+      "url": "https://github.com/demrom/a-shell/releases/download/tmux-3.8-ios/TmuxHost.xcframework.zip",
+      "sha256": "29b1a83a51021085cd6df8654f780b4f0403f2ae62dc0de6abd8cec2f647c087"
+    },
+    "TmuxNative": {
+      "url": "https://github.com/holzschu/a-shell/releases/download/tmux-3.8-ios.2/TmuxNative.xcframework.zip",
+      "sha256": "53495bb6679fa48d00b31e9c44ead1dfe32f9514830407197b0f996563fb527f"
     },
     "vim": {
       "url": "https://github.com/holzschu/vim/releases/download/ios_1.0/vim.xcframework.zip",
@@ -914,6 +926,11 @@
         "SSHKeygenStock": "SSHKeygenStock.xcframework.zip",
         "SSHStock": "SSHStock.xcframework.zip"
       }
+    },
+    "neovim-runtime": {
+      "url": "https://github.com/holzschu/a-shell/releases/download/neovim-v0.12.6-ios.3/neovim-runtime.zip",
+      "sha256": "15c8b79b3c34d2f5f547feace658dcf83ee571bdc20f7ee6367e005cccd841cf",
+      "frameworks": {}
     }
   },
   "pending": {},
@@ -933,6 +950,12 @@
           "artifact": "cpython-python-mini",
           "member": "python-mini.tar.gz",
           "source": "{sdk}/lib/python3.13"
+        }
+      ],
+      "Neovim/nvim": [
+        {
+          "artifact": "neovim-runtime",
+          "source": "nvim"
         }
       ]
     },
