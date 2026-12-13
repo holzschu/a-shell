@@ -1134,6 +1134,7 @@ final class TerminalContainerView: UIView {
     init(terminal: TerminalView) {
         self.terminal = terminal
         super.init(frame: .zero)
+        terminal.changeScrollback(10000)
         if #available(iOS 26, *), [.phone, .pad].contains(UIDevice.current.userInterfaceIdiom) {
             let viewport = TerminalKeyboardViewport()
             viewport.translatesAutoresizingMaskIntoConstraints = false

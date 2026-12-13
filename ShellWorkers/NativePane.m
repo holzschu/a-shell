@@ -17,6 +17,8 @@
 #include <termios.h>
 #include <util.h>
 #include <unistd.h>
+#include <wchar.h>
+#include <xlocale.h>
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
 #include "WorkerLog.h"
@@ -100,8 +102,12 @@ typedef struct pane_input_relay {
     pane_job *job;
     int cooked, interrupt;
     uint64_t interrupt_deadline;
-    unsigned char line[4096];
-    size_t line_length;
+    // The line is edited at the cursor; pending holds an escape sequence or a
+    // UTF-8 character until it is complete. History lasts for one lease.
+    unsigned char line[4096], pending[16], draft[4096];
+    size_t line_length, cursor, pending_length, draft_length;
+    unsigned char *history[100];
+    size_t history_length[100], history_count, history_index;
 } pane_input_relay;
 
 enum { INPUT_BEGIN = 1, INPUT_END, INPUT_RETIRE };
@@ -156,15 +162,234 @@ static void echo_input(pane_input_relay *relay, const void *bytes, size_t length
     }
 }
 
+static void clear_line(pane_input_relay *relay) {
+    relay->line_length = relay->cursor = relay->pending_length = 0;
+    relay->history_index = relay->history_count;
+}
+
+// Bytes held for an unfinished sequence travel behind the line, so a reader
+// that takes over raw input still receives the whole sequence.
 static int submit_line(pane_input_relay *relay) {
     int error = append_input(&relay->command_queue, relay->line, relay->line_length);
-    if (!error) relay->line_length = 0;
+    if (!error) error = append_input(&relay->command_queue, relay->pending, relay->pending_length);
+    if (!error) clear_line(relay);
     return error;
 }
 
+static void forget_history(pane_input_relay *relay) {
+    while (relay->history_count) free(relay->history[--relay->history_count]);
+    relay->history_index = 0;
+}
+
+static size_t next_char(pane_input_relay *relay, size_t position) {
+    if (position < relay->line_length) position++;
+    while (position < relay->line_length && (relay->line[position] & 0xC0) == 0x80) position++;
+    return position;
+}
+
+static size_t previous_char(pane_input_relay *relay, size_t position) {
+    if (position) position--;
+    while (position && (relay->line[position] & 0xC0) == 0x80) position--;
+    return position;
+}
+
+// Columns of the line between two character boundaries, as echoed: a control
+// byte shows as ^X. Tabs count as one column.
+static size_t line_width(pane_input_relay *relay, size_t from, size_t to) {
+    static locale_t utf8;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ utf8 = newlocale(LC_CTYPE_MASK, "UTF-8", NULL); });
+    size_t width = 0;
+    for (size_t next; from < to; from = next) {
+        next = next_char(relay, from);
+        unsigned char byte = relay->line[from];
+        wchar_t character;
+        mbstate_t state = {0};
+        int columns;
+        if (byte < 32 && byte != '\t') columns = 2;
+        else if (byte < 128 || !utf8) columns = 1;
+        else if (mbrtowc_l(&character, (const char *)relay->line + from, next - from, &state, utf8) > 4)
+            columns = 1;
+        else columns = wcwidth_l(character, utf8);
+        width += columns < 0 ? 1 : (size_t)columns;
+    }
+    return width;
+}
+
+static void echo_line(pane_input_relay *relay, size_t from, size_t to) {
+    size_t start = from;
+    for (; from < to; from++) {
+        unsigned char byte = relay->line[from];
+        if (byte >= 32 || byte == '\t') continue;
+        echo_input(relay, relay->line + start, from - start);
+        unsigned char caret[2] = {'^', byte + 64};
+        echo_input(relay, caret, 2);
+        start = from + 1;
+    }
+    echo_input(relay, relay->line + start, to - start);
+}
+
+static void cursor_left(pane_input_relay *relay, size_t columns) {
+    char sequence[32];
+    if (columns) echo_input(relay, sequence, (size_t)snprintf(sequence, sizeof(sequence), "\033[%zuD", columns));
+}
+
+// Redraw from the cursor to the end of the line and clear what an edit left
+// behind, then return the cursor. This assumes the line fits on one row.
+static void redraw_tail(pane_input_relay *relay) {
+    if (relay->cursor < relay->line_length) {
+        echo_input(relay, "\0337", 2);
+        echo_line(relay, relay->cursor, relay->line_length);
+        echo_input(relay, "\033[K\0338", 5);
+    } else echo_input(relay, "\033[K", 3);
+}
+
+static void delete_range(pane_input_relay *relay, size_t from, size_t to) {
+    memmove(relay->line + from, relay->line + to, relay->line_length - to);
+    relay->line_length -= to - from;
+    relay->cursor = from;
+}
+
+static int insert_text(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
+    // Keep one byte for the newline; an overlong line goes to the reader in parts.
+    // In mid-line a split would reorder the text, so a key that would fill the
+    // line rings the bell instead.
+    size_t limit = sizeof(relay->line) - 1;
+    if (relay->cursor < relay->line_length && relay->line_length + length >= limit) {
+        echo_input(relay, "\a", 1);
+        return 0;
+    }
+    if (relay->line_length + length > limit) {
+        int error = submit_line(relay);
+        if (error) return error;
+    }
+    memmove(relay->line + relay->cursor + length, relay->line + relay->cursor,
+        relay->line_length - relay->cursor);
+    memcpy(relay->line + relay->cursor, bytes, length);
+    relay->line_length += length;
+    echo_line(relay, relay->cursor, relay->cursor + length);
+    relay->cursor += length;
+    if (relay->cursor < relay->line_length) redraw_tail(relay);
+    return relay->line_length < limit ? 0 : submit_line(relay);
+}
+
+static void replace_line(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
+    cursor_left(relay, line_width(relay, 0, relay->cursor));
+    memcpy(relay->line, bytes, length);
+    relay->line_length = relay->cursor = length;
+    echo_line(relay, 0, length);
+    echo_input(relay, "\033[K", 3);
+}
+
+static void remember_line(pane_input_relay *relay) {
+    size_t count = relay->history_count;
+    if (!relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
+        !memcmp(relay->history[count - 1], relay->line, relay->line_length))) return;
+    unsigned char *entry = malloc(relay->line_length);
+    if (!entry) return;
+    memcpy(entry, relay->line, relay->line_length);
+    if (count == sizeof(relay->history) / sizeof(relay->history[0])) {
+        free(relay->history[0]);
+        memmove(relay->history, relay->history + 1, --count * sizeof(relay->history[0]));
+        memmove(relay->history_length, relay->history_length + 1, count * sizeof(relay->history_length[0]));
+    }
+    relay->history[count] = entry;
+    relay->history_length[count] = relay->line_length;
+    relay->history_count = count + 1;
+}
+
+static void recall_line(pane_input_relay *relay, int older) {
+    size_t index = relay->history_index;
+    if (older ? !index : index == relay->history_count) return;
+    if (index == relay->history_count) {
+        memcpy(relay->draft, relay->line, relay->line_length);
+        relay->draft_length = relay->line_length;
+    }
+    if (older) index--;
+    else index++;
+    relay->history_index = index;
+    if (index == relay->history_count) replace_line(relay, relay->draft, relay->draft_length);
+    else replace_line(relay, relay->history[index], relay->history_length[index]);
+}
+
+// Arrow, Home, End and Delete keys in normal or application cursor mode, as
+// the main terminal handles them for a command that is not interactive.
+// Other sequences, such as modified arrows and function keys, are dropped.
+static void edit_escape(pane_input_relay *relay, unsigned char final) {
+    const unsigned char *parameters = relay->pending + 2;
+    size_t count = relay->pending_length - 2;
+    if (final == '~' && relay->pending[1] == '[' && count == 1) {
+        if (*parameters == '1' || *parameters == '7') final = 'H';
+        else if (*parameters == '4' || *parameters == '8') final = 'F';
+        else if (*parameters == '3') final = 'X';
+    } else if (count) return;
+    size_t position;
+    switch (final) {
+    case 'A': recall_line(relay, 1); break;
+    case 'B': recall_line(relay, 0); break;
+    case 'C':
+        position = next_char(relay, relay->cursor);
+        echo_line(relay, relay->cursor, position);
+        relay->cursor = position;
+        break;
+    case 'D':
+        position = previous_char(relay, relay->cursor);
+        cursor_left(relay, line_width(relay, position, relay->cursor));
+        relay->cursor = position;
+        break;
+    case 'H':
+        cursor_left(relay, line_width(relay, 0, relay->cursor));
+        relay->cursor = 0;
+        break;
+    case 'F':
+        echo_line(relay, relay->cursor, relay->line_length);
+        relay->cursor = relay->line_length;
+        break;
+    case 'X':
+        if (relay->cursor == relay->line_length) break;
+        delete_range(relay, relay->cursor, next_char(relay, relay->cursor));
+        redraw_tail(relay);
+        break;
+    }
+}
+
 static int edit_line(pane_input_relay *relay, unsigned char byte) {
+    if (relay->pending_length && relay->pending[0] == 033) {
+        if (relay->pending_length == 1 && (byte == '[' || byte == 'O')) {
+            relay->pending[relay->pending_length++] = byte;
+            return 0;
+        }
+        if (relay->pending_length > 1 && byte >= 0x20 && byte <= 0x3F) {
+            // An overlong sequence keeps its first bytes and is dropped at its final byte.
+            if (relay->pending_length < sizeof(relay->pending)) relay->pending[relay->pending_length++] = byte;
+            return 0;
+        }
+        int final = relay->pending_length > 1 && byte >= 0x40 && byte <= 0x7E;
+        if (final) edit_escape(relay, byte);
+        relay->pending_length = 0;
+        if (final) return 0;
+        // A lone Escape, or a sequence cut short, is dropped before this byte.
+    } else if (relay->pending_length) {
+        size_t expected = relay->pending[0] >= 0xF0 ? 4 : relay->pending[0] >= 0xE0 ? 3 : 2;
+        if ((byte & 0xC0) == 0x80) {
+            relay->pending[relay->pending_length++] = byte;
+            if (relay->pending_length < expected) return 0;
+            relay->pending_length = 0;
+            return insert_text(relay, relay->pending, expected);
+        }
+        size_t length = relay->pending_length;
+        relay->pending_length = 0;
+        int error = insert_text(relay, relay->pending, length);
+        if (error) return error;
+    }
+    if (byte == 033 || byte >= 0xC0) {
+        relay->pending[0] = byte;
+        relay->pending_length = 1;
+        return 0;
+    }
     if (byte == '\r' || byte == '\n') {
         echo_input(relay, "\r\n", 2);
+        remember_line(relay);
         relay->line[relay->line_length++] = '\n';
         return submit_line(relay);
     }
@@ -173,27 +398,20 @@ static int edit_line(pane_input_relay *relay, unsigned char byte) {
         return submit_line(relay);
     }
     if (byte == 127 || byte == 8) {
-        if (!relay->line_length) return 0;
-        // Erase one UTF-8 character: its continuation bytes, then its lead byte.
-        while (relay->line_length > 1 && (relay->line[relay->line_length - 1] & 0xC0) == 0x80)
-            relay->line_length--;
-        relay->line_length--;
-        echo_input(relay, "\b \b", 3);
+        if (!relay->cursor) return 0;
+        size_t start = previous_char(relay, relay->cursor);
+        cursor_left(relay, line_width(relay, start, relay->cursor));
+        delete_range(relay, start, relay->cursor);
+        redraw_tail(relay);
         return 0;
     }
     if (byte == 21) {
-        while (relay->line_length) {
-            if ((relay->line[--relay->line_length] & 0xC0) != 0x80) echo_input(relay, "\b \b", 3);
-        }
+        cursor_left(relay, line_width(relay, 0, relay->cursor));
+        delete_range(relay, 0, relay->cursor);
+        redraw_tail(relay);
         return 0;
     }
-    if (byte < 32 && byte != '\t') {
-        unsigned char caret[2] = {'^', byte + 64};
-        echo_input(relay, caret, 2);
-    } else echo_input(relay, &byte, 1);
-    relay->line[relay->line_length++] = byte;
-    // Keep one byte for the newline; an overlong line goes to the reader in parts.
-    return relay->line_length < sizeof(relay->line) - 1 ? 0 : submit_line(relay);
+    return insert_text(relay, &byte, 1);
 }
 
 static int route_input(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
@@ -202,12 +420,12 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && atomic_load(&relay->command->job->interactive);
         if (relay->cooked && relay->command && !raw && byte == 3) {
-            relay->line_length = 0;
+            clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
             relay->interrupt = 1;
             continue;
         }
-        if (relay->line_length && (!foreground || raw)) {
+        if ((relay->line_length || relay->pending_length) && (!foreground || raw)) {
             int error = submit_line(relay);
             if (error) return error;
         }
@@ -262,13 +480,15 @@ static int change_input(pane_input_relay *relay) {
         if (!error) error = append_input(remaining,
             relay->command_queue.bytes, relay->command_queue.length);
         if (!error) error = append_input(remaining, relay->line, relay->line_length);
+        if (!error) error = append_input(remaining, relay->pending, relay->pending_length);
         if (!error) error = append_input(remaining,
             relay->editor_queue.bytes, relay->editor_queue.length);
         if (!error) relay->editor_queue = *remaining;
         free(remaining);
         if (error) return error;
         relay->command_queue.length = 0;
-        relay->line_length = 0;
+        clear_line(relay);
+        forget_history(relay);
         relay->command = NULL;
     }
     return 0;
@@ -309,7 +529,8 @@ static void *relay_input(void *cookie) {
         if (!retry_interrupt) relay->interrupt = relay->interrupt_deadline = 0;
         // Without this, a half-closed pane ended the reader before the line typed
         // ahead of EOF, which then went back to the shell instead.
-        if (!relay->error && relay->input_eof && relay->command && relay->line_length)
+        if (!relay->error && relay->input_eof && relay->command &&
+            (relay->line_length || relay->pending_length))
             relay->error = submit_line(relay);
         if (relay->command && (relay->command_eof || relay->input_eof) &&
             !relay->command_queue.length)
@@ -429,6 +650,7 @@ static int stop_input_relay(pane_job *job) {
     close(relay->wake[0]);
     close(relay->wake[1]);
     close(relay->editor_events);
+    forget_history(relay);
     pthread_cond_destroy(&relay->changed);
     pthread_mutex_destroy(&relay->mutex);
     free(relay);
@@ -450,7 +672,8 @@ static int prepare_input_relay(pane_job *job) {
     relay->wake[0] = wake[0]; relay->wake[1] = wake[1];
     relay->editor_events = kqueue();
     relay->job = job;
-    relay->cooked = !job->session_in;
+    // Echo and line editing belong to a terminal on output; with redirected output they would corrupt it.
+    relay->cooked = !job->session_out;
     int error = relay->socket < 0 || relay->editor_reader < 0 || relay->editor_events < 0 ? errno : 0;
     if (!error && setvbuf(reader, NULL, _IONBF, 0)) error = EIO;
     int descriptors[] = {relay->socket, input[0], input[1], relay->editor_reader, wake[0], wake[1], relay->editor_events};
@@ -853,10 +1076,15 @@ int ashell_pane_spawn_ex(const char *command, const char *cwd, unsigned cols, un
             if (setvbuf(job->secret_input, NULL, _IONBF, 0)) { error = EIO; goto failed; }
         }
         if (!options->tty) {
-            job->session_in = fopen("/dev/null", "r");
+            // ios_system sets ASHELL_IOS_STDIN_TTY=1 when only the output is redirected ("glow file | less"):
+            // stdin stays the terminal. With /dev/null as stdin, that pipeline did not return after q.
+            int stdin_tty = 0;
+            for (size_t i = 0; i < env_count; i++)
+                if (!strcmp(envp[i], "ASHELL_IOS_STDIN_TTY=1")) stdin_tty = 1;
+            job->session_in = stdin_tty ? NULL : fopen("/dev/null", "r");
             job->session_out = fopen("/dev/null", "w");
             job->session_err = fopen("/dev/null", "w");
-            if (!job->session_in || !job->session_out || !job->session_err) { error = errno; goto failed; }
+            if ((!job->session_in && !stdin_tty) || !job->session_out || !job->session_err) { error = errno; goto failed; }
         }
         if (!job->is_pty) error = prepare_input_relay(job);
         if (!error) error = ashell_register_owned_streams(job->streams[0], job->streams[1], job->streams[2], &job->registration);
