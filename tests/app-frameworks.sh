@@ -4,6 +4,9 @@
 set -euo pipefail
 
 repo=$(git rev-parse --show-toplevel)
+# The fixture cannot catch dangling build phases in the shipping Mini target.
+uv run "$repo/ci/build-app.py" prepare a-Shell-mini simulator --dry-run > /dev/null
+
 fixture=$(mktemp -d)
 trap 'rm -r "$fixture"' EXIT
 mkdir "$fixture/a-Shell.xcodeproj"
