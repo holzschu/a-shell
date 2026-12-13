@@ -3,6 +3,8 @@
 // One connection owns one real process and one existing native pane handle.
 @protocol AShellPaneWire
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
 - (void)poll:(void (^)(int, int))reply;
 - (void)pollUsage:(void (^)(int, int, NSData *))reply;
 - (void)resize:(unsigned)cols rows:(unsigned)rows reply:(void (^)(int))reply;
@@ -16,8 +18,21 @@
 
 NSObject<AShellPaneWire> *ashell_worker_service(void);
 
+// Committed records permission to run. Losing the lease before the runner
+// receives it can leave no command effects and no reportable wait status.
+enum { AShellChildPrepared = 1, AShellChildCommitted = 2 };
+enum { ASHELL_BROKER_REQUEST_LIMIT = 128 };
+
 // A worker asks its owning host to allocate another isolated process.
 @protocol AShellSpawnBrokerWire
+// The broker records permission on the connection that owns this worker.
+- (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply;
+// A request identifies one admission within this scope. Release retires its receipt.
+- (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
+- (void)commitChildV1:(NSUUID *)request reply:(void (^)(int))reply;
+- (void)childAdmissionV1:(NSUUID *)request reply:(void (^)(int, int))reply;
+// Nonblocking consume: 1 with raw wait status, 0 running, or negative errno.
+- (void)reapChildV1:(NSUUID *)request reply:(void (^)(int, int))reply;
 - (void)bookmarkedDirectory:(NSString * _Nonnull)path reply:(void (^ _Nonnull)(NSString * _Nonnull))reply;
 - (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;
 - (void)spawnHostChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;
