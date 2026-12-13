@@ -231,5 +231,7 @@
 	</array>
 	<key>UISupportsDocumentBrowser</key>
 	<true/>
+	<key>iOS_system_log_subsystem</key>
+	<string>AsheKube.a-Shell</string>
 </dict>
 </plist>

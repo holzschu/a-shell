@@ -46,6 +46,8 @@ The host also logs which identity and PID each pane got (`Shell worker process: 
 
 Workers and the host side of a worker pane log to subsystem `AsheKube.a-Shell`, category `ShellWorkers`. Paths, command names, identities and errors are public, so a device shows them instead of `<private>`. Only the first word of a command is logged, and not at all when it is an environment assignment.
 
+ios_system logs to the same subsystem, category `ios_system`: the app and every worker set it with the Info.plist key `iOS_system_log_subsystem`. Its command lines show only the first word, and only when that word names a command.
+
 Levels:
 
 - Error: directory bookmark, extension launch, pseudo-terminal and spawn broker failures, and a worker waiting for a debugger or giving up. Always stored.
