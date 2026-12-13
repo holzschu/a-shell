@@ -26,7 +26,9 @@ wait_for() {
 pane new-session -d -s check -x 80 -y 24 -c "$root"
 trap 'pane kill-server || :' EXIT
 sleep 2
-pane send-keys -t check "echo \$ASHELL_WORKER_PID > before; cd && test . -ef \"\$HOME\" && cd '$root' && cd ~ && test . -ef \"\$HOME\" && cd '$root' && cd \"\$HOME\" && test . -ef \"\$HOME\" && cd '$root' && echo ok > home-ok" Enter
+# A device can grant Documents without granting its parent. Keep HOME
+# unchanged for installed scripts that resolve modules under HOME/Documents.
+pane send-keys -t check 'echo "$ASHELL_WORKER_PID" > before; start=$PWD; expected=$HOME; test -r "$HOME" || expected=$HOME/Documents; test -d "$HOME/Documents" && cd && test . -ef "$expected" && cd "$start" && cd ~ && test . -ef "$expected" && cd "$start" && cd "$HOME" && test . -ef "$expected" && cd "$start" && echo ok > home-ok' Enter
 wait_for home-ok
 pane send-keys -t check 'ls | absent-consumer-1280; echo $? > missing' Enter
 wait_for missing

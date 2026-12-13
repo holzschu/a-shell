@@ -475,7 +475,6 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     _directories = [NSMutableArray array];
     NSURL *directory = nil;
     NSURL *documentsURL = nil;
-    NSMutableArray<NSURL *> *resolved = [NSMutableArray array];
     unsigned index = 0;
     os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
     for (NSData *bookmark in @[documents, home, cwd]) {
@@ -493,17 +492,15 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         BOOL scoped = [url startAccessingSecurityScopedResource];
         if (scoped) [_directories addObject:url];
         os_log_debug(ashell_worker_log(), "Shell worker directory: index=%u url=%{public}@ stale=%d scoped=%d", index, url.path, stale, scoped);
-        [resolved addObject:url];
         if (index == 0) documentsURL = url;
         index++;
         directory = url;
     }
-    // Check the same host HOME that Dash will use, even if Foundation
-    // resolved the container root to the extension's own home.
+    // A device may grant Documents without letting the worker list its
+    // parent. Rejecting that parent also blocked tmux -V and every client.
     NSURL *homeURL = documentsURL.URLByDeletingLastPathComponent;
-    resolved[1] = homeURL;
     int readError = 0;
-    for (NSURL *url in resolved) {
+    for (NSURL *url in @[documentsURL, directory]) {
         int code = check_directory(url);
         os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
