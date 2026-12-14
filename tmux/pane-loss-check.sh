@@ -38,6 +38,11 @@ test "$(cat status)" = 125
 # The pane expands its own PID.
 # shellcheck disable=SC2016
 pane send-keys -t check 'echo "$ASHELL_WORKER_PID" > after' Enter
-sleep 1
+i=0
+until grep -qx '[0-9][0-9]*' after 2>/dev/null; do
+    i=$((i + 1))
+    test "$i" -le 100 || { pane capture-pane -p; exit 1; }
+    sleep 0.1
+done
 test "$(cat after)" = "$parent"
 echo TMUX_PANE_LOSS_PASS

@@ -23,17 +23,25 @@ wait_for() {
         sleep 0.1
     done
 }
+fresh=yes
+if test -e "$HOME/Documents/.config"; then fresh=no; fi
 pane new-session -d -s check -x 80 -y 24 -c "$root"
 trap 'pane kill-server || :' EXIT
 sleep 2
 # A device can grant Documents without granting its parent. Keep HOME
 # unchanged for installed scripts that resolve modules under HOME/Documents.
-pane send-keys -t check 'echo "$ASHELL_WORKER_PID" > before; start=$PWD; expected=$HOME; test -r "$HOME" || expected=$HOME/Documents; test -d "$HOME/Documents" && cd && test . -ef "$expected" && cd "$start" && cd ~ && test . -ef "$expected" && cd "$start" && cd "$HOME" && test . -ef "$expected" && cd "$start" && echo ok > home-ok' Enter
+pane send-keys -t check 'echo "$ASHELL_WORKER_PID" > before; start=$PWD; expected=$HOME; if test -r "$HOME"; then echo SKIP > documents-only; else expected=$HOME/Documents; echo PASS > documents-only; fi; test -r "$PWD" && test -r "$HOME/Documents" && cd && test . -ef "$expected" && cd "$start" && cd ~ && test . -ef "$expected" && cd "$start" && cd "$HOME" && test . -ef "$expected" && cd "$start" && echo ok > home-ok' Enter
 wait_for home-ok
+echo "Documents-only home fallback: $(cat documents-only)"
 # The packaged nnn opens XDG_CONFIG_HOME before creating its own files.
-pane send-keys -t check 'test -d "$XDG_CONFIG_HOME"; echo $? > config-status' Enter
+pane send-keys -t check 'test "$XDG_CONFIG_HOME" = "$HOME/Documents/.config" && test -d "$XDG_CONFIG_HOME"; echo $? > config-status' Enter
 wait_for config-status
 test "$(cat config-status)" = 0
+if test "$fresh" = yes; then
+    echo "First-use config directory: PASS"
+else
+    echo "First-use config directory: SKIP (already present)"
+fi
 pane send-keys -t check 'ls | absent-consumer-1280; echo $? > missing' Enter
 wait_for missing
 test "$(cat missing)" = 127
@@ -58,4 +66,14 @@ pane send-keys -t check 'echo "$ASHELL_WORKER_PID" > after' Enter
 wait_for after
 test "$(cat before)" -gt 0
 test "$(cat before)" = "$(cat after)"
+pane kill-server
+label="override-$$-${root##*/}"
+export XDG_CONFIG_HOME="$root/override-dir"
+test ! -e "$XDG_CONFIG_HOME"
+pane new-session -d -s check -x 80 -y 24 -c "$root"
+sleep 2
+pane send-keys -t check 'test "$XDG_CONFIG_HOME" = "$PWD/override-dir" && test ! -e "$XDG_CONFIG_HOME"; echo $? > override-status' Enter
+wait_for override-status
+test "$(cat override-status)" = 0
+test ! -e "$XDG_CONFIG_HOME"
 echo TMUX_PANE_EXEC_PASS
