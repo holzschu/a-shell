@@ -3,8 +3,8 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+      ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -35,7 +35,9 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
+    if [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+    elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
         if [[ $mode == aot-indexed-bad-digest ]]; then
@@ -64,6 +66,22 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --native-exec ]]; then
+    indexed_image=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+        ditto "${10}" "$proof/$row/Frameworks/shell.framework"
+        mkdir "$proof/$row/bin"
+        touch "$proof/$row/bin/echo"
+        chmod 755 "$proof/$row/bin/echo"
+        plutil -insert echo -json '["@rpath/shell.framework/shell","echo_main","n","no"]' "$proof/$row/commandDictionary.plist"
+    done
+    run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
+    run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
+    exit 0
+fi
 if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
     ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
