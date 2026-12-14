@@ -72,6 +72,9 @@ touch Resources/bin/sort
 touch Resources/bin/stat
 touch Resources/bin/sum
 touch Resources/bin/tail
+touch Resources/bin/tmux
+touch Resources/bin/tmux-native
+touch Resources/bin/tmux-acceptance
 touch Resources/bin/tar
 touch Resources/bin/tee
 touch Resources/bin/telnet
@@ -83,6 +86,7 @@ touch Resources/bin/uniq
 touch Resources/bin/unlink
 touch Resources/bin/unsetenv
 touch Resources/bin/uptime
+touch Resources/bin/nvim
 touch Resources/bin/vim
 touch Resources/bin/wc
 touch Resources/bin/whoami

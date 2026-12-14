@@ -7,13 +7,13 @@ Run this regression through the terminal and a normal app relaunch. A displayed 
 Run from the repository root:
 
 ```sh
-swiftc -swift-version 6 a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration-full
-/tmp/interactive-restoration-full
-swiftc -swift-version 6 -D NVIM_EMBEDDED a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration-mini
-/tmp/interactive-restoration-mini
+swiftc -swift-version 6 a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration-noPython
+/tmp/interactive-restoration-noPython
+swiftc -swift-version 6 -D NVIM_EMBEDDED a-Shell/InteractiveCommandRestoration.swift tests/interactive-restoration.swift -o /tmp/interactive-restoration-nvim
+/tmp/interactive-restoration-nvim
 ```
 
-This checks that a Codex conversation ID and, in mini, Neovim file arguments are paired with their original directories. It also checks one-shot consumption, removal on normal Codex exit, and the restart preference independently of scrollback. It does not test whether UIKit reconnects the same scene or whether the terminal can enter the saved directory.
+This checks that a Codex conversation ID and, in Full and Mini, Neovim file arguments are paired with their original directories. It also checks one-shot consumption, removal on normal Codex exit, and the restart preference independently of scrollback. It does not test whether UIKit reconnects the same scene or whether the terminal can enter the saved directory.
 
 ## Neovim on Simulator and iPhone
 

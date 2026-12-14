@@ -399,6 +399,18 @@ def stage_resources(
             if not subtree.is_dir() or not subtree.resolve().is_relative_to(payload):
                 raise InputError(f"resource directory missing from {member}: {subtree}")
             shutil.copytree(subtree, result, dirs_exist_ok=True, symlinks=True)
+        # Older pinned runtime ZIPs predate the help index. The app bundle is read-only.
+        if path == Path("Neovim/nvim"):
+            docs = result / "doc"
+            if docs.is_symlink() or any(p.is_symlink() for p in docs.glob("tags*")):
+                raise InputError("linked Neovim help path")
+            if not (docs / "tags").is_file():
+                subprocess.run(
+                    ["/usr/bin/vim", "-Nu", "NONE", "-i", "NONE", "-n", "-es",
+                     "-c", "helptags ++t doc", "-c", "qa!"],
+                    cwd=result,
+                    check=True,
+                )
         if library is not None:
             subprocess.run(
                 ["sh", ROOT / "scripts/clean-python-library.sh", library], check=True

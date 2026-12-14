@@ -231,9 +231,21 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 // The Stock entries require worker dispatch. Restore the base catalog if opt-in failed.
                 addCommandList(Bundle.main.path(forResource: "commandDictionary", ofType: "plist"))
             }
-            // commands that need to access ~/Library:
-            setenv("ASHELL_HOST_COMMANDS", "wasm wasm3 wasmkit man python node npm jsc jsi", 1)
-            // for a-Shell (main): add clang-llvm and TeX commands
+        }
+        // Pane workers cannot read ~/Library. Full needs host routing even with legacy SSH.
+        if #available(iOS 26.0, *), !ProcessInfo.processInfo.isiOSAppOnMac,
+           ((Bundle.main.object(forInfoDictionaryKey: "ShellWorkerCount") as? NSNumber)?.intValue ?? 0) > 0 {
+            var commands = "wasm wasm3 wasmkit man python node npm jsc jsi"
+            if appVersion == "a-Shell" {
+                commands += " python3 python3.13 npx"
+                for name in ["llvmDictionary", "texCommandsDictionary", "luatexCommandsDictionary"] {
+                    if let path = Bundle.main.path(forResource: name, ofType: "plist"),
+                       let catalog = NSDictionary(contentsOfFile: path) as? [String: Any] {
+                        commands += " " + catalog.keys.sorted().joined(separator: " ")
+                    }
+                }
+            }
+            setenv("ASHELL_HOST_COMMANDS", commands, 1)
         }
         #endif
         _ = TerminalPrompts.synchronizeSelection()
@@ -328,14 +340,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 }
             }
         }
-        // ShellWorkers are only available on a-Shell mini, for iOS 26 and above:
-        if appVersion == "a-Shell-mini" {
-            if #unavailable(iOS 26) {
-                replaceCommand("tmux", "commandUnavailable", true)
-                replaceCommand("tmux-acceptance", "commandUnavailable", true)
-                replaceCommand("tmux-native", "commandUnavailable", true)
-                replaceCommand("nvim", "commandUnavailable", true)
-            }
+        if #unavailable(iOS 26), appVersion == "a-Shell-mini" || appVersion == "a-Shell" {
+            replaceCommand("tmux", "commandUnavailable", true)
+            replaceCommand("tmux-acceptance", "commandUnavailable", true)
+            replaceCommand("tmux-native", "commandUnavailable", true)
+            replaceCommand("nvim", "commandUnavailable", true)
         }
         // for debugging TeX issues / installing a new distribution
         // addCommandList(Bundle.main.path(forResource: "texCommandsDictionary", ofType: "plist"))

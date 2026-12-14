@@ -960,6 +960,12 @@
       ]
     },
     "a-Shell": {
+      "Neovim/nvim": [
+        {
+          "artifact": "neovim-runtime",
+          "source": "nvim"
+        }
+      ],
       "Resources/Library/lib": [
         {
           "artifact": "cpython-python-ios",

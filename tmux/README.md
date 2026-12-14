@@ -1,4 +1,4 @@
-# tmux for a-Shell mini
+# tmux for a-Shell and a-Shell mini
 
 The native port keeps tmux 3.8's server, command parser, layouts, renderer and session state. Server and client engines run in isolated shell worker extensions. Pane commands use the nested worker broker and ios_system logical terminals. Resize messages carry logical terminal dimensions, so the bundled client and server use an iOS protocol variant. No kernel PTY or forked child is simulated.
 
@@ -30,11 +30,42 @@ done
 
 The host framework carries its compiled terminal description. The default pane terminal is `screen.xterm-256color`, which the bundled Vim recognizes without additional flags. Socket pane output translates bare LF to CRLF before tmux parses it, retaining existing CRLF across read chunks and preserving redirected data.
 
+## Testing Full with rebuilt frameworks
+
+Full and Mini share the same command frameworks. A source change in a dependency does not update the [app build's downloads](../ci/app-build.md). For the Full integration test, put the following nine XCFramework ZIPs in an empty directory and set `INPUTS` to its absolute path.
+
+- Build [ios_system](https://github.com/holzschu/ios_system/pull/237) with `swift run --package-path xcfs build` in its checkout. Copy `.build/ios_system.xcframework.zip`. Use the same headers and framework slices for the tmux build above.
+- In [Dash](https://github.com/holzschu/dash_iOS/pull/17), run `PATH="$(brew --prefix ncurses)/bin:$PATH" bash build_dash.sh` with Homebrew ncurses installed. Copy all six `dash*.xcframework.zip` files from `.build/dash-xcframeworks/dist`. With the older Dash frameworks, Python returned 127 in a pane.
+- Build [TmuxHost](https://github.com/holzschu/a-shell/pull/1287) as above in a separate checkout. Run `ditto -c -k --norsrc --keepParent tmux/build/TmuxHost.xcframework "$INPUTS/TmuxHost.xcframework.zip"`. The pipeline fix needs both TmuxHost and ios_system.
+- For the packaged `nnn` command, include `WasmKitCommand.xcframework.zip` by running the build steps in the [WasmKitCommand workflow](https://github.com/holzschu/WasmKitCommand/pull/15).
+
+Run this from a clean app checkout with `jq` installed. It uses the build driver's checksum cache and a local manifest. The driver requires an HTTPS URL even for a cached ZIP. The `.invalid` URLs make a cache miss fail. Rerun after changing an archive. Omit `--manifest` to return to the repository pins.
+
+```sh
+set -eu
+cache=.build/app-frameworks/archives
+manifest=.build/tmux-inputs.json
+mkdir -p "$cache"
+cp xcfs/frameworks.json "$manifest"
+for name in ios_system dash dashA dashB dashC dashD dashE TmuxHost WasmKitCommand; do
+    zip="$INPUTS/$name.xcframework.zip"
+    sha=$(swift package compute-checksum "$zip")
+    cp -n "$zip" "$cache/$sha.zip" || cmp "$zip" "$cache/$sha.zip"
+    jq --arg name "$name" --arg sha "$sha" \
+        '.releases[$name] = {sha256: $sha, url: ("https://example.invalid/" + $name + ".xcframework.zip")}' \
+        "$manifest" > "$manifest.next"
+    mv "$manifest.next" "$manifest"
+done
+uv run ci/build-app.py build a-Shell simulator --manifest "$manifest"
+```
+
+On iOS 26 or later, start `tmux`, open `nvim`, run `:help vim.api`, quit with `:qa` and run `pip --version` in the same pane. The help buffer should open from the bundled runtime and pip should print its version. For a signed Full build, provision `FullShellWorkerA` through `FullShellWorkerJ` with the app's shared group.
+
 ## Use and verification
 
 Run `tmux new -s t`. Split with `C-b %` and `C-b "`, detach with `C-b d`, and return with `tmux attach -t t`. The app retains the server independently of each client invocation. Start new servers from an app terminal; a command running inside a worker can attach to an existing server.
 
-`phone-check.sh` invokes the public `tmux` command through ios_system sessions. The mini app embeds and registers the acceptance command, which checks three panes, exact command/pipeline output, ordinary Vim with arrow keys and indexed colors, resize, detach/reattach, interruption and shutdown. It then repeats file/pipe/substitution/error cases 20 times. The `/dev/fd` glob is a diagnostic and is not an independent OS descriptor count.
+`phone-check.sh` invokes the public `tmux` command through ios_system sessions. Both apps embed and register the acceptance command, which checks three panes, exact command/pipeline output, ordinary Vim with arrow keys and indexed colors, resize, detach/reattach, interruption and shutdown. It then repeats file/pipe/substitution/error cases 20 times. The `/dev/fd` glob is a diagnostic and is not an independent OS descriptor count.
 
 ```sh
 dash /absolute/path/to/phone-check.sh "$HOME/Documents/tmux-qualification-UNIQUE"
