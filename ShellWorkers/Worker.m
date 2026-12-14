@@ -351,7 +351,8 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     for (NSArray<NSString *> *path in paths) {
         NSString *prefix = [path[0] stringByAppendingString:@"="];
         NSString *stock = worker_container_path(path[1].length ? [library stringByAppendingPathComponent:path[1]] : library);
-        NSString *replacement = [prefix stringByAppendingString:[documentsURL.path stringByAppendingPathComponent:path[2]]];
+        NSString *directory = [documentsURL.path stringByAppendingPathComponent:path[2]];
+        NSString *replacement = [prefix stringByAppendingString:directory];
         BOOL inherited = NO;
         for (NSUInteger i = 0; i < environment.count; i++) {
             NSString *entry = environment[i];
@@ -361,6 +362,11 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
             if ([value isEqualToString:stock]) environment[i] = replacement;
         }
         if (!inherited) [environment addObject:replacement];
+        // nnn opens the config directory before creating its own subdirectory.
+        // Leave custom paths and commands that can run without it alone.
+        if ([path[0] isEqualToString:@"XDG_CONFIG_HOME"] && [environment containsObject:replacement] &&
+            mkdir(directory.fileSystemRepresentation, 0700) != 0 && errno != EEXIST)
+            os_log_debug(ashell_worker_log(), "Cannot create worker config directory: %d", errno);
     }
     // Neovim runs inside the app and exports its default log path under Library;
     // drop that value so a worker's Neovim logs under the remapped XDG_STATE_HOME.
@@ -475,15 +481,14 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     _directories = [NSMutableArray array];
     NSURL *directory = nil;
     NSURL *documentsURL = nil;
-    NSMutableArray<NSURL *> *resolved = [NSMutableArray array];
     unsigned index = 0;
     os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
-    for (NSData *bookmark in @[home, documents, cwd]) {
+    for (NSData *bookmark in @[documents, home, cwd]) {
         NSError *failure = nil;
         BOOL stale = NO;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
             options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
-            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+            relativeToURL:(index == 1 ? documentsURL : nil) bookmarkDataIsStale:&stale error:&failure];
         if (!url) {
             os_log_error(ashell_worker_log(), "Shell worker directory bookmark failed: %{public}@", failure);
             [self releasePane];
@@ -493,13 +498,15 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         BOOL scoped = [url startAccessingSecurityScopedResource];
         if (scoped) [_directories addObject:url];
         os_log_debug(ashell_worker_log(), "Shell worker directory: index=%u url=%{public}@ stale=%d scoped=%d", index, url.path, stale, scoped);
-        [resolved addObject:url];
-        if (index == 1) documentsURL = url;
+        if (index == 0) documentsURL = url;
         index++;
         directory = url;
     }
+    // A device may grant Documents without letting the worker list its
+    // parent. Rejecting that parent also blocked tmux -V and every client.
+    NSURL *homeURL = documentsURL.URLByDeletingLastPathComponent;
     int readError = 0;
-    for (NSURL *url in resolved) {
+    for (NSURL *url in @[documentsURL, directory]) {
         int code = check_directory(url);
         os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
@@ -538,9 +545,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     }
     worker_storage_environment(environment, documentsURL);
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
-    // A home-root bookmark can resolve relative to the extension's own home.
-    // Documents retains the host path; nested spawns need that same host HOME.
-    [environment addObject:[@"HOME=" stringByAppendingString:documentsURL.URLByDeletingLastPathComponent.path]];
+    [environment addObject:[@"HOME=" stringByAppendingString:homeURL.path]];
     // Dash imports libc environ when it initializes its own variable table.
     [environment addObject:[NSString stringWithFormat:@"ASHELL_WORKER_PID=%d", getpid()]];
     // Use socket input on both SDKs; device workers cannot own a kernel PTY.
