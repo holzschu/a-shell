@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -230,6 +231,33 @@ __attribute__((visibility("default"))) int tmux_main(int argc, char **argv) {
         BOOL starts = !no_start && !version;
         TmuxServer *created = nil, *previous;
         @synchronized (servers) { previous = servers[socket]; }
+        // A Documents-only worker cannot inspect the app's Library/bin.
+        // Pass names to the server, without granting access to Library.
+        if (starts && !nested && (!previous || previous.exited)) {
+            NSString *bin = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/bin"];
+            NSFileManager *files = NSFileManager.defaultManager;
+            NSMutableArray *names = [NSMutableArray arrayWithObjects:@"pip", @"pip3", @"ipython", @"ipython3", nil];
+            for (NSString *name in [files contentsOfDirectoryAtPath:bin error:NULL]) {
+                if ([name hasPrefix:@"."] || [name rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) continue;
+                if (ios_executable(name.UTF8String) || [names containsObject:name]) continue;
+                NSString *path = [bin stringByAppendingPathComponent:name];
+                struct stat st;
+                if (lstat(path.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) continue;
+                int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+                if (fd < 0) continue;
+                char magic[2];
+                if (read(fd, magic, sizeof(magic)) == sizeof(magic) && !memcmp(magic, "#!", 2))
+                    [names addObject:name];
+                close(fd);
+            }
+            NSString *prefix = @"ASHELL_HOST_COMMANDS=";
+            NSUInteger index = [values indexOfObjectPassingTest:^BOOL(NSString *value, NSUInteger i, BOOL *stop) {
+                return [value hasPrefix:prefix];
+            }];
+            NSString *extra = [names componentsJoinedByString:@" "];
+            if (index == NSNotFound) [values addObject:[prefix stringByAppendingString:extra]];
+            else values[index] = [values[index] stringByAppendingFormat:@" %@", extra];
+        }
         NSMutableString *command = version ? [NSMutableString stringWithString:@"tmux-native"] :
             [NSMutableString stringWithFormat:@"tmux-native -N -S %@", quote(socket)];
         for (NSString *arg in args) [command appendFormat:@" %@", quote(arg)];
