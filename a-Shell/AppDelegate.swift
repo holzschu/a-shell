@@ -235,9 +235,26 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         // Pane workers cannot read ~/Library. Full needs host routing even with legacy SSH.
         if #available(iOS 26.0, *), !ProcessInfo.processInfo.isiOSAppOnMac,
            ((Bundle.main.object(forInfoDictionaryKey: "ShellWorkerCount") as? NSNumber)?.intValue ?? 0) > 0 {
-            var commands = "wasm wasm3 wasmkit man python node npm jsc jsi"
+            // commands that need to access ~/Library:
+            var commands = "wasm wasm3 wasmkit man python python3 python3.13 node npm jsc jsi"
+            // local commands (defined in AppDelegate) are added to ASHELL_HOST_COMMANDS:
+            // pickFolder does not work in Workers
+            // history does not work in dash
+            commands += " help credits config call text play view z repeatCommand downloadFile downloadFolder photos ocr hideKeyboard hideToolbar showToolbar deactivate openurl"
+            for browser in __known_browsers {
+                commands += " " + browser
+            }
+            // Add these two as commands so they appear on the command list, even though we treat them internally:
+            if (UIDevice.current.model.hasPrefix("iPad")) {
+                commands += " newWindow"
+            }
+            commands += " exit"
+            // Called when installing/uninstalling LLVM or texlive distribution:
+            if (appVersion != "a-Shell-mini") {
+                commands += " updateCommands"
+            }
             if appVersion == "a-Shell" {
-                commands += " python3 python3.13 npx"
+                commands += " npx"
                 for name in ["llvmDictionary", "texCommandsDictionary", "luatexCommandsDictionary"] {
                     if let path = Bundle.main.path(forResource: name, ofType: "plist"),
                        let catalog = NSDictionary(contentsOfFile: path) as? [String: Any] {
@@ -245,6 +262,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                     }
                 }
             }
+            // Keep herdr in the worker.
             setenv("ASHELL_HOST_COMMANDS", commands, 1)
         }
         #endif
@@ -420,7 +438,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let currentiCloudToken = FileManager().ubiquityIdentityToken
         if let iCloudDocumentsURL = FileManager().url(forUbiquityContainerIdentifier: nil) {
             // Create a document in the iCloud folder to make it visible.
-            NSLog("iCloudContainer = \(iCloudDocumentsURL)")
+            NSLog("iCloudContainer =  %@", String(describing: iCloudDocumentsURL))
             let iCloudDirectory = iCloudDocumentsURL.appendingPathComponent("Documents")
             let iCloudDirectoryWelcome = iCloudDirectory.appendingPathComponent(".Trash")
             if (!FileManager().fileExists(atPath: iCloudDirectoryWelcome.path)) {
