@@ -33,7 +33,8 @@ static pid_t hostCommandPid(void) {
 static NSObject<AShellSpawnBrokerWire> *sceneBroker(void);
 
 __attribute__((used, visibility("default"))) int ashell_host_process_control(int operation, int target, int value) {
-    if (operation < AShellProcessGetPID || operation > AShellProcessSetSID) return -ENOTSUP;
+    if (operation != AShellProcessUmask &&
+        (operation < AShellProcessGetPID || operation > AShellProcessSetSID)) return -ENOTSUP;
     id<AShellSpawnBrokerWire> broker = sceneBroker();
     if (!broker) return -ENOTSUP;
     __block int result = -EPIPE;
@@ -147,7 +148,7 @@ static int reserve_process_id(void) {
 }
 
 @interface LogicalProcess : NSObject
-@property(nonatomic) int pid, parentPID, group, session;
+@property(nonatomic) int pid, parentPID, group, session, creationMask;
 @property(nonatomic) BOOL admitted;
 @end
 @implementation LogicalProcess
@@ -211,6 +212,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         ProcessDomain *domain = [ProcessDomain new];
         LogicalProcess *root = [LogicalProcess new];
         root.pid = root.group = root.session = pid;
+        root.creationMask = 0022;
         root.admitted = YES;
         domain.terminalSession = domain.foregroundGroup = pid;
         [domain.processes setObject:root forKey:@(pid)];
@@ -227,6 +229,13 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         if (!caller.admitted) return -ESRCH;
         if (operation == AShellProcessGetPID) return caller.pid;
         if (operation == AShellProcessGetParentPID) return caller.parentPID;
+        if (operation == AShellProcessUmask) {
+            if (target == 1 && value == 0) return caller.creationMask;
+            if (target != 0) return -EINVAL;
+            int previous = caller.creationMask;
+            caller.creationMask = value & 0777;
+            return previous;
+        }
         if (operation == AShellProcessSetSID) {
             if ([domain hasGroup:caller.pid inSession:caller.session]) return -EPERM;
             caller.session = caller.group = caller.pid;
@@ -421,6 +430,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
             process.parentPID = caller.pid;
             process.group = caller.group;
             process.session = caller.session;
+            process.creationMask = caller.creationMask;
             if (process.pid) [domain.processes setObject:process forKey:@(process.pid)];
         }
     }

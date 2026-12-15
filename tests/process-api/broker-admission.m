@@ -254,7 +254,7 @@ static int check_indexed_spawn(id<AShellSpawnBrokerWire> broker, NSString *home,
     return 0;
 }
 
-static int check_native_stock(NSString *cwd, BOOL shell) {
+static int check_native_stock(NSString *cwd, BOOL shell, BOOL verifyMask) {
     int (*spawn)(const char *, int, const char *const *, const char *const *, const int *, void **, int *) =
         dlsym(RTLD_MAIN_ONLY, "ashell_wasi_spawn_stock");
     int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_reap_stock");
@@ -315,7 +315,7 @@ static int check_native_stock(NSString *cwd, BOOL shell) {
     int null = open("/dev/null", O_RDWR);
     assert(null >= 0);
     const int fixtureStreams[] = {null, null, errors[1]};
-    const char *fixtureArgs[] = {"literal argv0", "stock-env", NULL};
+    const char *fixtureArgs[] = {"literal argv0", verifyMask ? "stock-mask" : "stock-env", NULL};
     receipt = NULL;
     assert(spawn("broker-admission-fixture", directory, fixtureArgs, env, fixtureStreams, &receipt, &pid) == 0);
     assert(receipt && pid > 0 && close(directory) == 0 && close(null) == 0 && close(errors[1]) == 0);
@@ -335,7 +335,24 @@ static int check_native_stock(NSString *cwd, BOOL shell) {
 
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
-    if (argc == 2 && !strcmp(argv[1], "stock-env")) {
+    if (argc == 2 && !strcmp(argv[1], "scene-mask")) {
+        int (*control)(int, int, int) = dlsym(RTLD_MAIN_ONLY, "ashell_host_process_control");
+        assert(control);
+        int mask = control(AShellProcessUmask, 1, 0);
+        if (mask == -ENOTSUP) return 87;
+        assert(mask == 0022);
+        assert(control(6, 0, 0) == -ENOTSUP);
+        assert(control(AShellProcessUmask, 0, 0077) == 0022);
+        int status = check_native_stock(NSFileManager.defaultManager.currentDirectoryPath, NO, YES);
+        assert(status == 0 && control(AShellProcessUmask, 1, 0) == 0077);
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "stock-env") || !strcmp(argv[1], "stock-mask"))) {
+        if (!strcmp(argv[1], "stock-mask")) {
+            int (*control)(int, int, int) = dlsym(RTLD_DEFAULT, "ashell_worker_process_control");
+            assert(control && control(AShellProcessUmask, 1, 0) == 0077);
+            assert(control(AShellProcessUmask, 0, 0002) == 0077);
+        }
         const char *value = ios_getenv("ASHELL_NATIVE_STOCK");
         if (strcmp(argv[0], "literal argv0") || !value || strcmp(value, "preserved")) return 93;
         if (fputc('E', thread_stderr) == EOF) return 94;
@@ -374,6 +391,12 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
     atomic_store(&writer, inherited);
     int fd = open("worker-entered", O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0 || write(fd, "B", 1) != 1 || close(fd)) return 90;
+    if (ios_getenv("ASHELL_FIXTURE_MASK")) {
+        int (*control)(int, int, int) = dlsym(RTLD_DEFAULT, "ashell_worker_process_control");
+        assert(control && control(AShellProcessUmask, 1, 0) == 0077);
+        assert(control(AShellProcessUmask, 0, 0002) == 0077);
+        assert(control(AShellProcessUmask, 1, 0) == 0002);
+    }
     if (ios_getenv("ASHELL_FIXTURE_GROUPS")) {
         char byte;
         if (read(fileno(thread_stdin), &byte, 1) != 1) return 91;
@@ -516,6 +539,62 @@ static void wait_for_marker(NSString *path) {
     }];
 }
 @end
+
+static int broker_control(id<AShellSpawnBrokerWire> broker, int operation, int target, int value) {
+    __block int result = -EPIPE;
+    [broker processControlV1:operation target:target value:value reply:^(int status) { result = status; }];
+    return result;
+}
+
+static int check_umask(id<AShellSpawnBrokerWire> parent, id<AShellSpawnBrokerWire> other, NSString *home, NSString *cwd) {
+    int mask = broker_control(parent, AShellProcessUmask, 1, 0);
+    if (mask == -EINVAL) { puts("logical umask unavailable"); return 87; }
+    assert(mask == 0022 && broker_control(other, AShellProcessUmask, 1, 0) == 0022);
+    NSString *beforePath = [cwd stringByAppendingPathComponent:@"before-mask"];
+    int file = open(beforePath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    struct stat before, after;
+    assert(file >= 0 && fstat(file, &before) == 0 && close(file) == 0);
+    assert(broker_control(parent, 6, 0, 0) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, 1, 1) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, 2, 0) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, -1, 0) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, 1, 0) == 0022);
+    assert(broker_control(parent, AShellProcessUmask, 0, -1) == 0022);
+    assert(broker_control(parent, AShellProcessUmask, 1, 0) == 0777);
+    NSString *afterPath = [cwd stringByAppendingPathComponent:@"after-mask"];
+    file = open(afterPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    assert(file >= 0 && fstat(file, &after) == 0 && close(file) == 0);
+    assert((before.st_mode & 0777) == (after.st_mode & 0777));
+    assert(broker_control(parent, AShellProcessUmask, 0, 010077) == 0777);
+
+    NSUUID *request = NSUUID.UUID;
+    __block int result = EPIPE;
+    [parent prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd
+                         env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_MASK=1"]
+                        cols:80 rows:24 tty:NO separateStderr:NO reply:^(int status, NSFileHandle *stream, NSFileHandle *errors) {
+        result = status;
+        assert(stream && !errors);
+    }];
+    assert(result == 0);
+    // The parked child has already inherited 0077.
+    assert(broker_control(parent, AShellProcessUmask, 0, 0027) == 0077);
+    [parent commitChildV1:request reply:^(int status) { result = status; }];
+    assert(result == 0);
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        [parent reapChildV1:request reply:^(int status, int waitStatus) {
+            result = status;
+            if (status == 1) assert(waitStatus == W_EXITCODE(3, 0));
+        }];
+        if (result) break;
+        usleep(10000);
+    }
+    assert(result == 1);
+    [parent releaseChild:request.UUIDString];
+    assert(broker_control(parent, AShellProcessUmask, 1, 0) == 0027);
+    assert(broker_control(other, AShellProcessUmask, 1, 0) == 0022);
+    puts("process-broker-umask-ok");
+    return 0;
+}
 
 static void check_groups(id<AShellSpawnBrokerWire> broker, id<AShellSpawnBrokerWire> foreign, NSString *home, NSString *cwd) {
     const uint64_t device = UINT64_C(0x100000003);
@@ -688,6 +767,8 @@ int main(int argc, char **argv) {
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
         BOOL indexedSender = nativeExec || losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         BOOL indexedSpawn = argc == 3 && strcmp(argv[2], "indexed-spawn") == 0;
+        BOOL sceneMask = argc == 3 && strcmp(argv[2], "scene-umask") == 0;
+        BOOL brokerMask = argc == 3 && strcmp(argv[2], "umask") == 0;
         BOOL stockShell = argc == 3 && strcmp(argv[2], "native-stock-sh") == 0;
         BOOL nativeStock = stockShell || (argc == 3 && strcmp(argv[2], "native-stock") == 0);
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
@@ -716,7 +797,7 @@ int main(int argc, char **argv) {
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || indexedSpawn || nativeStock || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        assert(argc == 2 || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -737,11 +818,11 @@ int main(int argc, char **argv) {
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        if (hostAOT || indexedSender || indexedSpawn || nativeStock || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = hostAOT || indexedSender || indexedSpawn || nativeStock || indexedCommit || indexedRelease || aot;
+            fault.passCommit = hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -757,6 +838,24 @@ int main(int argc, char **argv) {
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_xpc(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
+        if (sceneMask) {
+            assert(chdir(cwd.fileSystemRepresentation) == 0);
+            assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+            initializeEnvironment();
+            extern int ios_execv_async(const char *, char *const []);
+            ios_switchSession("host-umask");
+            ios_setContext("host-umask");
+            ios_setStreams(stdin, stdout, stderr);
+            char *args[] = {"broker-admission-fixture", "scene-mask", NULL};
+            int pid = ios_fork();
+            assert(pid > 0 && ios_execv_async(args[0], args) == 0);
+            ios_waitpid(pid);
+            int status = ios_getCommandStatus();
+            ios_releaseThreadId(pid);
+            if (status == 87) puts("scene umask unavailable");
+            if (!status) puts("process-scene-umask-ok");
+            return status;
+        }
         if (nativeExec) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
@@ -910,7 +1009,7 @@ int main(int argc, char **argv) {
             [NSThread detachNewThreadWithBlock:^{
                 if (nativeStock) {
                     assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
-                    status = check_native_stock(cwd, stockShell);
+                    status = check_native_stock(cwd, stockShell, NO);
                 } else status = check_indexed_spawn(initial, home, cwd);
                 dispatch_semaphore_signal(finished);
             }];
@@ -921,6 +1020,10 @@ int main(int argc, char **argv) {
             int refusal = aotUnavailable ? ENOTSUP : (aotRefusal ? ENOEXEC : 0);
             check_indexed(initial, home, cwd, indexedCommit || aotCommit, aot, refusal);
             return 0;
+        }
+        if (brokerMask) {
+            NSXPCConnection *connection __attribute__((objc_precise_lifetime)) = connect_broker(other);
+            return check_umask(initial, broker_proxy(connection), home, cwd);
         }
         if (groups) {
             NSXPCConnection *connection __attribute__((objc_precise_lifetime)) = connect_broker(other);

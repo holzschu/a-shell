@@ -85,3 +85,7 @@ Build the fixture with `wasm-tools parse tests/process-api/indexed-spawn.wat -o 
 ## Native stock spawn
 
 Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64 Simulator slice of the packaged text framework and an ios_system build exporting registered-worker exec. The fixture calls the stock C ABI to start the real `cat` with pipe stdin and a literal filename relative to the held directory. It repeats the pipe and filename check through the registered `sh -c` command. Another registered command checks argv[0], environment, redirected stderr, and a nonzero raw wait status. The fixture also checks missing and unbundled names, a misdirected stream, signal 0, EOF before reap, and release.
+
+## Logical file creation mask
+
+Run `check-broker-simulator.sh ... --umask` with the same ios_system runtime on both rows. The fixture checks the default and invalid requests over XPC, changes the parent's mask after preparing a child, and observes the inherited mask and isolated changes through the worker's process-control entry. Creating a Darwin file while the logical mask is `0777` must produce the same mode as before the logical change. The `--native-stock` mode also checks the scene entry and verifies that a child retains its mask through staged native exec.

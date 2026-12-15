@@ -63,6 +63,8 @@ enum { ASHELL_BROKER_REQUEST_LIMIT = 128 };
 enum {
     AShellProcessGetPID, AShellProcessGetParentPID, AShellProcessGetPGID,
     AShellProcessSetPGID, AShellProcessGetSID, AShellProcessSetSID,
+    // Operation 6 is reserved for signaling.
+    AShellProcessUmask = 7,
 };
 enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 

@@ -1,11 +1,11 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --umask ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null && ${7-} != --native-stock ) ) &&
       ( $# != 9 || ${7-} != --indexed-spawn ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-stock TEXT_FRAMEWORK | --indexed-spawn COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --umask | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-stock TEXT_FRAMEWORK | --indexed-spawn COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -46,7 +46,7 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == native-stock || $mode == native-stock-sh ]]; then
+    if [[ $mode == native-stock || $mode == native-stock-sh || $mode == scene-umask ]]; then
         printf F > "$home/Documents/two words; \$HOME"
     elif [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
         cp "$indexed_image" "$home/Documents/image.wasm"
@@ -101,6 +101,7 @@ if [[ ${7-} == --native-stock ]]; then
     run_row "$proof/red" native-stock 87 'native stock sender unavailable' native-stock
     run_row "$proof/green" native-stock 0 process-native-stock-ok native-stock
     run_row "$proof/green" native-stock-sh 0 process-native-stock-sh-ok native-stock-sh
+    run_row "$proof/green" scene-umask 0 process-scene-umask-ok scene-umask
     exit 0
 fi
 if [[ ${7-} == --indexed-spawn ]]; then
@@ -181,6 +182,13 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --umask ]]; then
+    run_row "$proof/red" tracked 0 process-broker-admission-ok
+    run_row "$proof/red" umask 87 'logical umask unavailable' umask
+    run_row "$proof/green" umask 0 process-broker-umask-ok umask
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
 if [[ ${7-} == --groups ]]; then
