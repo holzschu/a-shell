@@ -18,6 +18,11 @@ build_row() {
     mkdir -p "$out/Frameworks"
     ditto "$product/ios_system.framework" "$out/Frameworks/ios_system.framework"
     local flags=(-target arm64-apple-ios15.0-simulator -fobjc-arc -Wall -Wextra -Werror -Wno-nullability-completeness -Wno-unused-parameter -Wno-error=arc-retain-cycles -I "$headers" -I "$headers/ios_system" -F "$out/Frameworks" -framework ios_system -framework Foundation -framework UIKit)
+    # In the app, the child looks up this entry in its own extension process.
+    # Here the host executable would shadow the worker dylib during child exec.
+    if [[ $mode_arg == --native-exec ]]; then
+        set -- "$@" -Wl,-unexported_symbol,_ashell_worker_stage_native_exec
+    fi
     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-install_name,@rpath/libPreparedWorker.dylib -Wl,-undefined,dynamic_lookup -dynamiclib -I "$source/ShellWorkers" "$source/ShellWorkers/Worker.m" "$source/ShellWorkers/NativePane.m" -o "$out/Frameworks/libPreparedWorker.dylib"
     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" -o "$out/check"
     plutil -create xml1 "$out/commandDictionary.plist"
