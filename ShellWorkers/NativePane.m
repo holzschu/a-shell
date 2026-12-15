@@ -101,7 +101,7 @@ typedef struct {
     struct rusage usage;
     int usage_available;
     int completion_writer;
-    int peer_control, input_closed, is_pty, logical_terminal;
+    int peer_control, input_closed, is_pty, logical_terminal, registered_terminal;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -531,7 +531,7 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
     // Sample once per read. A partially hidden line must never be redrawn or
     // recalled, even if the foreground command restores echo before newline.
     bool hide = false;
-    if (length && relay->cooked && relay->command && relay->job->logical_terminal) @autoreleasepool {
+    if (length && relay->cooked && relay->command && relay->job->registered_terminal) @autoreleasepool {
         struct termios attrs;
         int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
         hide = !control || control(fileno(relay->job->streams[1]), AShellTTYGetAttributes, 0, &attrs) || !(attrs.c_lflag & ECHO);
@@ -1367,6 +1367,9 @@ int ashell_worker_pane_commit_reporting(void *handle, int writer) {
     int error = 0;
     switch (job->admission) {
         case PANE_PARKED:
+            // Interactive roots commit after terminal registration. Tracked
+            // children have a completion writer and keep their local relay.
+            job->registered_terminal = job->logical_terminal && writer < 0;
             job->completion_writer = writer;
             writer = -1;
             job->admission = PANE_COMMITTED;
