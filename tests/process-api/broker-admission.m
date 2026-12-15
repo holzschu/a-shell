@@ -279,6 +279,21 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
             terminal(AShellTTYGetForegroundGroup, UINT64_C(0x100000003), 0) != pid ||
             control(AShellProcessSetSID, 0, 0) != -EPERM) return 93;
     }
+    if (ios_getenv("ASHELL_FIXTURE_TRACKED_TTY")) {
+        void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+        assert(worker);
+        int (*begin)(FILE **, void **) = dlsym(worker, "ashell_pane_begin_foreground_input");
+        int (*end)(void *) = dlsym(worker, "ashell_pane_end_foreground_input");
+        FILE *reader = thread_stdin;
+        void *lease = NULL;
+        assert(begin && end && !begin(&reader, &lease) && lease);
+        assert(write(fileno(thread_stdout), "!", 1) == 1);
+        for (int i = 0; i < 2; ++i) assert(fgetc(reader) == 'Z' && fgetc(reader) == '\n');
+        assert(!end(lease));
+        dlclose(worker);
+        assert(write(fileno(thread_stdout), ".", 1) == 1);
+        return 3;
+    }
     if (ios_getenv("ASHELL_FIXTURE_HOLD_EXIT")) {
         char byte;
         if (read(fileno(thread_stdin), &byte, 1) != 1) return 91;
@@ -754,10 +769,6 @@ int main(int argc, char **argv) {
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
         bool noTerminal = argc == 3 && strcmp(argv[2], "worker-endpoints-no-tty") == 0;
         bool workerEndpoints = noTerminal || (argc == 3 && strcmp(argv[2], "worker-endpoints") == 0);
-        if (workerEndpoints && !dlsym(RTLD_DEFAULT, "herdr_worker_guest_checkpoint")) {
-            puts("worker terminal and pause endpoints unavailable");
-            return 85;
-        }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
         assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
@@ -775,6 +786,10 @@ int main(int argc, char **argv) {
         // Do not expose worker entry points to the host's RTLD_DEFAULT lookup.
         void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
         assert(workerImage);
+        if (workerEndpoints && !dlsym(workerImage, "herdr_worker_guest_checkpoint")) {
+            puts("worker terminal and pause endpoints unavailable");
+            return 85;
+        }
         NSObject<AShellPaneWire> *(*workerServiceEntry)(void) = dlsym(workerImage, "ashell_worker_service");
         assert(workerServiceEntry);
         NSObject<AShellPaneWire> *service = workerServiceEntry();
@@ -782,7 +797,7 @@ int main(int argc, char **argv) {
         DropCommitReply *fault = nil;
         // Releasing a terminal pane terminates its extension. Here the worker
         // shares the test process, so use the same termination boundary as indexed guests.
-        BOOL passCommit = hostAOT || indexedSender || aot || indexedCommit || indexedRelease || logicalRoot;
+        BOOL passCommit = hostAOT || indexedSender || aot || indexedCommit || indexedRelease || workerEndpoints || logicalRoot;
         if (passCommit || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
@@ -1014,7 +1029,8 @@ int main(int argc, char **argv) {
         [initial releaseChild:refused.UUIDString];
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
-        if (simulateExecutorDeath || trackedSignal || workerEndpoints) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
+        if (workerEndpoints && !noTerminal) [environment addObject:@"ASHELL_FIXTURE_TRACKED_TTY=1"];
+        else if (simulateExecutorDeath || trackedSignal || workerEndpoints) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
         if (nullDevice) {
             [environment addObject:@"ASHELL_FIXTURE_NULL_DEVICE=1"];
             if ([[NSFileManager defaultManager] fileExistsAtPath:[cwd stringByAppendingPathComponent:@"null-guest.wasm"]])
@@ -1065,6 +1081,19 @@ int main(int argc, char **argv) {
             [owner guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
                 assert(result == ENOTSUP && !parked);
             }];
+            // A tracked TTY is cooked locally, without a registered root terminal.
+            int stream = output.fileDescriptor;
+            char prompt;
+            assert(read(stream, &prompt, 1) == 1 && prompt == '!');
+            assert(write(stream, "Z\n\033[A\n", 6) == 6);
+            char line[3];
+            assert(recv(stream, line, sizeof(line), MSG_WAITALL) == sizeof(line));
+            assert(!memcmp(line, "Z\r\n", sizeof(line)));
+            BOOL recalled = NO;
+            while (read(stream, &prompt, 1) == 1 && prompt != '.') {
+                if (prompt == 'Z') recalled = YES;
+            }
+            assert(recalled && prompt == '.');
             [foreignWorker invalidate];
             puts("process-worker-endpoint-scope-ok");
             fflush(stdout);
