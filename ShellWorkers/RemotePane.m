@@ -117,6 +117,8 @@ static int guest_job_control(RemotePane *pane, int signal) {
     }
     if ((signal == SIGSTOP || signal == SIGTSTP) && !pane.stopRequested) pane.stopRequested = signal;
     if (pane.stopRequested && parked && !pane.guestStopped) {
+        // A new stop supersedes a continuation the parent hasn't observed.
+        pane.continuedPending = NO;
         pane.guestStopped = YES;
         pane.stoppedPending = W_STOPCODE(pane.stopRequested);
     }
@@ -241,6 +243,8 @@ static NSData *terminal_identity(int fd) {
                         break;
                     }
                     [attributes getBytes:&attrs length:sizeof(attrs)];
+                    // The logical relay cannot drain output or flush queued input.
+                    if (value != TCSANOW) { status = -ENOTSUP; break; }
                     domain.terminalAttributes = attrs;
                     status = 0;
                     break;
@@ -287,7 +291,7 @@ static NSData *terminal_identity(int fd) {
     }
     if (!pane) return -ECHILD;
     @synchronized (pane.guestJobLock) {
-        int error = (flags & AShellJobStopped) && pane.stopRequested && !pane.guestStopped
+        int error = pane.stopRequested && !pane.guestStopped
             ? guest_job_control(pane, 0) : 0;
         if ((flags & AShellJobStopped) && pane.stoppedPending) {
             int status = pane.stoppedPending;
