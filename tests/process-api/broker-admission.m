@@ -762,11 +762,14 @@ int main(int argc, char **argv) {
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        if (hostAOT || indexedSender || aot || indexedCommit || indexedRelease || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        // Releasing a terminal pane terminates its extension. Here the worker
+        // shares the test process, so use the same termination boundary as indexed guests.
+        BOOL passCommit = hostAOT || indexedSender || aot || indexedCommit || indexedRelease || logicalRoot;
+        if (passCommit || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot;
+            fault.passCommit = passCommit;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
