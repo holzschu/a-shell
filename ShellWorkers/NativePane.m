@@ -542,8 +542,8 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
         int raw = foreground && relay->interactive && relay->interactive();
         if (hide && foreground && !raw) relay->hidden_line = 1;
         if (relay->cooked && relay->command && !raw && byte == 3) {
-            clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
+            clear_line(relay);
             relay->interrupt = 1;
             continue;
         }

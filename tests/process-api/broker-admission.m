@@ -749,8 +749,8 @@ static BOOL check_terminal_echo(int fd) {
     char marker;
     if (read(fd, &marker, 1) != 1) return NO;
     assert(marker == '!');
-    assert(write(fd, "X\n", 2) == 2);
-    // The next byte must be the second prompt, with no echo of X.
+    assert(write(fd, "\003X\n", 3) == 3);
+    // The next byte must be the second prompt, without echoing Ctrl-C or X.
     assert(read(fd, &marker, 1) == 1 && marker == '!');
     // The up arrow must not recall the hidden line after echo is restored.
     assert(write(fd, "\033[AY\n", 5) == 5);
