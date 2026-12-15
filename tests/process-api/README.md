@@ -45,6 +45,10 @@ The fixture drives the broker and worker over real Foundation XPC, using the rea
 
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
+## Native exec from a scene command
+
+Unpack the Perl and XS packages from [a-Shell-commands#108](https://github.com/holzschu/a-Shell-commands/pull/108) together in a fresh directory in Documents. Copy `perl-native-exec.sh` there and run `dash perl-native-exec.sh "$PWD/results"` from that directory in Full or Mini. Use a fresh output directory for each run. The two example scripts exercise XS across fork and a child replacing itself with native echo. The parent also checks the PID and exit status after a child runs native grep for a match, no match and a missing file (0, 1 and 2). The remaining probes run without fork. They check literal arguments, a nonzero exit from grep and refusal of a path outside the packaged command directory.
+
 ## Native exec in an indexed child
 
 Build the guest with the process overlay from a-Shell-commands. Set `WASI_SDK_PATH` as described in its fork profile instructions. Use the Simulator builds of ios_system, WasmKitCommand and shell.framework.
