@@ -1,0 +1,63 @@
+# POSIX compatibility matrix
+
+Use `matrix.sh` to build the fixture or run the same cases against the host libc and the app's public Wasm command. Each run needs a fresh output directory with an existing parent.
+
+## Host control
+
+Run on macOS with Apple Clang and system Bash and Zsh. Use a CI job timeout or a local watchdog such as `gtimeout 60s` around long-running checks.
+
+```sh
+sh tests/process-api/posix/matrix.sh host ./posix-host
+```
+
+## Full and Mini
+
+Set `COMMANDS` to an absolute path to the committed a-Shell-commands SDK checkout containing `rust-pkg/build-fork.sh`, the shared WASI environment, and the permission shims. Set `ASHELL_SOURCE` to the checkout containing process overlay `9beee59d375b5adbdab712454e615324cb5c5ffa` and `WASI_SDK_PATH` to WASI SDK 34.0. Have Binaryen 133, `wasm-tools`, and the SDK builder's pinned Rust toolchain available. The final indexed link uses the SDK's own build script.
+
+```sh
+sh tests/process-api/posix/matrix.sh build ./posix-inputs
+```
+
+Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants.
+
+```sh
+dash posix-inputs/matrix.sh guest Full wasmkit posix-inputs posix-full-wasmkit
+dash posix-inputs/matrix.sh guest Mini wasmkit posix-inputs posix-mini-wasmkit
+```
+
+Run each app with its own variant argument. To measure the WebView engine as well, use `wasm` and fresh receipt directory names. Record app revision, installed bundle identifier, OS/device, engine and worker configuration in the outer run record. The CLI's variant argument labels a receipt. The prebuilt app, engine and worker composition must be established by the runner.
+
+## Receipts
+
+Each case gets separate `stdout`, `stderr`, and `status` files, plus a working subdirectory for synthetic files. `matrix.tsv` starts with `posix-matrix-v1<TAB>variant<TAB>engine` and appends `case<TAB>pass|fail<TAB>status`. Accept a run only with all 11 distinct expected rows below, empty stderr for every case, and `result` equal to `complete<TAB>11<TAB>0`. The script requires the case-specific stdout marker or the benchmark's numeric receipt before recording a pass. Missing shell images are failures with status 127. A watchdog kill leaves an incomplete run, even if earlier cases passed. Use fresh directories for retries so existing receipts cannot pass a new invocation.
+
+## Capability matrix
+
+"Supported" below means the named boundary passed the macOS host control. "Partial" identifies narrower semantics or evidence on the pinned guest stack. "Missing" identifies capabilities or instrumentation absent from this harness or from the pinned guest interface, as specified. Full and Mini runtime verdicts require per-variant receipts.
+
+| Case | Capability | macOS control | Guest at the pinned overlay |
+| --- | --- | --- | --- |
+| `native-pipe` | `posix_spawnp` of native `echo`, adddup2/addclose, exact pipe bytes and EOF, exit 0 | Supported | Partial. Native command lookup and streaming exercised when run in app. |
+| `spawn-path` | Absolute Wasm image and PATH image, exact argv including an empty argument, explicit env, inherited cwd, exit 37 | Supported | Partial. Both paths are compiled into the guest check. |
+| `fork-exec` | Fork, failed exec, successful exec with child cwd and env, same PID reaped once, exact pipe bytes and EOF | Supported | Partial. Needs indexed continuation and image replacement on the app worker. |
+| `errors` | Missing image and command, bad FD, missing file, no child left to reap | Supported | Partial. Requires synchronous ENOENT on this target and ECHILD after cleanup. |
+| `descriptors` | FDs 3–9, parent traversal with FD 4 replaced, `openat`, shared offset, child inheritance and CLOEXEC | Supported | Partial. Checks spawn inheritance. The separate fork/exec case covers inherited stdout. |
+| `modes` | `umask`, file creation, chmod/fchmod and stat/lstat/fstat/fstatat | Supported | Partial. Uses SDK chmod/fchmod shims. Owner changes and account lookup are outside these checks. |
+| `signal` | Ready child, WNOHANG, kill(0), SIGTERM after SETSIGDEF, signaled wait status and EOF | Supported | Partial. This checks one child termination path. Broader signal/stop/continue behavior needs its dedicated tests. |
+| `bench-spawn` | 100 sequential launch/exit/reap cycles, monotonic timing and one FD reuse check | Supported | Partial. No guest or worker RSS in the receipt. |
+| `bench-fork` | Same payload, count, parent allocation and checks using fork plus exec | Supported | Partial. No guest or worker RSS in the receipt. |
+| `bash` | Real Bash, FD 3–9 redirection and `cd ..`, both stream orders and nested pipelines | Supported | Partial. Requires the indexed Bash port image. |
+| `zsh` | Same command fixture through Zsh | Supported | Partial. Requires the indexed Zsh port image. |
+| — | `posix_spawn_file_actions_addopen` and chdir file actions | Outside host suite | Missing from the pinned overlay header. The suite checks inherited cwd and existing FD redirection. |
+| — | Child peak RSS on iOS, per-launch FD inventory, and spawn snapshot-copy counters | Host RSS only | Missing instrumentation. Timing and final FD reuse cover only their stated observations. |
+
+The two benchmark processes each touch 8 MiB of parent memory before starting the timer. Both launch the same image with the same arguments and environment and require 100 exit-42 children reaped exactly once each. The timer includes launching and waiting. macOS reports separate `getrusage` high-water marks for the probe and its children in bytes. Use repeated pairs with fresh receipts when comparing times. For iOS RSS and copy evidence, the runner needs to observe the app and each ExtensionKit worker before and during both cases, with admission/copy counters or a trace correlated with worker PIDs. A guest reports `peak_rss=unavailable`. Elapsed time and a successful FD allocation cannot establish peak memory, absence of copying, or absence of all leaks.
+
+## Reused tests and CI
+
+- [libc-test spawn.c](https://github.com/kraj/libc-test/blob/master/src/functional/spawn.c) is MIT-licensed. `native-pipe` adapts its stock echo and file-action test and adds byte, EOF and wait-status checks. The accompanying MIT notice applies to this adaptation.
+- [Open POSIX Test Suite](https://github.com/linux-test-project/ltp/blob/master/testcases/open_posix_testsuite/COPYING) mixes GPLv2+ and BSD-2-Clause source. File-by-file licensing and kernel-process assumptions make a whole-suite import unsuitable for this worker-focused check.
+- [WASI testsuite](https://github.com/WebAssembly/wasi-testsuite) is Apache-2.0. The WASI interfaces are useful as engine controls. The app-specific public libc and shell behaviors here require a-Shell process imports and worker admission.
+- [GNU coreutils](https://github.com/coreutils/coreutils/blob/master/COPYING) is GPLv3+. Its suite assumes a GNU utility installation and supporting tools. The focused shell rows use the app's own commands and carry no GNU suite files.
+
+CI can run the host command on a stock macOS runner and retain the receipt directory under `if: always()`. The existing app build workflow packages Simulator artifacts but has no step that boots both products and drives their Wasm terminal commands. The app CI owner can attach a downstream lane to the Full and Mini Simulator artifacts for the exact candidate SHA, provision the pinned guest images once, stage them in both disposable apps, and drive the guest command with a per-run deadline. Gate that lane on the two complete matrices and upload partial receipts on failure. Physical iPhone measurements additionally need an authorized signed device lane and worker metrics.
