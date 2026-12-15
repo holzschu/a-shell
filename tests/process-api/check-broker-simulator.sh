@@ -3,8 +3,9 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
+      ( $# != 9 || ${7-} != --indexed-spawn ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --indexed-spawn COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -49,6 +50,11 @@ run_row() {
         cp "$indexed_image" "$home/Documents/image.wasm"
     elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
+    elif [[ $mode == indexed-spawn ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+        mkdir "$home/grant-cwd"
+        printf C > "$home/grant-cwd/cwd-marker"
+        printf bad > "$home/bad.asw"
     elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
@@ -80,6 +86,16 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --indexed-spawn ]]; then
+    indexed_image=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+        run_row "$proof/$row" tracked 0 process-broker-admission-ok
+    done
+    run_row "$proof/red" indexed-spawn 87 'indexed spawn sender unavailable' indexed-spawn
+    run_row "$proof/green" indexed-spawn 0 process-indexed-spawn-ok indexed-spawn
+    exit 0
+fi
 if [[ ${7-} == --native-exec ]]; then
     indexed_image=$9
     for row in red green; do

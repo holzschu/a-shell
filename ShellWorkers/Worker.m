@@ -46,17 +46,23 @@ static IndexedEngine load_indexed_engine(void *framework, const char *prepare, c
     return engine.prepare && engine.release && engine.resume ? engine : (IndexedEngine){0};
 }
 
-static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
-    struct stat info;
-    if (fstat(continuation, &info) < 0) return errno;
-    if (!S_ISREG(info.st_mode)) return ENOEXEC;
-    char magic[4];
-    ssize_t size;
-    do { size = pread(continuation, magic, sizeof(magic), 0); } while (size < 0 && errno == EINTR);
-    if (size < 0) return errno;
-    if (size != (ssize_t)sizeof(magic)) return ENOEXEC;
+static int bind_indexed_engine(BOOL directSpawn, int continuation, IndexedEngine *engine) {
+    BOOL isAOT = NO;
+    if (!directSpawn) {
+        struct stat info;
+        if (fstat(continuation, &info) < 0) return errno;
+        if (!S_ISREG(info.st_mode)) return ENOEXEC;
+        char magic[4];
+        ssize_t size;
+        do { size = pread(continuation, magic, sizeof(magic), 0); } while (size < 0 && errno == EINTR);
+        if (size < 0) return errno;
+        if (size != (ssize_t)sizeof(magic)) return ENOEXEC;
+        // The held file selects only a fork engine. Preflight still verifies
+        // the full envelope, image digest, and rewind state before admission.
+        isAOT = memcmp(magic, "ASA1", sizeof(magic)) == 0;
+    }
     static dispatch_once_t once;
-    static IndexedEngine wasmkit, aot;
+    static IndexedEngine wasmkit, aot, spawn;
     dispatch_once(&once, ^{
         void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
         if (!framework) return;
@@ -64,12 +70,12 @@ static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
             "ashell_wasmkit_release_indexed_fork", "wasmkit_with_indexed_process_grant");
         aot = load_indexed_engine(framework, "ashell_wasm_aot_prepare_indexed_fork",
             "ashell_wasm_aot_release_indexed_fork", "wasm_aot_with_indexed_process_grant");
-        if (!wasmkit.resume && !aot.resume) { dlclose(framework); return; }
+        spawn = load_indexed_engine(framework, "ashell_wasmkit_prepare_indexed_spawn",
+            "ashell_wasmkit_release_indexed_spawn", "wasmkit_with_spawn_process_grant");
+        if (!wasmkit.resume && !aot.resume && !spawn.resume) { dlclose(framework); return; }
         replaceCommand(@"wasmkit-indexed-root", @"ashell_run_indexed_wasmkit", false);
     });
-    // The held file selects only an engine. Preflight still verifies its full
-    // envelope, image digest, and rewind state before reserving the pane.
-    *engine = memcmp(magic, "ASA1", sizeof(magic)) == 0 ? aot : wasmkit;
+    *engine = directSpawn ? spawn : (isAOT ? aot : wasmkit);
     return engine->resume ? 0 : ENOTSUP;
 }
 
@@ -207,7 +213,14 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
-    return submit_indexed_fork(spawnBroker, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+    return submit_indexed_child(spawnBroker, NO, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_spawn(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, void **job, int *pid) {
+    return submit_indexed_child(spawnBroker, YES, argv, cwd, envp, slots, count, directory, image, -1, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
@@ -429,7 +442,13 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:stockSSH indexed:nil reply:reply];
 }
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
-    if (!request || !image || !continuation || arguments.count < 2) { reply(EINVAL, nil, nil, getpid()); return; }
+    [self prepareIndexedPane:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation spawn:NO cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr reply:reply];
+}
+- (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self prepareIndexedPane:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:nil spawn:YES cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr reply:reply];
+}
+- (void)prepareIndexedPane:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation spawn:(BOOL)spawn cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    if (!request || !image || (!spawn && !continuation) || arguments.count < 2) { reply(EINVAL, nil, nil, getpid()); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil, getpid()); return; }
     [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane) {
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
@@ -450,10 +469,11 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
             remaining -= length + 1;
         }
         IndexedEngine engine;
-        error = bind_indexed_engine(continuation.fileDescriptor, &engine);
+        int checkpoint = spawn ? -1 : continuation.fileDescriptor;
+        error = bind_indexed_engine(spawn, checkpoint, &engine);
         if (error) return error;
         void *state = NULL;
-        error = engine.prepare(image.fileDescriptor, continuation.fileDescriptor, &state);
+        error = engine.prepare(image.fileDescriptor, checkpoint, &state);
         if (error) return error;
         if (!state) return EIO;
         error = ashell_worker_pane_prepare_indexed(argv, path, cols, rows, environment, slots, count,

@@ -163,6 +163,97 @@ static int check_indexed_sender(BOOL losePID) {
     return 0;
 }
 
+static int check_indexed_spawn(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd) {
+    int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *,
+                  size_t, int, int, void **, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_spawn");
+    int (*submitFork)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *,
+                      size_t, int, int, int, void **, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_release_indexed_fork");
+    if (!submit) { puts("indexed spawn sender unavailable"); return 87; }
+    assert(submitFork && reap && release);
+
+    NSString *imagePath = [home stringByAppendingPathComponent:@"image.wasm"];
+    NSString *workingPath = [home stringByAppendingPathComponent:@"grant-cwd"];
+    NSString *checkpointPath = [home stringByAppendingPathComponent:@"bad.asw"];
+    int image = open(imagePath.fileSystemRepresentation, O_RDONLY);
+    int directory = open(workingPath.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    int malformed = open(checkpointPath.fileSystemRepresentation, O_RDONLY);
+    int channel[2];
+    assert(image >= 0 && directory >= 0 && malformed >= 0 && pipe(channel) == 0);
+    // The guest argv[0] cannot resolve to the held image by name.
+    assert(unlink(imagePath.fileSystemRepresentation) == 0);
+    const char *args[] = {"wasmkit", "missing-name.wasm", "", "two words", NULL};
+    NSString *homeEnv = [NSString stringWithFormat:@"HOME=%@", home];
+    const char *env[] = {homeEnv.UTF8String, NULL};
+    const ashell_process_grant_slot slot = {{channel[1], 60, 0}, NULL};
+    void *job = NULL;
+    int pid = -1;
+    assert(submitFork(args, cwd.fileSystemRepresentation, env, &slot, 1, directory, image, -1, &job, &pid) == EBADF);
+    assert(!job && pid == 0);
+    assert(submitFork(args, cwd.fileSystemRepresentation, env, &slot, 1, directory, image, malformed, &job, &pid) == ENOEXEC);
+    assert(!job && pid == 0 && close(malformed) == 0);
+
+    __block int code = -1;
+    NSData *metadata = nil;
+    NSArray<NSFileHandle *> *handles = nil;
+    assert(ashell_encode_exact_process_grant(&slot, 1, directory, &metadata, &handles) == 0);
+    NSFileHandle *held = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
+    [broker prepareIndexedChildV1:NSUUID.UUID arguments:@[@"wasmkit", @"missing-name.wasm"]
+                      descriptors:metadata handles:handles image:held continuation:nil cwd:cwd env:@[homeEnv]
+                             cols:80 rows:24 tty:NO separateStderr:NO
+                            reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+        assert(!output && !errors);
+        code = result;
+    }];
+    assert(code == EINVAL);
+    for (NSFileHandle *handle in handles) [handle closeFile];
+
+    int error = submit(args, cwd.fileSystemRepresentation, env, &slot, 1, directory, image, &job, &pid);
+    if (error) fprintf(stderr, "indexed spawn: %s (%d)\n", strerror(error), error);
+    assert(!error && job && pid > 0);
+    assert(close(channel[1]) == 0);
+    struct pollfd readEnd = {channel[0], POLLIN, 0};
+    char byte;
+    assert(poll(&readEnd, 1, 2000) == 1 && read(channel[0], &byte, 1) == 1 && byte == 'C');
+    assert(poll(&readEnd, 1, 2000) == 1 && read(channel[0], &byte, 1) == 0 && close(channel[0]) == 0);
+    int status = -1;
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        error = reap(job, &status);
+        if (error) break;
+        usleep(10000);
+    }
+    assert(error == 1 && status == W_EXITCODE(37, 0));
+    status = -1;
+    assert(reap(job, &status) == -ECHILD && status == -1);
+    release(job);
+    // Release a parked spawn and observe its writer close without running the image.
+    int parked[2];
+    assert(pipe(parked) == 0);
+    const ashell_process_grant_slot parkedSlot = {{parked[1], 60, 0}, NULL};
+    assert(ashell_encode_exact_process_grant(&parkedSlot, 1, directory, &metadata, &handles) == 0);
+    NSUUID *request = NSUUID.UUID;
+    [broker prepareIndexedSpawnChildV1:request arguments:@[@"wasmkit", @"missing-name.wasm", @"", @"two words"]
+                           descriptors:metadata handles:handles image:held cwd:cwd env:@[homeEnv]
+                                  cols:80 rows:24 tty:NO separateStderr:NO
+                                 reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+        assert(output && !errors);
+        code = result;
+    }];
+    assert(code == 0 && close(parked[1]) == 0);
+    for (NSFileHandle *handle in handles) [handle closeFile];
+    struct pollfd parkedEnd = {parked[0], POLLIN, 0};
+    assert(poll(&parkedEnd, 1, 100) == 0);
+    [broker releaseChild:request.UUIDString];
+    [broker reapChildV1:request reply:^(int result, int status) { code = result; }];
+    assert(code == -ECHILD);
+    assert(poll(&parkedEnd, 1, 2000) == 1 && read(parked[0], &byte, 1) == 0 && close(parked[0]) == 0);
+
+    assert(close(image) == 0 && close(directory) == 0);
+    puts("process-indexed-spawn-ok");
+    return 0;
+}
+
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
     (void)argc; (void)argv;
@@ -512,6 +603,7 @@ int main(int argc, char **argv) {
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
         BOOL indexedSender = nativeExec || losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
+        BOOL indexedSpawn = argc == 3 && strcmp(argv[2], "indexed-spawn") == 0;
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         BOOL aotCommit = argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0;
@@ -538,7 +630,7 @@ int main(int argc, char **argv) {
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        assert(argc == 2 || hostAOT || indexedSender || indexedSpawn || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -559,11 +651,11 @@ int main(int argc, char **argv) {
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        if (hostAOT || indexedSender || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (hostAOT || indexedSender || indexedSpawn || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot;
+            fault.passCommit = hostAOT || indexedSender || indexedSpawn || indexedCommit || indexedRelease || aot;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -725,6 +817,16 @@ int main(int argc, char **argv) {
             int code = check_indexed_sender(losePID);
             if (!code) puts("process-indexed-sender-ok");
             return code;
+        }
+        if (indexedSpawn) {
+            __block int status = -1;
+            dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+            [NSThread detachNewThreadWithBlock:^{
+                status = check_indexed_spawn(initial, home, cwd);
+                dispatch_semaphore_signal(finished);
+            }];
+            dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+            return status;
         }
         if (indexedCommit || indexedRelease || aot) {
             int refusal = aotUnavailable ? ENOTSUP : (aotRefusal ? ENOEXEC : 0);

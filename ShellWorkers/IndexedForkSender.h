@@ -14,7 +14,7 @@
 - (void)dealloc { if (_token) [_broker releaseChild:_token]; }
 @end
 
-static int submit_indexed_fork(id<AShellSpawnBrokerWire> broker,
+static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn,
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
@@ -39,29 +39,34 @@ static int submit_indexed_fork(id<AShellSpawnBrokerWire> broker,
         }
         NSString *path = [NSString stringWithUTF8String:cwd];
         if (!path) return EILSEQ;
-        if (fcntl(image, F_GETFD) < 0 || fcntl(continuation, F_GETFD) < 0) return errno;
+        if (fcntl(image, F_GETFD) < 0 || (!spawn && fcntl(continuation, F_GETFD) < 0)) return errno;
         NSData *metadata = nil;
         NSArray<NSFileHandle *> *handles = nil;
         int error = ashell_encode_exact_process_grant(slots, count, directory, &metadata, &handles);
         if (error) return error;
         NSFileHandle *heldImage = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
-        NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
         NSUUID *request = NSUUID.UUID;
         BrokerRemoteChild *child = [BrokerRemoteChild new];
         child.broker = broker;
         child.token = request.UUIDString;
         __block int result = EPIPE;
-        [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                          continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO
-                                 reply:^(int code, NSFileHandle *output, NSFileHandle *errors) {
+        void (^prepared)(int, NSFileHandle *, NSFileHandle *) = ^(int code, NSFileHandle *output, NSFileHandle *errors) {
             result = code ?: (output ? 0 : EPROTO);
             child.output = output;
             child.errors = errors;
-        }];
+        };
+        if (spawn) {
+            [broker prepareIndexedSpawnChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
+                                            cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+        } else {
+            NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
+            [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
+                              continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+        }
         // Release sender duplicates before commit, so they cannot keep a pipe alive.
         for (NSFileHandle *handle in handles) [handle closeFile];
         if (result) return result;
-        // A lost identity reply must not turn a committed fork into a failure.
+        // A lost identity reply must not turn a committed child into a failure.
         // Fetch the reserved ID before allowing the parked child to run.
         __block int childPID = -EPIPE;
         [broker reservedChildProcessIDV1:request reply:^(int value) { childPID = value; }];
