@@ -19,6 +19,7 @@ printf 'framework fixture\n' >"$cache/NvimCommand.framework/NvimCommand"
 # The same opening that file(1) classifies as a Python script in doc/if_pyth.txt.
 printf '#!/usr/bin/env python3\nimport vim\nprint(vim.current.buffer)\n' \
   >"$cache/neovim-0.12.6/runtime/doc/if_pyth.txt"
+printf "%s\n" "*pane-help-test* Check that :help can find the packaged topic." >"$cache/neovim-0.12.6/runtime/doc/pane.txt"
 printf 'license\n' >"$cache/neovim-0.12.6/LICENSE.txt"
 printf 'copyright\n' >"$cache/luajit-fbb36bb6bfa88716a47c58bcf9ce9f2ef752abac/COPYRIGHT"
 printf '<html></html>\n' >"$cache/deps/build/src/lpeg/lpeg.html"
@@ -57,6 +58,10 @@ while IFS= read -r -d '' path; do
 done < <(find "$output/Frameworks" -type f -print0)
 if ! cmp -s "$cache/neovim-0.12.6/runtime/doc/if_pyth.txt" "$output/nvim/doc/if_pyth.txt"; then
   printf 'Runtime is missing from %s\n' "nvim" >&2
+  status=1
+fi
+if ! grep -q "^pane-help-test[[:space:]]pane.txt[[:space:]]" "$output/nvim/doc/tags"; then
+  printf "Packaged Neovim help index is missing the test topic\n" >&2
   status=1
 fi
 exit "$status"
