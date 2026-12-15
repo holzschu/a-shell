@@ -116,3 +116,11 @@ check_graph() {
   [[ $output = *'incomplete Xcode graph for ShellWorkerJ'* ]]
   cmp "$project/missing-dependency.pbxproj" "$pbxproj"
 }
+
+@test "an explicit count repairs a negative worker count in Full" {
+  plutil -replace ShellWorkerCount -integer -1 "$project/a-Shell/Info.plist"
+  run sh "$project/ShellWorkers/generate-targets.sh" 4
+  [ "$status" -eq 0 ]
+  [ "$(plutil -extract ShellWorkerCount raw -o - "$project/a-Shell/Info.plist")" -eq 4 ]
+  check_graph 4
+}

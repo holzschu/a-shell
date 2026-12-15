@@ -136,9 +136,19 @@ END {
 }' "$input" > "$tmp/$prefix"
 input=$tmp/$prefix
 done
+# Preserve key order in the checked-in XML. Validate both staged counts
+# before updating either app or the project.
 for info in "$INFO" a-Shell/Info.plist; do
-	sed -E "/ShellWorkerCount/{n;s/<integer>[0-9]+</<integer>$count</;}" "$info" > "$tmp/info"
-	if ! cmp -s "$tmp/info" "$info"; then cat "$tmp/info" > "$info"; echo "info: ShellWorkerCount = $count"; fi
+	staged="$tmp/${info##*/}"
+	sed -E "/ShellWorkerCount/{n;s/<integer>-?[0-9]+</<integer>$count</;}" "$info" > "$staged"
+	if [ "$(plutil -extract ShellWorkerCount raw -expect integer -o - "$staged")" != "$count" ]; then
+		echo "Cannot set ShellWorkerCount in $info" >&2
+		exit 1
+	fi
+done
+for info in "$INFO" a-Shell/Info.plist; do
+	staged="$tmp/${info##*/}"
+	if ! cmp -s "$staged" "$info"; then cat "$staged" > "$info"; echo "info: ShellWorkerCount = $count"; fi
 done
 if cmp -s "$input" "$PROJECT"; then echo "project: $count workers, no change"
 else cat "$input" > "$PROJECT"; echo "project: now $count workers"; fi
