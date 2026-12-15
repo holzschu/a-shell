@@ -35,11 +35,8 @@ case ${1:-} in
             printf "Expected committed SDK inputs in %s\n" "$sdk" >&2
             exit 2
         fi
-        pin=9beee59d375b5adbdab712454e615324cb5c5ffa
-        if [ "$(cat "$sdk/process-overlay-version")" != "$pin" ]; then
-            printf 'Expected process overlay %s\n' "$pin" >&2
-            exit 2
-        fi
+        sdk_commit=$(git -C "$COMMANDS" rev-parse --verify HEAD)
+        pin=$(git -C "$COMMANDS" show "$sdk_commit:rust-pkg/process-overlay-version")
         git -C "$ASHELL_SOURCE" cat-file -e "$pin:wasm-process"
         if ! grep -Eq '^34\.0$' "$WASI_SDK_PATH/VERSION"; then
             printf 'Expected WASI SDK 34.0\n' >&2
@@ -47,15 +44,16 @@ case ${1:-} in
         fi
         root=$(new_dir "$2") || exit
         bash "$sdk/build-fork.sh" "$root/probe.wasm" "$here/probe.c"
+        git -C "$COMMANDS" diff --quiet "$sdk_commit" -- rust-pkg
         wasm-tools validate "$root/probe.wasm"
         chmod 700 "$root/probe.wasm"
         cp "$WASI_SDK_PATH/VERSION" "$root/wasi-sdk-version"
         cp "$here/matrix.sh" "$here/redirects.sh" "$root"
         (
             cd "$root"
-            git -C "$COMMANDS" rev-parse HEAD > sdk-commit
+            printf '%s\n' "$sdk_commit" > sdk-commit
             printf '%s\n' "$pin" > overlay-commit
-            shasum -a 256 matrix.sh redirects.sh probe.wasm > SHA256SUMS
+            shasum -a 256 matrix.sh redirects.sh probe.wasm sdk-commit overlay-commit wasi-sdk-version > SHA256SUMS
         )
         printf '%s\n' 'BUILD pass probe.wasm'
         exit 0
@@ -82,14 +80,21 @@ case ${1:-} in
     *) usage ;;
 esac
 
-printf 'posix-matrix-v1\t%s\t%s\n' "$lane" "$engine" > "$root/matrix.tsv"
+printf 'posix-matrix-v2\t%s\t%s\n' "$lane" "$engine" > "$root/matrix.tsv"
 failures=0
 count=0
 
 record() {
     printf '%s\n' "$rc" > "$case_dir/status"
     verdict=fail
-    if [ "$rc" -eq 0 ] && [ -f "$case_dir/stdout" ] && [ -f "$case_dir/stderr" ] && [ ! -s "$case_dir/stderr" ]; then
+    reason='invalid stdout'
+    if [ "$rc" -ne "$expected_rc" ]; then
+        reason="expected exit $expected_rc, received $rc"
+    elif [ ! -f "$case_dir/stdout" ] || [ ! -f "$case_dir/stderr" ]; then
+        reason='missing stdout or stderr receipt'
+    elif [ -s "$case_dir/stderr" ]; then
+        reason='unexpected stderr'
+    else
         case $label in
             bench-*)
                 if awk -v method="$method" -v lane="$lane" -v label="$label" '
@@ -110,24 +115,29 @@ record() {
                 ;;
             *)
                 printf 'ok %s\n' "$marker" > "$case_dir/expected"
-                if diff "$case_dir/expected" "$case_dir/stdout" >/dev/null; then verdict=pass; fi
+                if diff "$case_dir/expected" "$case_dir/stdout" > "$case_dir/stdout.diff"; then verdict=pass; fi
                 ;;
         esac
     fi
     printf '%s\t%s\t%s\n' "$label" "$verdict" "$rc" >> "$root/matrix.tsv"
     printf '%s\t%s\t%s\n' "$label" "$verdict" "$rc"
     count=$((count + 1))
-    if [ "$verdict" = fail ]; then failures=$((failures + 1)); fi
+    if [ "$verdict" = fail ]; then
+        printf '%s: %s (%s)\n' "$label" "$reason" "$case_dir" >&2
+        failures=$((failures + 1))
+    fi
 }
 
-for label in native-pipe spawn-path fork-exec errors descriptors modes signal bench-spawn bench-fork bash zsh; do
+for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors modes signal bench-spawn bench-fork bash zsh; do
     case_dir=$root/$label
     mkdir "$case_dir" "$case_dir/work"
     cd "$case_dir/work"
     rc=0
+    expected_rc=0
     marker=$label
     method=
     case $label in
+        runtime-exit) expected_rc=23 ;;
         bench-spawn) method=spawn ;;
         bench-fork) method=fork-exec ;;
     esac
@@ -162,4 +172,4 @@ done
 
 printf 'complete\t%s\t%s\n' "$count" "$failures" > "$root/result"
 printf 'complete\t%s\t%s\n' "$count" "$failures"
-[ "$count" -eq 11 ] && [ "$failures" -eq 0 ]
+[ "$count" -eq 12 ] && [ "$failures" -eq 0 ]

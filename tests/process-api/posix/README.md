@@ -12,13 +12,13 @@ sh tests/process-api/posix/matrix.sh host ./posix-host
 
 ## Full and Mini
 
-Set `COMMANDS` to an absolute path to the committed a-Shell-commands SDK checkout containing `rust-pkg/build-fork.sh`, the shared WASI environment, and the permission shims. Set `ASHELL_SOURCE` to the checkout containing process overlay `9beee59d375b5adbdab712454e615324cb5c5ffa` and `WASI_SDK_PATH` to WASI SDK 34.0. Have Binaryen 133, `wasm-tools`, and the SDK builder's pinned Rust toolchain available. The final indexed link uses the SDK's own build script.
+Set `COMMANDS` to an absolute path to the committed a-Shell-commands SDK checkout containing `rust-pkg/build-fork.sh`, the shared WASI environment, and the permission shims. Set `ASHELL_SOURCE` to the a-Shell checkout containing the commit named by the SDK's `rust-pkg/process-overlay-version` and `WASI_SDK_PATH` to WASI SDK 34.0. Have Binaryen 133, `wasm-tools`, and the SDK builder's pinned Rust toolchain available. The final indexed link uses the SDK's own build script.
 
 ```sh
 sh tests/process-api/posix/matrix.sh build ./posix-inputs
 ```
 
-Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants.
+Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests and the generated `SHA256SUMS`, which also covers the SDK and overlay commit receipts. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants.
 
 ```sh
 dash posix-inputs/matrix.sh guest Full wasmkit posix-inputs posix-full-wasmkit
@@ -29,7 +29,7 @@ Run each app with its own variant argument. To measure the WebView engine as wel
 
 ## Receipts
 
-Each case gets separate `stdout`, `stderr`, and `status` files, plus a working subdirectory for synthetic files. `matrix.tsv` starts with `posix-matrix-v1<TAB>variant<TAB>engine` and appends `case<TAB>pass|fail<TAB>status`. Accept a run only with all 11 distinct expected rows below, empty stderr for every case, and `result` equal to `complete<TAB>11<TAB>0`. The script requires the case-specific stdout marker or the benchmark's numeric receipt before recording a pass. Missing shell images are failures with status 127. A watchdog kill leaves an incomplete run, even if earlier cases passed. Use fresh directories for retries so existing receipts cannot pass a new invocation.
+Each case gets separate `stdout`, `stderr`, and `status` files, plus a working subdirectory for synthetic files. `matrix.tsv` starts with `posix-matrix-v2<TAB>variant<TAB>engine` and appends `case<TAB>pass|fail<TAB>status`. Accept a run only with all 12 distinct expected rows below, empty stderr for every case, and `result` equal to `complete<TAB>12<TAB>0`. Expect status 23 for `runtime-exit` and 0 for each other passing case. The script requires the case-specific stdout marker or the benchmark's numeric receipt before recording a pass. On failure it prints the assertion category and its receipt directory. Missing shell images are failures with status 127. A watchdog kill leaves an incomplete run, even if earlier cases passed. Use fresh directories for retries so existing receipts cannot pass a new invocation.
 
 ## Capability matrix
 
@@ -37,6 +37,7 @@ Each case gets separate `stdout`, `stderr`, and `status` files, plus a working s
 
 | Case | Capability | macOS control | Guest at the pinned overlay |
 | --- | --- | --- | --- |
+| `runtime-exit` | Exact marker and deliberate exit 23 through the selected launch command | Supported | Partial. Qualifies status transport for this indexed probe. |
 | `native-pipe` | `posix_spawnp` of native `echo`, adddup2/addclose, exact pipe bytes and EOF, exit 0 | Supported | Partial. Native command lookup and streaming exercised when run in app. |
 | `spawn-path` | Absolute Wasm image and PATH image, exact argv including an empty argument, explicit env, inherited cwd, exit 37 | Supported | Partial. Both paths are compiled into the guest check. |
 | `fork-exec` | Fork, failed exec, successful exec with child cwd and env, same PID reaped once, exact pipe bytes and EOF | Supported | Partial. Needs indexed continuation and image replacement on the app worker. |
@@ -60,4 +61,4 @@ The two benchmark processes each touch 8 MiB of parent memory before starting th
 - [WASI testsuite](https://github.com/WebAssembly/wasi-testsuite) is Apache-2.0. The WASI interfaces are useful as engine controls. The app-specific public libc and shell behaviors here require a-Shell process imports and worker admission.
 - [GNU coreutils](https://github.com/coreutils/coreutils/blob/master/COPYING) is GPLv3+. Its suite assumes a GNU utility installation and supporting tools. The focused shell rows use the app's own commands and carry no GNU suite files.
 
-CI can run the host command on a stock macOS runner and retain the receipt directory under `if: always()`. The existing app build workflow packages Simulator artifacts but has no step that boots both products and drives their Wasm terminal commands. The app CI owner can attach a downstream lane to the Full and Mini Simulator artifacts for the exact candidate SHA, provision the pinned guest images once, stage them in both disposable apps, and drive the guest command with a per-run deadline. Gate that lane on the two complete matrices and upload partial receipts on failure. Physical iPhone measurements additionally need an authorized signed device lane and worker metrics.
+The [POSIX host workflow](../../../.github/workflows/posix-host.yml) runs the host command on macOS for every pull request, fails on a regression, and uploads receipts even on failure. The host job exercises native macOS libc and shell binaries. For the app row, `wasmkit` dispatches through WasmKitCommand in both variants. `wasm` dispatches to the scene's WebView and is unavailable inside an extension. The indexed probe requires the process imports and worker composition of the app being tested. The `runtime-exit` case detects a runtime that prints the probe's marker but drops its nonzero exit status. The existing app build workflow packages Simulator artifacts but has no step that boots both products and drives their Wasm terminal commands. The app CI owner can attach a downstream lane to the Full and Mini Simulator artifacts for the exact candidate SHA, provision the pinned guest images once, stage them in both disposable apps, and drive the guest command with a per-run deadline. Gate that lane on the two complete matrices and upload partial receipts on failure. Physical iPhone measurements additionally need an authorized signed device lane and worker metrics.

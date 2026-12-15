@@ -310,6 +310,10 @@ int main(int argc, char **argv)
 {
     CHECK(argc >= 2);
     const char *mode = argv[1];
+    if (strcmp(mode, "runtime-exit") == 0) {
+        puts("ok runtime-exit");
+        return 23;
+    }
     if (strcmp(mode, "bench-child") == 0) return 42;
     if (strcmp(mode, "fd-child") == 0) {
         for (int fd = 3; fd <= 8; ++fd) CHECK(fcntl(fd, F_GETFD) >= 0);
