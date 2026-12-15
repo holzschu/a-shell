@@ -268,14 +268,26 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
-    return submit_indexed_child(spawnBroker, NO, nil, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+    return submit_indexed_child(spawnBroker, NO, nil, argv, cwd, envp, slots, count, directory, image, continuation, NULL, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_spawn(
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, void **job, int *pid) {
-    return submit_indexed_child(spawnBroker, YES, nil, argv, cwd, envp, slots, count, directory, image, -1, job, pid);
+    return submit_indexed_child(spawnBroker, YES, nil, argv, cwd, envp, slots, count, directory, image, -1, NULL, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_spawn_with_setup(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, const uint32_t setup[6], void **job, int *pid) {
+    if (!setup) {
+        if (job) *job = NULL;
+        if (pid) *pid = 0;
+        return EINVAL;
+    }
+    return submit_indexed_child(spawnBroker, YES, nil, argv, cwd, envp, slots, count, directory, image, -1, setup, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_wasi_spawn_stock(

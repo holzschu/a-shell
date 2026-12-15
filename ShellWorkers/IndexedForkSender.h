@@ -17,7 +17,7 @@
 static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NSString *stock,
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
-        int image, int continuation, void **job, int *pid) {
+        int image, int continuation, const uint32_t *setup, void **job, int *pid) {
     if (job) *job = NULL;
     if (pid) *pid = 0;
     if (!job || !pid || !argv || !argv[0] || (!stock && (!argv[1] || !cwd || cwd[0] != '/'))) return EINVAL;
@@ -59,7 +59,11 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NS
                                        handles:handles env:environment reply:prepared];
         } else {
             NSFileHandle *heldImage = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
-            if (spawn) {
+            if (setup) {
+                NSData *words = [NSData dataWithBytes:setup length:AShellSpawnSetupWords * sizeof(*setup)];
+                [broker prepareIndexedSpawnChildWithSetupV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
+                                                       setup:words cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+            } else if (spawn) {
                 [broker prepareIndexedSpawnChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
                                                 cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
             } else {
@@ -129,7 +133,7 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
             if (flags < 0) return errno;
             if ((flags & O_ACCMODE) == (i == 0 ? O_WRONLY : O_RDONLY)) return EBADF;
         }
-        return submit_indexed_child(broker, NO, name, argv, NULL, envp, slots, 3, cwd, -1, -1, job, pid);
+        return submit_indexed_child(broker, NO, name, argv, NULL, envp, slots, 3, cwd, -1, -1, NULL, job, pid);
     }
 }
 
@@ -137,7 +141,7 @@ __attribute__((used, visibility("default"))) int ashell_wasi_reap_stock(void *jo
     return reap_indexed_fork(job, status);
 }
 
-__attribute__((used, visibility("default"))) int ashell_wasi_signal_stock(void *job, int signal) {
+static int signal_indexed_child(void *job, int signal) {
     if (!job) return EINVAL;
     BrokerRemoteChild *child = (__bridge BrokerRemoteChild *)job;
     // A scene command calls the local broker, which forwards signals
@@ -150,6 +154,14 @@ __attribute__((used, visibility("default"))) int ashell_wasi_signal_stock(void *
     }];
     if (dispatch_semaphore_wait(replied, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) return EPIPE;
     return result;
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_signal_indexed_fork(void *job, int signal) {
+    return signal_indexed_child(job, signal);
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_signal_stock(void *job, int signal) {
+    return signal_indexed_child(job, signal);
 }
 
 __attribute__((used, visibility("default"))) void ashell_wasi_release_stock(void *job) {

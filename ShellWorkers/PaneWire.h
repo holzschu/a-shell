@@ -65,7 +65,11 @@ enum {
     AShellProcessSetPGID, AShellProcessGetSID, AShellProcessSetSID,
     // Operation 6 is reserved for signaling.
     AShellProcessUmask = 7,
+    AShellProcessSpawnSignalState = 11,
 };
+// Same-bundle setup words: group kind, pgid, mask low/high, ignored low/high.
+enum { AShellSpawnInheritGroup, AShellSpawnSetGroup, AShellSpawnNewSession };
+enum { AShellSpawnSetupWords = 6 };
 enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 
 // A worker asks its owning host to allocate another isolated process.
@@ -78,6 +82,7 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareIndexedSpawnChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
+- (void)prepareIndexedSpawnChildWithSetupV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image setup:(NSData *)setup cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareNativeSpawnChildV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)commitChildV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)childAdmissionV1:(NSUUID *)request reply:(void (^)(int, int))reply;
@@ -117,11 +122,15 @@ static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void)
     [wire setClasses:file forSelector:indexed argumentIndex:4 ofReply:NO];
     [wire setClasses:file forSelector:indexed argumentIndex:5 ofReply:NO];
     SEL spawn = @selector(prepareIndexedSpawnChildV1:arguments:descriptors:handles:image:cwd:env:cols:rows:tty:separateStderr:reply:);
-    if (protocol_getMethodDescription(@protocol(AShellSpawnBrokerWire), spawn, YES, YES).name) {
-        [wire setClasses:strings forSelector:spawn argumentIndex:1 ofReply:NO];
-        [wire setClasses:strings forSelector:spawn argumentIndex:6 ofReply:NO];
-        [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:spawn argumentIndex:3 ofReply:NO];
-        [wire setClasses:file forSelector:spawn argumentIndex:4 ofReply:NO];
+    SEL spawnWithSetup = @selector(prepareIndexedSpawnChildWithSetupV1:arguments:descriptors:handles:image:setup:cwd:env:cols:rows:tty:separateStderr:reply:);
+    const SEL spawnSelectors[] = {spawn, spawnWithSetup};
+    for (unsigned i = 0; i < 2; i++) {
+        SEL selector = spawnSelectors[i];
+        if (!protocol_getMethodDescription(@protocol(AShellSpawnBrokerWire), selector, YES, YES).name) continue;
+        [wire setClasses:strings forSelector:selector argumentIndex:1 ofReply:NO];
+        [wire setClasses:strings forSelector:selector argumentIndex:6 + i ofReply:NO];
+        [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:selector argumentIndex:3 ofReply:NO];
+        [wire setClasses:file forSelector:selector argumentIndex:4 ofReply:NO];
     }
     SEL native = @selector(prepareNativeSpawnChildV1:command:arguments:descriptors:handles:env:reply:);
     if (protocol_getMethodDescription(@protocol(AShellSpawnBrokerWire), native, YES, YES).name) {
