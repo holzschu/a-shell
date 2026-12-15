@@ -9,8 +9,8 @@
       "sha256": "329e8317cf9bee8e138da5d032330a7a1bd2473cf44c9c083cb2f0636abb8b80"
     },
     "ios_system": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/ios_system.xcframework.zip",
-      "sha256": "e953f5f5dffabc22a4a591b27bbd8e0628ca71cff310d6a53396cc94775a6285"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/ios_system-c9599f0.xcframework.zip",
+      "sha256": "c733481f6fed43d2159b82f7ea10bb217afda803ec434d6a5f0b97104e2cb5f3"
     },
     "awk": {
       "url": "https://github.com/demrom/ios_system/releases/download/ios-system-preview-2c560334ecca/awk.xcframework.zip",
