@@ -245,6 +245,12 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
                 if (commandTTY(AShellTTYGetAttributes, 0, NULL) != -EFAULT ||
                     commandTTY(AShellTTYSetAttributes, 12345, &attrs) != -EINVAL ||
                     commandTTY(-1, 0, &attrs) != -EINVAL) return 104;
+                struct termios unsupported = attrs;
+                unsupported.c_cc[VINTR] = 7;
+                unsupported.c_lflag |= ECHO;
+                assert(commandTTY(AShellTTYSetAttributes, TCSANOW, &unsupported) == -ENOTSUP);
+                assert(!commandTTY(AShellTTYGetAttributes, 0, &unsupported));
+                assert(unsupported.c_cc[VINTR] == attrs.c_cc[VINTR] && unsupported.c_lflag == attrs.c_lflag);
                 attrs.c_lflag |= ECHO;
                 if (commandTTY(AShellTTYSetAttributes, TCSANOW, &attrs) || control(output, AShellTTYGetAttributes, 0, &attrs) ||
                     !(attrs.c_lflag & ECHO)) return 105;
