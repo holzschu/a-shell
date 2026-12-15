@@ -201,6 +201,38 @@ grep -Fq -- '--retry-max-time 210' "$fixture/curl.calls"
 grep -Fq -- '--max-time 90' "$fixture/curl.calls"
 [[ $(grep -cF 'Archive 15063107116.zip: download failed (curl exit 28, HTTP 200)' "$fixture/summary") == 1 ]]
 grep -Fq -- 'required by `Vendor/First.xcframework`, `Vendor/Second.xcframework`' "$fixture/summary"
+
+# A gateway failure can be recovered from the same GitHub artifact.
+cat > "$fixture/bin/curl" <<'CURL'
+#!/bin/sh
+printf '%s' "${HTTP_STATUS:-500}"
+exit 22
+CURL
+cat > "$fixture/bin/gh" <<'GH'
+#!/bin/sh
+case "$*" in
+  *repos/example/source/actions/artifacts/15063107116/zip) cat "$ARTIFACT" ;;
+  *) exit 1 ;;
+esac
+GH
+chmod +x "$fixture/bin/gh"
+# A missing artifact must still fail even if the API would return a valid ZIP.
+status=0
+HTTP_STATUS=404 PATH="$fixture/bin:$PATH" ARTIFACT="$fixture/fork.zip" prepare > "$fixture/missing.log" 2>&1 || status=$?
+[[ $status == 1 ]]
+grep -Fq 'HTTP 404' "$fixture/missing.log"
+test ! -e "$cache/$fork.zip"
+
+# A different ZIP must fail verification before it can enter the cache.
+status=0
+PATH="$fixture/bin:$PATH" ARTIFACT="$fixture/neovim-runtime.zip" prepare > "$fixture/bad-zip.log" 2>&1 || status=$?
+[[ $status == 1 ]]
+grep -Fq 'download SHA-256 mismatch' "$fixture/bad-zip.log"
+test ! -e "$cache/$fork.zip"
+
+PATH="$fixture/bin:$PATH" ARTIFACT="$fixture/fork.zip" prepare
+cmp "$fixture/fork.zip" "$cache/$fork.zip"
+grep -Fqx 'simulator library' "$fixture/Resources/Library/lib/receipt.txt"
 mv "$fixture/good-manifest.json" "$fixture/manifest.json"
 
 # Package the same interpreter and extension under two load identities.
