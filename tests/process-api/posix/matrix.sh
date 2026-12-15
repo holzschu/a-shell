@@ -132,6 +132,7 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
     case_dir=$root/$label
     mkdir "$case_dir" "$case_dir/work"
     cd "$case_dir/work"
+    if [ "$lane" != host ]; then mkdir bin; fi
     rc=0
     expected_rc=0
     marker=$label
@@ -152,7 +153,13 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
                 env -i PATH=/usr/bin:/bin LC_ALL=C HOME="$case_dir" "/bin/$label" "$@" "$redirects" \
                     >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
             elif [ -f "$input/$label.wasm" ]; then
-                BASH_ENV='' ENV='' ZDOTDIR="$case_dir/work" "$engine" "$input/$label.wasm" "$@" "$redirects" >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
+                cp "$redirects" bin/redirects.sh >"$case_dir/stdout" 2>"$case_dir/stderr" &&
+                    chmod 600 bin/redirects.sh >>"$case_dir/stdout" 2>>"$case_dir/stderr" ||
+                    rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    BASH_ENV='' ENV='' ZDOTDIR=/ "$engine" "$input/$label.wasm" "$@" /bin/redirects.sh \
+                        >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
+                fi
             else
                 printf 'Missing %s.wasm fixture\n' "$label" >"$case_dir/stderr"
                 : >"$case_dir/stdout"
@@ -163,7 +170,13 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
             if [ "$lane" = host ]; then
                 env -i PATH=/usr/bin:/bin LC_ALL=C "$probe" "$label" "$probe" >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
             else
-                "$engine" "$probe" "$label" "$probe" >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
+                cp "$probe" bin/probe.wasm >"$case_dir/stdout" 2>"$case_dir/stderr" &&
+                    chmod 700 bin/probe.wasm >>"$case_dir/stdout" 2>>"$case_dir/stderr" ||
+                    rc=$?
+                if [ "$rc" -eq 0 ]; then
+                    "$engine" "$probe" "$label" /bin/probe.wasm \
+                        >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
+                fi
             fi
             ;;
     esac

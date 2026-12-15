@@ -18,7 +18,7 @@ Set `COMMANDS` to an absolute path to the committed a-Shell-commands SDK checkou
 sh tests/process-api/posix/matrix.sh build ./posix-inputs
 ```
 
-Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests and the generated `SHA256SUMS`, which also covers the SDK and overlay commit receipts. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants.
+Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests and the generated `SHA256SUMS`, which also covers the SDK and overlay commit receipts. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants. Each guest case starts from its own working directory. The launcher gets the external input path. C children use a staged executable at guest path `/bin/probe.wasm` and the shell cases read `/bin/redirects.sh` within the same scene preopen.
 
 ```sh
 dash posix-inputs/matrix.sh guest Full wasmkit posix-inputs posix-full-wasmkit
@@ -39,11 +39,11 @@ Each case gets separate `stdout`, `stderr`, and `status` files, plus a working s
 | --- | --- | --- | --- |
 | `runtime-exit` | Exact marker and deliberate exit 23 through the selected launch command | Supported | Partial. Qualifies status transport for this indexed probe. |
 | `native-pipe` | `posix_spawnp` of native `echo`, adddup2/addclose, exact pipe bytes and EOF, exit 0 | Supported | Partial. Native command lookup and streaming exercised when run in app. |
-| `spawn-path` | Absolute Wasm image and PATH image, exact argv including an empty argument, explicit env, inherited cwd, exit 37 | Supported | Partial. Both paths are compiled into the guest check. |
+| `spawn-path` | Absolute Wasm image and PATH image, exact argv including an empty argument, explicit env with empty and embedded-equals values, inherited cwd, exit 37 | Supported | Partial. Both paths are compiled into the guest check. |
 | `fork-exec` | Fork, failed exec, successful exec with child cwd and env, same PID reaped once, exact pipe bytes and EOF | Supported | Partial. Needs indexed continuation and image replacement on the app worker. |
 | `errors` | Missing image and command, bad FD, missing file, no child left to reap | Supported | Partial. Requires synchronous ENOENT on this target and ECHILD after cleanup. |
 | `descriptors` | FDs 3–9, parent traversal with FD 4 replaced, `openat`, shared offset, child inheritance and CLOEXEC | Supported | Partial. Checks spawn inheritance. The separate fork/exec case covers inherited stdout. |
-| `modes` | `umask`, file creation, chmod/fchmod and stat/lstat/fstat/fstatat | Supported | Partial. Uses SDK chmod/fchmod shims. Owner changes and account lookup are outside these checks. |
+| `modes` | `umask` inheritance and isolation, file creation and ownership, real/effective UID/GID, chmod/fchmod and stat/lstat/fstat/fstatat | Supported | Partial. Uses SDK chmod/fchmod shims. Owner changes and account lookup are outside these checks. |
 | `signal` | Ready child, WNOHANG, kill(0), SIGTERM after SETSIGDEF, signaled wait status and EOF | Supported | Partial. This checks one child termination path. Broader signal/stop/continue behavior needs its dedicated tests. |
 | `bench-spawn` | 100 sequential launch/exit/reap cycles, monotonic timing and one FD reuse check | Supported | Partial. No guest or worker RSS in the receipt. |
 | `bench-fork` | Same payload, count, parent allocation and checks using fork plus exec | Supported | Partial. No guest or worker RSS in the receipt. |

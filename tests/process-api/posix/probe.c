@@ -4,6 +4,7 @@
 #define _POSIX_C_SOURCE 200809L
 #include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
 #include <signal.h>
 #include <spawn.h>
 #include <stdio.h>
@@ -33,6 +34,8 @@
 } while (0)
 
 static char *empty_env[] = { NULL };
+static char *fixture_env[] = { "POSIX_FIXTURE=child", "POSIX_EMPTY=", "POSIX_EQUALS=one=two=",
+                               NULL };
 
 static void read_exact(int fd, const char *expected)
 {
@@ -106,9 +109,8 @@ static void spawn_path(const char *image)
     write_witness("witness");
     pid_t pid;
     char *args[] = { "fixture argv zero", "status-child", "", "two words; $HOME", NULL };
-    char *env[] = { "POSIX_FIXTURE=child", NULL };
     CHECK(setenv("POSIX_PARENT_ONLY", "parent", 1) == 0);
-    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, args, env));
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, args, fixture_env));
     expect_exit(pid, 37);
 
     char *directory = strdup(image);
@@ -116,7 +118,7 @@ static void spawn_path(const char *image)
     char *name = strrchr(directory, '/');
     *name++ = '\0';
     CHECK(setenv("PATH", directory, 1) == 0);
-    SPAWN_CHECK(posix_spawnp(&pid, name, NULL, NULL, args, env));
+    SPAWN_CHECK(posix_spawnp(&pid, name, NULL, NULL, args, fixture_env));
     free(directory);
     expect_exit(pid, 37);
     CHECK(strcmp(getenv("POSIX_PARENT_ONLY"), "parent") == 0);
@@ -145,11 +147,10 @@ static void fork_exec(const char *image)
         CHECK(dup2(fds[1], STDOUT_FILENO) == STDOUT_FILENO && close(fds[1]) == 0);
         CHECK(chdir("sub") == 0);
         char *args[] = { "fixture argv zero", "cwd-child", "", "two words; $HOME", NULL };
-        char *env[] = { "POSIX_FIXTURE=child", NULL };
-        execve("./missing-image", args, env);
+        execve("./missing-image", args, fixture_env);
         CHECK(errno == ENOENT);
         CHECK(write(STDOUT_FILENO, "E", 1) == 1);
-        execve(image, args, env);
+        execve(image, args, fixture_env);
         CHECK(0 && "execve returned");
     }
     CHECK(close(fds[1]) == 0);
@@ -205,18 +206,53 @@ static void descriptors(const char *image)
     CHECK(unlink("sub/data") == 0 && rmdir("sub") == 0);
 }
 
-static void modes(void)
+enum { identity_size = 96 };
+
+static void read_identity(char identity[identity_size])
+{
+    uid_t uid = getuid(), euid = geteuid();
+    gid_t gid = getgid(), egid = getegid();
+    CHECK(uid != (uid_t)-1 && euid != (uid_t)-1);
+    CHECK(gid != (gid_t)-1 && egid != (gid_t)-1);
+    int length = snprintf(identity, identity_size, "%ju:%ju:%ju:%ju",
+                          (uintmax_t)uid, (uintmax_t)euid, (uintmax_t)gid, (uintmax_t)egid);
+    CHECK(length > 0 && length < identity_size);
+}
+
+static void check_owner(int fd, const char *path, mode_t mode)
+{
+    struct stat by_path, by_fd, dir;
+    CHECK(stat(".", &dir) == 0);
+    CHECK(stat(path, &by_path) == 0 && fstat(fd, &by_fd) == 0);
+    CHECK(by_path.st_uid == by_fd.st_uid && by_fd.st_uid == geteuid());
+    /* A new file may take its group from the containing directory. */
+    CHECK(by_path.st_gid == by_fd.st_gid);
+    CHECK(by_fd.st_gid == getegid() || by_fd.st_gid == dir.st_gid);
+    CHECK((by_path.st_mode & 0777) == mode && (by_fd.st_mode & 0777) == mode);
+}
+
+static void modes(const char *image)
 {
     struct stat info;
     mode_t previous = umask(027);
-    CHECK(umask(027) == 027);
+    CHECK(previous != (mode_t)-1 && umask(027) == 027);
     int fd = open("mode", O_CREAT | O_EXCL | O_RDWR, 0666);
-    CHECK(fd >= 0 && fstat(fd, &info) == 0 && (info.st_mode & 0777) == 0640);
+    CHECK(fd >= 0);
+    check_owner(fd, "mode", 0640);
     CHECK(fchmod(fd, 0604) == 0 && stat("mode", &info) == 0 && (info.st_mode & 0777) == 0604);
     CHECK(chmod("mode", 0740) == 0 && fstat(fd, &info) == 0 && (info.st_mode & 0777) == 0740);
     CHECK(lstat("mode", &info) == 0 && S_ISREG(info.st_mode));
     CHECK(fstatat(AT_FDCWD, "mode", &info, 0) == 0 && (info.st_mode & 0777) == 0740);
     CHECK(close(fd) == 0 && unlink("mode") == 0);
+
+    char identity[identity_size];
+    read_identity(identity);
+    pid_t pid;
+    char *args[] = { "modes image", "modes-child", identity, NULL };
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, args, empty_env));
+    expect_exit(pid, 43);
+    CHECK(stat("child-mode", &info) == 0 && (info.st_mode & 0777) == 0640);
+    CHECK(unlink("child-mode") == 0);
     CHECK(umask(previous) == 027);
 }
 
@@ -315,6 +351,17 @@ int main(int argc, char **argv)
         return 23;
     }
     if (strcmp(mode, "bench-child") == 0) return 42;
+    if (strcmp(mode, "modes-child") == 0) {
+        char identity[identity_size];
+        read_identity(identity);
+        CHECK(argc == 3 && strcmp(argv[2], identity) == 0);
+        int fd = open("child-mode", O_CREAT | O_EXCL | O_RDWR, 0666);
+        CHECK(fd >= 0);
+        check_owner(fd, "child-mode", 0640);
+        CHECK(close(fd) == 0);
+        CHECK(umask(077) == 027);
+        return 43;
+    }
     if (strcmp(mode, "fd-child") == 0) {
         for (int fd = 3; fd <= 8; ++fd) CHECK(fcntl(fd, F_GETFD) >= 0);
         CHECK(fcntl(9, F_GETFD) == -1 && errno == EBADF);
@@ -331,6 +378,10 @@ int main(int argc, char **argv)
         CHECK(strcmp(argv[2], "") == 0 && strcmp(argv[3], "two words; $HOME") == 0);
         const char *env = getenv("POSIX_FIXTURE");
         CHECK(env && strcmp(env, "child") == 0 && !getenv("POSIX_PARENT_ONLY"));
+        const char *empty = getenv("POSIX_EMPTY");
+        const char *equals = getenv("POSIX_EQUALS");
+        CHECK(empty && *empty == '\0');
+        CHECK(equals && strcmp(equals, "one=two=") == 0);
         read_witness();
         if (strcmp(mode, "cwd-child") == 0) {
             char cwd[4096];
@@ -348,7 +399,7 @@ int main(int argc, char **argv)
     else if (strcmp(mode, "fork-exec") == 0) fork_exec(image);
     else if (strcmp(mode, "errors") == 0) errors();
     else if (strcmp(mode, "descriptors") == 0) descriptors(image);
-    else if (strcmp(mode, "modes") == 0) modes();
+    else if (strcmp(mode, "modes") == 0) modes(image);
     else if (strcmp(mode, "signal") == 0) signal_child(image);
     else if (strcmp(mode, "bench-spawn") == 0) benchmark(image, 0);
     else if (strcmp(mode, "bench-fork") == 0) benchmark(image, 1);
