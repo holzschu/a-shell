@@ -81,3 +81,7 @@ In a disposable test app with `wasm-aot` enabled, run `dash aot-dash-fork.sh` in
 ## Direct indexed Wasm spawn
 
 Build the fixture with `wasm-tools parse tests/process-api/indexed-spawn.wat -o indexed-spawn.wasm`. Run `check-broker-simulator.sh ... --indexed-spawn COMMAND_FRAMEWORK indexed-spawn.wasm` with the same spawn-capable WasmKitCommand framework on both rows. The candidate must launch the unlinked held image without a checkpoint, preserve literal arguments, read from the exact cwd descriptor, and write through slot 60 while stdout is absent. The fixture checks fork refusal for missing and truncated continuations, release of a parked spawn, worker reuse, one successful reap, and pipe EOF.
+
+## Native stock spawn
+
+Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64 Simulator slice of the packaged text framework and an ios_system build exporting registered-worker exec. The fixture calls the stock C ABI to start the real `cat` with pipe stdin and a literal filename relative to the held directory. It repeats the pipe and filename check through the registered `sh -c` command. Another registered command checks argv[0], environment, redirected stderr, and a nonzero raw wait status. The fixture also checks missing and unbundled names, a misdirected stream, signal 0, EOF before reap, and release.

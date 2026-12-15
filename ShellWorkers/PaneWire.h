@@ -1,12 +1,15 @@
 #import <Foundation/Foundation.h>
 #import <objc/runtime.h>
 
+NSString *ashell_stock_command_name(const char *path);
+
 // One connection owns one real process and one existing native pane handle.
 @protocol AShellPaneWire
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)prepareNativeSpawnPaneV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)poll:(void (^)(int, int))reply;
@@ -38,6 +41,12 @@ static inline NSXPCInterface *ashell_pane_wire_interface(void) {
         [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:spawn argumentIndex:3 ofReply:NO];
         [wire setClasses:file forSelector:spawn argumentIndex:4 ofReply:NO];
     }
+    SEL native = @selector(prepareNativeSpawnPaneV1:command:arguments:descriptors:handles:cwd:home:documents:probe:env:reply:);
+    if (protocol_getMethodDescription(@protocol(AShellPaneWire), native, YES, YES).name) {
+        [wire setClasses:strings forSelector:native argumentIndex:2 ofReply:NO];
+        [wire setClasses:strings forSelector:native argumentIndex:9 ofReply:NO];
+        [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:native argumentIndex:4 ofReply:NO];
+    }
     return wire;
 }
 
@@ -67,6 +76,7 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareIndexedSpawnChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
+- (void)prepareNativeSpawnChildV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)commitChildV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)childAdmissionV1:(NSUUID *)request reply:(void (^)(int, int))reply;
 // Nonblocking consume: 1 with raw wait status, 0 running, or negative errno.
@@ -110,6 +120,12 @@ static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void)
         [wire setClasses:strings forSelector:spawn argumentIndex:6 ofReply:NO];
         [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:spawn argumentIndex:3 ofReply:NO];
         [wire setClasses:file forSelector:spawn argumentIndex:4 ofReply:NO];
+    }
+    SEL native = @selector(prepareNativeSpawnChildV1:command:arguments:descriptors:handles:env:reply:);
+    if (protocol_getMethodDescription(@protocol(AShellSpawnBrokerWire), native, YES, YES).name) {
+        [wire setClasses:strings forSelector:native argumentIndex:2 ofReply:NO];
+        [wire setClasses:strings forSelector:native argumentIndex:5 ofReply:NO];
+        [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:native argumentIndex:4 ofReply:NO];
     }
     return wire;
 }

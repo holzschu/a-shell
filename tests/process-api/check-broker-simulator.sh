@@ -2,10 +2,10 @@
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
-      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null && ${7-} != --native-stock ) ) &&
       ( $# != 9 || ${7-} != --indexed-spawn ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --indexed-spawn COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-stock TEXT_FRAMEWORK | --indexed-spawn COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -46,7 +46,9 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
+    if [[ $mode == native-stock || $mode == native-stock-sh ]]; then
+        printf F > "$home/Documents/two words; \$HOME"
+    elif [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
         cp "$indexed_image" "$home/Documents/image.wasm"
     elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
@@ -86,6 +88,21 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --native-stock ]]; then
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/text.framework"
+        mkdir "$proof/$row/bin"
+        touch "$proof/$row/bin/cat" "$proof/$row/bin/sh" "$proof/$row/bin/broker-admission-fixture"
+        chmod 755 "$proof/$row/bin/cat" "$proof/$row/bin/sh" "$proof/$row/bin/broker-admission-fixture"
+        plutil -insert cat -json '["text.framework/text","cat_main","benstuv","file"]' "$proof/$row/commandDictionary.plist"
+        plutil -insert sh -json '["SELF","sh_main","c:h:","file"]' "$proof/$row/commandDictionary.plist"
+        run_row "$proof/$row" tracked 0 process-broker-admission-ok
+    done
+    run_row "$proof/red" native-stock 87 'native stock sender unavailable' native-stock
+    run_row "$proof/green" native-stock 0 process-native-stock-ok native-stock
+    run_row "$proof/green" native-stock-sh 0 process-native-stock-sh-ok native-stock-sh
+    exit 0
+fi
 if [[ ${7-} == --indexed-spawn ]]; then
     indexed_image=$9
     for row in red green; do

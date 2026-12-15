@@ -80,6 +80,9 @@ int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd,
     int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
     ashell_pane_options *options, int *fd_out, void **job_out);
 void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run);
+int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
+                                    const int streams[3], int directory);
+
 
 // Commit is idempotent for a prepared job, including after it exits.
 int ashell_worker_pane_commit(void *job);

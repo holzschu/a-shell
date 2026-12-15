@@ -63,14 +63,20 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
-    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), NO, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), NO, nil, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_spawn(
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, void **job, int *pid) {
-    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), YES, argv, cwd, envp, slots, count, directory, image, -1, job, pid);
+    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), YES, nil, argv, cwd, envp, slots, count, directory, image, -1, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_spawn_stock(
+        const char *path, int cwd, const char *const *argv, const char *const *envp,
+        const int streams[3], void **job, int *pid) {
+    return submit_native_stock(sceneBroker() ?: ashell_spawn_broker(), path, cwd, argv, envp, streams, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
@@ -182,6 +188,7 @@ static int reserve_process_id(void) {
 @property(nonatomic) pid_t commandPID;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
 @property(nonatomic, weak) NSXPCConnection *leaseConnection;
+@property(nonatomic, copy) NSString *leaseHome;
 @property(nonatomic, strong) NSUUID *leaseRequest;
 @property(nonatomic, copy) int (^claimLease)(void);
 @property(nonatomic, strong) ProcessDomain *processDomain;
@@ -365,6 +372,28 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
     [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
         [proxy prepareIndexedSpawnPaneV1:request arguments:arguments descriptors:descriptors handles:handles image:image cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    } reply:reply];
+}
+- (void)prepareNativeSpawnChildV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    if (!request || !command.length || !arguments.count || !descriptors || !handles) { reply(EINVAL, nil, nil); return; }
+    if (arguments.count > 256 || env.count > 256) { reply(E2BIG, nil, nil); return; }
+    ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
+    size_t count = 0;
+    int directory = -1;
+    int error = ashell_decode_exact_process_grant(descriptors, handles, slots, &count, &directory);
+    if (error || count != 3 || directory < 0) { reply(error ?: EINVAL, nil, nil); return; }
+    char path[PATH_MAX];
+    if (fcntl(directory, F_GETPATH, path) < 0) { reply(errno, nil, nil); return; }
+    NSString *cwd = [NSString stringWithUTF8String:path];
+    if (!cwd) { reply(EILSEQ, nil, nil); return; }
+    // Bootstrap bookmarks from the host or parent lease. The guest environment
+    // is passed separately and becomes visible only when the command starts.
+    const char *homePath = getenv("HOME");
+    NSString *hostHome = self.leaseHome ?: (homePath ? [NSString stringWithUTF8String:homePath] : nil) ?: NSHomeDirectory();
+    [self prepareChild:request command:command cwd:cwd env:@[[@"HOME=" stringByAppendingString:hostHome]]
+                  cols:80 rows:24 tty:NO separateStderr:NO indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareNativeSpawnPaneV1:request command:command arguments:arguments descriptors:descriptors handles:handles
+                                    cwd:cwdBookmark home:home documents:documents probe:probe env:env reply:adopt];
     } reply:reply];
 }
 - (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -721,6 +750,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         if (request) {
             SpawnBroker *lease = (SpawnBroker *)connection.exportedObject;
             lease.leaseConnection = connection;
+            lease.leaseHome = home;
             lease.leaseRequest = request;
             lease.claimLease = claim;
             lease.processDomain = domain;

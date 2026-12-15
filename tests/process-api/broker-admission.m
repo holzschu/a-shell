@@ -254,9 +254,93 @@ static int check_indexed_spawn(id<AShellSpawnBrokerWire> broker, NSString *home,
     return 0;
 }
 
+static int check_native_stock(NSString *cwd, BOOL shell) {
+    int (*spawn)(const char *, int, const char *const *, const char *const *, const int *, void **, int *) =
+        dlsym(RTLD_MAIN_ONLY, "ashell_wasi_spawn_stock");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_reap_stock");
+    int (*signal)(void *, int) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_signal_stock");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_release_stock");
+    if (!spawn || !reap || !signal || !release) { puts("native stock sender unavailable"); return 87; }
+
+    int directory = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    int input[2], output[2], errors[2];
+    assert(directory >= 0 && pipe(input) == 0 && pipe(output) == 0 && pipe(errors) == 0);
+    const int streams[] = {input[0], output[1], errors[1]};
+    const char *catArgs[] = {"cat", "-", "two words; $HOME", NULL};
+    const char *shellArgs[] = {"sh", "-c", "cat - 'two words; $HOME'", NULL};
+    const char *const *args = shell ? shellArgs : catArgs;
+    const char *env[] = {"ASHELL_NATIVE_STOCK=preserved", NULL};
+    void *receipt = NULL;
+    int pid = -1;
+    assert(spawn("absent-native-command", directory, args, env, streams, &receipt, &pid) == ENOENT);
+    assert(!receipt && pid == 0);
+    assert(spawn("/tmp/cat", directory, args, env, streams, &receipt, &pid) == ENOENT);
+    assert(!receipt && pid == 0);
+    const int badStreams[] = {input[1], output[1], errors[1]};
+    assert(spawn("cat", directory, args, env, badStreams, &receipt, &pid) == EBADF);
+    assert(!receipt && pid == 0);
+    int error = spawn(args[0], directory, args, env, streams, &receipt, &pid);
+    if (error) fprintf(stderr, "native stock spawn: %s (%d)\n", strerror(error), error);
+    assert(!error && receipt && pid > 0);
+    assert(signal(receipt, 0) == 0);
+    assert(close(directory) == 0 && close(input[0]) == 0 && close(output[1]) == 0 && close(errors[1]) == 0);
+    assert(write(input[1], "I", 1) == 1 && close(input[1]) == 0);
+    char bytes[8];
+    size_t count = 0;
+    for (;;) {
+        struct pollfd readable = {output[0], POLLIN, 0};
+        assert(poll(&readable, 1, 2000) == 1 && count < sizeof(bytes));
+        ssize_t size = read(output[0], bytes + count, sizeof(bytes) - count);
+        assert(size >= 0);
+        if (!size) break;
+        count += (size_t)size;
+    }
+    assert(count == 2 && !memcmp(bytes, "IF", 2) && close(output[0]) == 0);
+    struct pollfd stderrReady = {errors[0], POLLIN, 0};
+    assert(poll(&stderrReady, 1, 2000) == 1 && read(errors[0], bytes, sizeof(bytes)) == 0 && close(errors[0]) == 0);
+    int status = -1;
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        error = reap(receipt, &status);
+        if (error) break;
+        usleep(10000);
+    }
+    assert(error == 1 && status == W_EXITCODE(0, 0));
+    status = -1;
+    assert(reap(receipt, &status) == -ECHILD && status == -1);
+    release(receipt);
+    // A second registered child proves the first receipt retired and the
+    // exact environment and stderr reach the native entry.
+    directory = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(directory >= 0 && pipe(errors) == 0);
+    int null = open("/dev/null", O_RDWR);
+    assert(null >= 0);
+    const int fixtureStreams[] = {null, null, errors[1]};
+    const char *fixtureArgs[] = {"literal argv0", "stock-env", NULL};
+    receipt = NULL;
+    assert(spawn("broker-admission-fixture", directory, fixtureArgs, env, fixtureStreams, &receipt, &pid) == 0);
+    assert(receipt && pid > 0 && close(directory) == 0 && close(null) == 0 && close(errors[1]) == 0);
+    stderrReady.fd = errors[0];
+    assert(poll(&stderrReady, 1, 2000) == 1 && read(errors[0], bytes, sizeof(bytes)) == 1 && bytes[0] == 'E');
+    assert(poll(&stderrReady, 1, 2000) == 1 && read(errors[0], bytes, sizeof(bytes)) == 0 && close(errors[0]) == 0);
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        error = reap(receipt, &status);
+        if (error) break;
+        usleep(10000);
+    }
+    assert(error == 1 && status == W_EXITCODE(23, 0));
+    release(receipt);
+    puts(shell ? "process-native-stock-sh-ok" : "process-native-stock-ok");
+    return 0;
+}
+
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
-    (void)argc; (void)argv;
+    if (argc == 2 && !strcmp(argv[1], "stock-env")) {
+        const char *value = ios_getenv("ASHELL_NATIVE_STOCK");
+        if (strcmp(argv[0], "literal argv0") || !value || strcmp(value, "preserved")) return 93;
+        if (fputc('E', thread_stderr) == EOF) return 94;
+        return 23;
+    }
     if (ios_getenv("ASHELL_FIXTURE_NULL_DEVICE")) {
         int (*openNull)(int, int *) = dlsym(RTLD_DEFAULT, "herdr_worker_open_null_device");
         assert(openNull);
@@ -604,6 +688,8 @@ int main(int argc, char **argv) {
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
         BOOL indexedSender = nativeExec || losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         BOOL indexedSpawn = argc == 3 && strcmp(argv[2], "indexed-spawn") == 0;
+        BOOL stockShell = argc == 3 && strcmp(argv[2], "native-stock-sh") == 0;
+        BOOL nativeStock = stockShell || (argc == 3 && strcmp(argv[2], "native-stock") == 0);
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         BOOL aotCommit = argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0;
@@ -630,7 +716,7 @@ int main(int argc, char **argv) {
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || indexedSpawn || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        assert(argc == 2 || hostAOT || indexedSender || indexedSpawn || nativeStock || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -651,11 +737,11 @@ int main(int argc, char **argv) {
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        if (hostAOT || indexedSender || indexedSpawn || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (hostAOT || indexedSender || indexedSpawn || nativeStock || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = hostAOT || indexedSender || indexedSpawn || indexedCommit || indexedRelease || aot;
+            fault.passCommit = hostAOT || indexedSender || indexedSpawn || nativeStock || indexedCommit || indexedRelease || aot;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -818,11 +904,14 @@ int main(int argc, char **argv) {
             if (!code) puts("process-indexed-sender-ok");
             return code;
         }
-        if (indexedSpawn) {
+        if (indexedSpawn || nativeStock) {
             __block int status = -1;
             dispatch_semaphore_t finished = dispatch_semaphore_create(0);
             [NSThread detachNewThreadWithBlock:^{
-                status = check_indexed_spawn(initial, home, cwd);
+                if (nativeStock) {
+                    assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+                    status = check_native_stock(cwd, stockShell);
+                } else status = check_indexed_spawn(initial, home, cwd);
                 dispatch_semaphore_signal(finished);
             }];
             dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);

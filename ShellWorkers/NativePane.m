@@ -146,6 +146,24 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ash
 }
 #endif
 
+NSString *ashell_stock_command_name(const char *path) {
+    if (!path || !*path) return nil;
+    NSString *input = [NSString stringWithUTF8String:path];
+    NSString *name = input.lastPathComponent;
+    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return nil;
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *relative = [@"bin" stringByAppendingPathComponent:name];
+    NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
+    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
+        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
+            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return nil;
+    }
+    struct stat info;
+    if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
+    return name;
+}
+
 // Both a scene command and an indexed child can replace the guest with a
 // bundled command. Never trust arbitrary paths or the guest's APPDIR.
 __attribute__((used, visibility("default")))
@@ -163,20 +181,8 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     int (*stage)(const char *, char *const [], char *const [], const int *, int) =
         dlsym(RTLD_DEFAULT, symbol);
     if (!stage) return ENOTSUP;
-    if (!path || !*path) return ENOENT;
-    NSString *input = [NSString stringWithUTF8String:path];
-    NSString *name = input.lastPathComponent;
-    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return ENOENT;
-    NSBundle *bundle = NSBundle.mainBundle;
-    NSString *relative = [@"bin" stringByAppendingPathComponent:name];
-    NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
-    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
-        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
-            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return ENOENT;
-    }
-    struct stat info;
-    if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return ENOENT;
+    NSString *name = ashell_stock_command_name(path);
+    if (!name) return ENOENT;
     return stage(name.UTF8String, argv, envp, streams, directory);
 }
 
@@ -1135,7 +1141,7 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
         bool (*is_registered_root)(void) = NULL;
         size_t argc = 0;
         if (indexed) {
-            if (!indexed->argv || !indexed->argv[0] || !indexed->argv[1]) return EINVAL;
+            if (!indexed->argv || !indexed->argv[0]) return EINVAL;
             for (; indexed->argv[argc]; argc++) {
                 if (argc == 256) return E2BIG;
                 if (![NSString stringWithUTF8String:indexed->argv[argc]]) return EILSEQ;

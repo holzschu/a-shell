@@ -14,13 +14,13 @@
 - (void)dealloc { if (_token) [_broker releaseChild:_token]; }
 @end
 
-static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn,
+static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NSString *stock,
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
     if (job) *job = NULL;
     if (pid) *pid = 0;
-    if (!job || !pid || !argv || !argv[0] || !argv[1] || !cwd || cwd[0] != '/') return EINVAL;
+    if (!job || !pid || !argv || !argv[0] || (!stock && (!argv[1] || !cwd || cwd[0] != '/'))) return EINVAL;
     @autoreleasepool {
         if (!broker) return ENOTSUP;
         NSMutableArray<NSString *> *arguments = [NSMutableArray new];
@@ -37,14 +37,13 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn,
             if (!value) return EILSEQ;
             [environment addObject:value];
         }
-        NSString *path = [NSString stringWithUTF8String:cwd];
-        if (!path) return EILSEQ;
-        if (fcntl(image, F_GETFD) < 0 || (!spawn && fcntl(continuation, F_GETFD) < 0)) return errno;
+        NSString *path = stock ? nil : [NSString stringWithUTF8String:cwd];
+        if (!stock && !path) return EILSEQ;
+        if (!stock && (fcntl(image, F_GETFD) < 0 || (!spawn && fcntl(continuation, F_GETFD) < 0))) return errno;
         NSData *metadata = nil;
         NSArray<NSFileHandle *> *handles = nil;
         int error = ashell_encode_exact_process_grant(slots, count, directory, &metadata, &handles);
         if (error) return error;
-        NSFileHandle *heldImage = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
         NSUUID *request = NSUUID.UUID;
         BrokerRemoteChild *child = [BrokerRemoteChild new];
         child.broker = broker;
@@ -55,13 +54,19 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn,
             child.output = output;
             child.errors = errors;
         };
-        if (spawn) {
-            [broker prepareIndexedSpawnChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                            cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+        if (stock) {
+            [broker prepareNativeSpawnChildV1:request command:stock arguments:arguments descriptors:metadata
+                                       handles:handles env:environment reply:prepared];
         } else {
-            NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
-            [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                              continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+            NSFileHandle *heldImage = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
+            if (spawn) {
+                [broker prepareIndexedSpawnChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
+                                                cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+            } else {
+                NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
+                [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
+                                  continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+            }
         }
         // Release sender duplicates before commit, so they cannot keep a pipe alive.
         for (NSFileHandle *handle in handles) [handle closeFile];
@@ -103,4 +108,50 @@ static int reap_indexed_fork(void *job, int *status) {
 
 static void release_indexed_fork(void *job) {
     if (job) CFRelease(job);
+}
+
+static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *path, int cwd,
+        const char *const *argv, const char *const *envp, const int streams[3], void **job, int *pid) {
+    if (job) *job = NULL;
+    if (pid) *pid = 0;
+    if (!job || !pid || !streams) return EINVAL;
+    @autoreleasepool {
+        NSString *name = ashell_stock_command_name(path);
+        if (!name) return ENOENT;
+        ashell_process_grant_slot slots[] = {
+            {{streams[0], 0, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_READ}, NULL},
+            {{streams[1], 1, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
+            {{streams[2], 2, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
+        };
+        if (cwd < 0) return EBADF;
+        for (int i = 0; i < 3; i++) {
+            int flags = fcntl(streams[i], F_GETFL);
+            if (flags < 0) return errno;
+            if ((flags & O_ACCMODE) == (i == 0 ? O_WRONLY : O_RDONLY)) return EBADF;
+        }
+        return submit_indexed_child(broker, NO, name, argv, NULL, envp, slots, 3, cwd, -1, -1, job, pid);
+    }
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_reap_stock(void *job, int *status) {
+    return reap_indexed_fork(job, status);
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_signal_stock(void *job, int signal) {
+    if (!job) return EINVAL;
+    BrokerRemoteChild *child = (__bridge BrokerRemoteChild *)job;
+    // A scene command calls the local broker, which forwards signals
+    // asynchronously so an outstanding signal cannot stall its XPC queue.
+    dispatch_semaphore_t replied = dispatch_semaphore_create(0);
+    __block int result = EPIPE;
+    [child.broker signalChildV1:[[NSUUID alloc] initWithUUIDString:child.token] signal:signal reply:^(int code) {
+        result = code;
+        dispatch_semaphore_signal(replied);
+    }];
+    if (dispatch_semaphore_wait(replied, dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC))) return EPIPE;
+    return result;
+}
+
+__attribute__((used, visibility("default"))) void ashell_wasi_release_stock(void *job) {
+    release_indexed_fork(job);
 }
