@@ -1254,6 +1254,21 @@
 		F4276B2BA7C245A48B6E2822 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		F4276B2BA7C245A48B6E2823 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		FD33E045D3FF5D175364CB7C /* ShellWorkerC.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 1D81B2E2F18AE7821D05A7AD /* ShellWorkerC.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		731431420000000000000001 /* SSHStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000000 /* SSHStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000101 /* SCPStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000001 /* SCPStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000201 /* SFTPStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000002 /* SFTPStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000301 /* SSHKeygenStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000003 /* SSHKeygenStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000004 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		731431420000000000000005 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		7AEEFABBC30F85BF15B77CC2 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		2369E5D2511474F22A90588B /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		D6E7F2AD88BFD9D5CAC920D8 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		B38F72A6AF305859C4C99296 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		70DDD370DF7449FE58B66D69 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		126EA6AE1CBC3B95BDB25470 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		9D1AEA20F61404E3BDC6E5FD /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		3421B969D523C5501AFA5A0F /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		4EF1141903DB185D89412B93 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1793,6 +1808,10 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				731431420000000000000301 /* SSHKeygenStock.xcframework in Embed Frameworks */,
+				731431420000000000000201 /* SFTPStock.xcframework in Embed Frameworks */,
+				731431420000000000000101 /* SCPStock.xcframework in Embed Frameworks */,
+				731431420000000000000001 /* SSHStock.xcframework in Embed Frameworks */,
 				20805A644D85A05CA37877AB /* tmux/build/TmuxHost.xcframework in Embed Frameworks */,
 				C79893709B2F9C74D27E6663 /* tmux/build/TmuxAcceptance.xcframework in Embed Frameworks */,
 				DF93CC7F1F516CB9CA25713B /* tmux/build/TmuxNative.xcframework in Embed Frameworks */,
@@ -5596,6 +5615,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				731431420000000000000004 /* sshStockCommands.plist in Resources */,
 				3F889E71706674C2A02D2EAD /* nvim in Resources */,
 				C641E445E2774E1083C01C0A /* Localizable.xcstrings in Resources */,
 				227F0FB930868CE400FCC674 /* npm in Resources */,
@@ -5761,6 +5781,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				731431420000000000000005 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5768,6 +5789,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				7AEEFABBC30F85BF15B77CC2 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5775,6 +5797,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				2369E5D2511474F22A90588B /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5782,6 +5805,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				D6E7F2AD88BFD9D5CAC920D8 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5789,6 +5813,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				B38F72A6AF305859C4C99296 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5796,6 +5821,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				70DDD370DF7449FE58B66D69 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5803,6 +5829,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				126EA6AE1CBC3B95BDB25470 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5810,6 +5837,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				9D1AEA20F61404E3BDC6E5FD /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5817,6 +5845,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				3421B969D523C5501AFA5A0F /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5824,6 +5853,7 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				4EF1141903DB185D89412B93 /* sshStockCommands.plist in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

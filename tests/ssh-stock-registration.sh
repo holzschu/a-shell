@@ -54,16 +54,19 @@ case ${1:-} in
             [$o[] | select(.isa == "PBXNativeTarget")] as $targets |
             [$targets[] | select(.name | test("^ShellWorker[A-Z]$"))] as $workers |
             ($targets[] | select(.name == "a-Shell-mini")) as $mini |
-            ($workers | length) == $count and
+            [$targets[] | select(.name | test("^FullShellWorker[A-Z]$"))] as $fullWorkers |
+            [$targets[] | select(.name | IN("a-Shell", "a-Shell-mini"))] as $hosts |
+            ($workers | length) == $count and ($fullWorkers | length) == $count and
+            ($hosts | length) == 2 and
             ([$targets[] | select(any(phase("PBXResourcesBuildPhase") | files;
                 . == "Resources_mini/sshStockCommands.plist")) | .name] | sort) ==
-                ([$workers[].name, "a-Shell-mini"] | sort) and
-            ([$mini | phase("PBXCopyFilesBuildPhase") | .files[] | $o[.] as $build |
+                ([$workers[].name, $fullWorkers[].name, $hosts[].name] | sort) and
+            all($hosts[]; ([phase("PBXCopyFilesBuildPhase") | .files[] | $o[.] as $build |
                 $o[$build.fileRef // ""].path // empty | select(stock) |
                 select($build.settings.ATTRIBUTES | index("CodeSignOnCopy"))] | sort) ==
                 ["xcfs/SCPStock.xcframework", "xcfs/SFTPStock.xcframework",
-                 "xcfs/SSHKeygenStock.xcframework", "xcfs/SSHStock.xcframework"] and
-            all($targets[] | select(.name != "a-Shell-mini");
+                 "xcfs/SSHKeygenStock.xcframework", "xcfs/SSHStock.xcframework"]) and
+            all($targets[] | select(.name != "a-Shell-mini" and .name != "a-Shell");
                 all(phase("PBXCopyFilesBuildPhase") | files // empty; stock | not)) and
             ([$mini | phase("PBXCopyFilesBuildPhase") | files // empty | split("/")[-1] |
                 select(test("^ShellWorker[A-Z]\\.appex$"))] | sort) ==
