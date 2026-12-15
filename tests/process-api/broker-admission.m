@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: 0BSD
 #import "PaneWire.h"
+#include "NativePane.h"
 #import "ios_system.h"
 #include <assert.h>
 #include <dlfcn.h>
@@ -13,6 +14,7 @@
 #include "ProcessGrantWire.h"
 
 static dispatch_semaphore_t indexedEntry, indexedStart;
+static BOOL stopTwice;
 
 // The fixture keeps the worker in a dylib; the extension exports this in MAIN.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
@@ -23,6 +25,14 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
     if (indexedEntry) {
         dispatch_semaphore_signal(indexedEntry);
         dispatch_semaphore_wait(indexedStart, DISPATCH_TIME_FOREVER);
+        if (stopTwice) {
+            // Hold the guest between checkpoints while the parent requests another stop.
+            void (*checkpoint)(void) = dlsym(worker, "herdr_worker_guest_checkpoint");
+            assert(checkpoint);
+            checkpoint();
+            dispatch_semaphore_signal(indexedEntry);
+            dispatch_semaphore_wait(indexedStart, DISPATCH_TIME_FOREVER);
+        }
     }
     return entry(argc, argv);
 }
@@ -198,6 +208,27 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         if (control(input, 0, 0, &attrs) || !(attrs.c_lflag & ICANON) || attrs.c_cc[VINTR] != 3) return 95;
         attrs.c_lflag &= ~ECHO;
         if (control(input, 1, TCSANOW, &attrs) || control(output, 0, 0, &attrs) || (attrs.c_lflag & ECHO)) return 96;
+        {
+            void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+            assert(worker);
+            int (*begin)(FILE **, void **) = dlsym(worker, "ashell_pane_begin_foreground_input");
+            int (*end)(void *) = dlsym(worker, "ashell_pane_end_foreground_input");
+            FILE *reader = thread_stdin;
+            void *lease = NULL;
+            assert(begin && end && !begin(&reader, &lease) && lease);
+            for (int i = 0; i < 2; ++i) {
+                if (i) {
+                    attrs.c_lflag |= ECHO;
+                    assert(!control(output, AShellTTYSetAttributes, TCSANOW, &attrs));
+                }
+                assert(write(output, "!", 1) == 1);
+                assert(fgetc(reader) == (i ? 'Y' : 'X') && fgetc(reader) == '\n');
+            }
+            assert(!end(lease));
+            dlclose(worker);
+            assert(control(output, AShellTTYSetAttributes, TCSADRAIN, &attrs) == -ENOTSUP);
+            assert(control(output, AShellTTYSetAttributes, TCSAFLUSH, &attrs) == -ENOTSUP);
+        }
         int unrelated[2];
         if (pipe(unrelated)) return 97;
         int rejected = control(unrelated[0], 0, 0, &attrs);
@@ -550,6 +581,21 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
                 _Exit(81);
             }
             assert(afterResume == 0);
+            if (stopTwice) {
+                assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+                [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+                assert(code == 0);
+                dispatch_semaphore_signal(indexedStart);
+                int nextStop = 0;
+                for (unsigned i = 0; !nextStop && i < 100; ++i) {
+                    nextStop = job_event(broker, pid, AShellJobStopped);
+                    if (!nextStop) usleep(10000);
+                }
+                assert(nextStop == W_STOPCODE(SIGSTOP));
+                assert(job_event(broker, pid, AShellJobContinued) == 0);
+                [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
+                assert(code == 0);
+            }
             assert(job_event(broker, pid, AShellJobContinued | AShellJobPeek) == W_STOPCODE(SIGCONT));
             assert(job_event(broker, pid, AShellJobContinued) == W_STOPCODE(SIGCONT));
             assert(job_event(broker, pid, AShellJobContinued) == 0);
@@ -637,6 +683,23 @@ static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
     assert(code == 0);
 }
 
+static BOOL check_terminal_echo(int fd) {
+    struct pollfd ready = {fd, POLLIN, 0};
+    if (poll(&ready, 1, 0) <= 0 || !(ready.revents & POLLIN)) return NO;
+    char marker;
+    if (read(fd, &marker, 1) != 1) return NO;
+    assert(marker == '!');
+    assert(write(fd, "X\n", 2) == 2);
+    // The next byte must be the second prompt, with no echo of X.
+    assert(read(fd, &marker, 1) == 1 && marker == '!');
+    // The up arrow must not recall the hidden line after echo is restored.
+    assert(write(fd, "\033[AY\n", 5) == 5);
+    char echo[3];
+    assert(recv(fd, echo, sizeof(echo), MSG_WAITALL) == sizeof(echo));
+    assert(!memcmp(echo, "Y\r\n", sizeof(echo)));
+    return YES;
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
@@ -654,6 +717,7 @@ int main(int argc, char **argv) {
         if (argc == 3 && strcmp(argv[2], "indexed-broker-tstp") == 0) brokerJobs = ConsumeTerminalStop;
         BOOL indexedPause = brokerJobs || (argc == 3 && strcmp(argv[2], "indexed-pause") == 0);
         BOOL indexedCommit = indexedPause || (argc == 3 && strcmp(argv[2], "indexed-commit") == 0);
+        stopTwice = brokerJobs == ConsumeStop;
         if (indexedPause) {
             indexedEntry = dispatch_semaphore_create(0);
             indexedStart = dispatch_semaphore_create(0);
@@ -895,8 +959,10 @@ int main(int argc, char **argv) {
                 assert(result || (stream && !stderrStream));
             }];
             assert(code == 0 && child);
+            BOOL echoed = NO;
             __block int status = 0;
             do {
+                if (!echoed) echoed = check_terminal_echo(terminal.fileDescriptor);
                 [initial pollChild:child reply:^(int result, int value) { code = result; status = value; }];
                 if (!code) usleep(10000);
             } while (!code);
@@ -906,6 +972,7 @@ int main(int argc, char **argv) {
                 puts("worker has no authenticated logical terminal callback");
                 return 80;
             }
+            if (!status) assert(echoed);
             if (status) fprintf(stderr, "logical terminal fixture exited %d\n", status);
             assert(status == 0);
             // Even a real descriptor from this pane is not enough on a foreign connection.
