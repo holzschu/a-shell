@@ -211,6 +211,14 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
             dlclose(worker);
             assert(control(output, AShellTTYSetAttributes, TCSADRAIN, &attrs) == -ENOTSUP);
             assert(control(output, AShellTTYSetAttributes, TCSAFLUSH, &attrs) == -ENOTSUP);
+            struct termios unsupported = attrs;
+            unsupported.c_lflag &= ~(ISIG | ECHO);
+            assert(control(output, AShellTTYSetAttributes, TCSANOW, &unsupported) == -ENOTSUP);
+            unsupported = attrs;
+            unsupported.c_cc[VINTR] = 7;
+            assert(control(output, AShellTTYSetAttributes, TCSANOW, &unsupported) == -ENOTSUP);
+            assert(!control(input, AShellTTYGetAttributes, 0, &unsupported));
+            assert(unsupported.c_lflag == attrs.c_lflag && unsupported.c_cc[VINTR] == attrs.c_cc[VINTR]);
         }
         int unrelated[2];
         if (pipe(unrelated)) return 97;
