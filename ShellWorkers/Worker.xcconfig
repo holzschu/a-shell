@@ -8,6 +8,8 @@ SWIFT_DEFAULT_ACTOR_ISOLATION = nonisolated
 SWIFT_APPROACHABLE_CONCURRENCY = YES
 CLANG_ENABLE_OBJC_ARC = YES
 APPLICATION_EXTENSION_API_ONLY = YES
+// ios_system resolves registered MAIN commands in the extension executable.
+ENABLE_DEBUG_DYLIB = NO
 GENERATE_INFOPLIST_FILE = YES
 // Merged into the generated Info.plist: ios_system logs under the app's subsystem.
 INFOPLIST_FILE = ShellWorkers/Worker-Info.plist

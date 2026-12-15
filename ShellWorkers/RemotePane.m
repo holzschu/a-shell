@@ -4,6 +4,7 @@
 #include "NativePane.h"
 #include "WorkerLog.h"
 #include <errno.h>
+#include <dlfcn.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -20,6 +21,36 @@
 #define BrokerRemoteChild HostIndexedChild
 #include "IndexedForkSender.h"
 #undef BrokerRemoteChild
+
+// A pipeline sibling can have changed ios_currentPid() since this command started.
+static pid_t hostCommandPid(void) {
+    pid_t (*current)(void) = dlsym(RTLD_DEFAULT, "ios_commandPid");
+    return current && ios_getContext() ? current() : -1;
+}
+
+__attribute__((used, visibility("default"))) int ashell_host_process_control(int operation, int target, int value) {
+    if (operation != AShellProcessGetPID) return -ENOTSUP;
+    pid_t pid = hostCommandPid();
+    return pid > 0 ? pid : -ENOTSUP;
+}
+
+// Bind the guest's initial "." and "/" to the same directory, even if a
+// sibling changes cwd between opens. The interpreter owns both descriptors.
+__attribute__((used, visibility("default"))) int ashell_scene_open_indexed_preopens(int *cwd, int *root) {
+    if (!cwd || !root || cwd == root) return EINVAL;
+    if (hostCommandPid() < 0) return ENOTSUP;
+    int directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return errno;
+    int absolute = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (absolute < 0) {
+        int error = errno;
+        close(directory);
+        return error;
+    }
+    *cwd = directory;
+    *root = absolute;
+    return 0;
+}
 
 __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
         const char *const *argv, const char *cwd, const char *const *envp,
