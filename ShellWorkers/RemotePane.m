@@ -749,8 +749,10 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         // A pathname alone grants no access to the containing app's private files.
         NSData *cwdBookmark = [cwdURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure];
+        // An absolute container-root bookmark can resolve to the extension's
+        // own home. Anchor the grant to the host Documents directory.
         NSData *homeBookmark = cwdBookmark ? [homeURL
-            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
+            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:documentsURL error:&bookmarkFailure] : nil;
         NSData *documentsBookmark = homeBookmark ? [documentsURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
         if (!cwdBookmark || !homeBookmark || !documentsBookmark) {

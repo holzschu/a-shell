@@ -631,10 +631,12 @@ static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
+        BOOL nativeExec = readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
-        BOOL indexedSender = losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
+        BOOL indexedSender = nativeExec || losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         int brokerJobs = NoBrokerJobs;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0) brokerJobs = ConsumeStop;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-peek") == 0) brokerJobs = PeekStop;
@@ -725,6 +727,52 @@ int main(int argc, char **argv) {
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_for_fixture(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
+        if (nativeExec) {
+            assert(chdir(cwd.fileSystemRepresentation) == 0);
+            assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+            initializeEnvironment();
+            void *kit = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
+            if (!kit) { fprintf(stderr, "%s\n", dlerror()); return 23; }
+            int (*run)(int, char **, int, const int *, const char *const *, ptrdiff_t, int) =
+                dlsym(kit, "wasmkit_with_exact_process_grant");
+            assert(run);
+            int image = open("../image.wasm", O_RDONLY), directory = open(".", O_RDONLY | O_DIRECTORY);
+            int input = open("/dev/null", O_RDONLY), output[2];
+            assert(image >= 0 && directory >= 0 && input >= 0 && pipe(output) == 0);
+            const int records[] = {input, 0, 0, output[1], 1, 0, STDERR_FILENO, 2, 0};
+            const char *labels[] = {NULL, NULL, NULL};
+            char *guest[] = {"wasmkit", "image.wasm", readToEOF ? "pipe" : NULL, NULL};
+            char **args = guest;
+            const int *entries = records;
+            const char *const *names = labels;
+            __block int status = -1;
+            dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+            [NSThread detachNewThreadWithBlock:^{
+                ios_switchSession("host-native-exec");
+                ios_setStreams(stdin, stdout, stderr);
+                thread_stdin = stdin;
+                thread_stdout = stdout;
+                thread_stderr = stderr;
+                status = run(readToEOF ? 3 : 2, args, image, entries, names, 3, directory);
+                dispatch_semaphore_signal(finished);
+            }];
+            dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+            close(input);
+            close(output[1]);
+            close(directory);
+            close(image);
+            if (status) { fprintf(stderr, "guest status=%d\n", status); return 24; }
+            char bytes[40] = {0};
+            assert(fcntl(output[0], F_SETFL, O_NONBLOCK) == 0);
+            int n = (int)read(output[0], bytes, sizeof(bytes));
+            if (n != 18 || memcmp(bytes, " two words; $HOME\n", 18)) {
+                fprintf(stderr, "guest output length %d\n", n);
+                return 25;
+            }
+            close(output[0]);
+            puts("indexed native fork/exec/wait: PASS");
+            return 0;
+        }
         if (hostAOT) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
