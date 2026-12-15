@@ -3,9 +3,9 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
+      ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -36,7 +36,9 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
+    if [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+    elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
         if [[ $mode == aot-indexed-bad-digest ]]; then
@@ -119,6 +121,22 @@ if [[ ${7-} == --indexed-broker-jobs ]]; then
     run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
+    exit 0
+fi
+if [[ ${7-} == --native-exec ]]; then
+    indexed_image=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+        ditto "${10}" "$proof/$row/Frameworks/shell.framework"
+        mkdir "$proof/$row/bin"
+        touch "$proof/$row/bin/echo"
+        chmod 755 "$proof/$row/bin/echo"
+        plutil -insert echo -json '["@rpath/shell.framework/shell","echo_main","n","no"]' "$proof/$row/commandDictionary.plist"
+    done
+    run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
+    run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
 if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then

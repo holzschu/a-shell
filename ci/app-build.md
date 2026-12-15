@@ -38,6 +38,8 @@ uv run ci/build-app.py package > xcfs/Package.swift
 uv run ci/build-app.py package --check
 ```
 
-Each archive download has one retry window shared by all dependent paths. The summary names the archive and lists those paths together. If the pinned nightly.link route is slow and you have an authorized GitHub session, download the same archive with `gh api repos/OWNER/REPO/actions/artifacts/ID/zip > archive.zip`, verify its SHA-256 against the manifest, then copy it into `.build/app-frameworks/archives/<sha256>.zip` from the same checkout. Do not seed the cache if the digest does not match.
+Each archive download has one retry window shared by all dependent paths. The summary names the archive and lists those paths together. If nightly.link still returns HTTP 5xx after curl retries an artifact URL, the driver uses an authenticated `gh` installation to request the same repository and artifact ID from GitHub. That request uses at most 90 seconds of the remaining five-minute budget. Both routes require the original SHA-256 before caching the ZIP.
+
+If the pinned nightly.link route is slow and you have an authorized GitHub session, download the same archive with `gh api repos/OWNER/REPO/actions/artifacts/ID/zip > archive.zip`, verify its SHA-256 against the manifest, then copy it into `.build/app-frameworks/archives/<sha256>.zip` from the same checkout. Do not seed the cache if the digest does not match.
 
 Run `bash tests/app-frameworks.sh` to check the staging CLI's retry arguments, shared failures, checksum handling, universal Simulator fallback, rerun and second-interpreter packaging without network downloads.
