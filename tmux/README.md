@@ -32,32 +32,14 @@ The host framework carries its compiled terminal description. The default pane t
 
 ## Testing Full with rebuilt frameworks
 
-Full and Mini share the same command frameworks. A source change in a dependency does not update the [app build's downloads](../ci/app-build.md). For the Full integration test, put the following nine XCFramework ZIPs in an empty directory and set `INPUTS` to its absolute path.
-
-- Build [ios_system](https://github.com/holzschu/ios_system/pull/237) with `swift run --package-path xcfs build` in its checkout. Copy `.build/ios_system.xcframework.zip`. Use the same headers and framework slices for the tmux build above.
-- In [Dash](https://github.com/holzschu/dash_iOS/pull/17), run `PATH="$(brew --prefix ncurses)/bin:$PATH" bash build_dash.sh` with Homebrew ncurses installed. Copy all six `dash*.xcframework.zip` files from `.build/dash-xcframeworks/dist`. With the older Dash frameworks, Python returned 127 in a pane.
-- Build [TmuxHost](https://github.com/holzschu/a-shell/pull/1287) as above in a separate checkout. Run `ditto -c -k --norsrc --keepParent tmux/build/TmuxHost.xcframework "$INPUTS/TmuxHost.xcframework.zip"`. The pipeline fix needs both TmuxHost and ios_system.
-- For the packaged `nnn` command, include `WasmKitCommand.xcframework.zip` by running the build steps in the [WasmKitCommand workflow](https://github.com/holzschu/WasmKitCommand/pull/15).
-
-Run this from a clean app checkout with `jq` installed. It uses the build driver's checksum cache and a local manifest. The driver requires an HTTPS URL even for a cached ZIP. The `.invalid` URLs make a cache miss fail. Rerun after changing an archive. Omit `--manifest` to return to the repository pins.
+Full and Mini use the same framework versions in [xcfs/frameworks.json](../xcfs/frameworks.json). To build from a clean checkout, follow the [app build instructions](../ci/app-build.md). For example, to test both apps on the Simulator, run these commands from the repository root.
 
 ```sh
-set -eu
-cache=.build/app-frameworks/archives
-manifest=.build/tmux-inputs.json
-mkdir -p "$cache"
-cp xcfs/frameworks.json "$manifest"
-for name in ios_system dash dashA dashB dashC dashD dashE TmuxHost WasmKitCommand; do
-    zip="$INPUTS/$name.xcframework.zip"
-    sha=$(swift package compute-checksum "$zip")
-    cp -n "$zip" "$cache/$sha.zip" || cmp "$zip" "$cache/$sha.zip"
-    jq --arg name "$name" --arg sha "$sha" \
-        '.releases[$name] = {sha256: $sha, url: ("https://example.invalid/" + $name + ".xcframework.zip")}' \
-        "$manifest" > "$manifest.next"
-    mv "$manifest.next" "$manifest"
-done
-uv run ci/build-app.py build a-Shell simulator --manifest "$manifest"
+uv run ci/build-app.py build a-Shell simulator
+uv run ci/build-app.py build a-Shell-mini simulator
 ```
+
+The current archive pins predate these runtime changes. Testing the commands below requires builds from [Dash #17](https://github.com/holzschu/dash_iOS/pull/17), [ios_system #238](https://github.com/holzschu/ios_system/pull/238), [TmuxHost #1287](https://github.com/holzschu/a-shell/pull/1287) and [WasmKitCommand #19](https://github.com/holzschu/WasmKitCommand/pull/19). Dash passes pane commands to ios_system, which forwards Python launchers to the app. TmuxHost and ios_system keep the environment of each pipeline stage separate. WasmKitCommand includes the directory lookup that the packaged `nnn` uses to open the current directory and read terminfo.
 
 On iOS 26 or later, start `tmux`, open `nvim`, run `:help vim.api`, quit with `:qa` and run `pip --version` in the same pane. The help buffer should open from the bundled runtime and pip should print its version. For a signed Full build, provision `FullShellWorkerA` through `FullShellWorkerJ` with the app's shared group.
 
@@ -89,7 +71,7 @@ With `set -g mouse on`, a one-finger vertical swipe sends wheel input, also when
 
 Each active server, client and pane consumes a worker slot. Other commands share that capacity. App or iOS termination loses sessions. Background jobs (`run-shell`, `if-shell`, `#(...)`), `pipe-pane`, popups, copy piping, daemonization, `-D`, `-CC`, kernel process introspection and arbitrary POSIX process/signals are unsupported. Some report errors; popup and copy-pipe operations can return without starting a job. Pane shells must already be registered in the app; this does not execute downloaded native binaries.
 
-Keep `wasm`, `wasm3` and `wasmkit` in `ASHELL_HOST_COMMANDS` to run modules and their shell wrappers in the app. This also routes small modules to the app. The worker catalogue maps `wasm` to WasmKit, so the host must preserve that interpreter for pane input and output.
+With `wasm`, `wasm3` and `wasmkit` in `ASHELL_HOST_COMMANDS`, ios_system keeps regular module files smaller than 10 MiB in the worker. It forwards larger files, files of exactly 10 MiB and commands whose module size it cannot determine to the app. The worker catalogue maps `wasm` to WasmKit, so the host preserves that interpreter for pane input and output.
 
 With the matching ios_system, a registered native command listed in `ASHELL_WORKER_COMMANDS` runs in a separate worker when Dash launches it in a tmux pane. Host routing takes precedence for commands on both lists. A separate worker consumes another slot and has the same memory limit. If admission fails or the connection is lost, the shell reports the command name and status 125. The connection error alone cannot identify the cause of termination.
 
