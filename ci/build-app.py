@@ -432,6 +432,11 @@ def stage_resources(
             docs = result / "doc"
             if docs.is_symlink() or any(p.is_symlink() for p in docs.glob("tags*")):
                 raise InputError("linked Neovim help path")
+            plugin = result / "ftplugin/help_ashell.vim"
+            if plugin.parent.is_symlink() or plugin.is_symlink():
+                raise InputError("linked Neovim plugin path")
+            plugin.parent.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / "utils/a-shell/neovim-port/help_ashell.vim", plugin)
             if not (docs / "tags").is_file():
                 subprocess.run(
                     ["/usr/bin/vim", "-Nu", "NONE", "-i", "NONE", "-n", "-es",
