@@ -24,7 +24,12 @@ build_row() {
         set -- "$@" -Wl,-unexported_symbol,_ashell_worker_stage_native_exec
     fi
     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-install_name,@rpath/libPreparedWorker.dylib -Wl,-undefined,dynamic_lookup -dynamiclib -I "$source/ShellWorkers" "$source/ShellWorkers/Worker.m" "$source/ShellWorkers/NativePane.m" -o "$out/Frameworks/libPreparedWorker.dylib"
-    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" -o "$out/check"
+    local host=(xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m")
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp "${host[@]}" "$@" -o "$out/check"
+    if [[ $mode_arg == --native-exec && $out == */green ]]; then
+        # The scene must export its own exec entry point, as the real app does.
+        env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp "${host[@]}" -o "$out/scene"
+    fi
     plutil -create xml1 "$out/commandDictionary.plist"
     plutil -insert broker-admission-fixture -json '["MAIN","broker_admission_fixture","","no"]' "$out/commandDictionary.plist"
     if [[ $mode_arg == --aot-host || $mode_arg == --aot-host-null ]]; then
@@ -40,7 +45,7 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-scene-groups ]]; then
+    if [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
         cp "$indexed_image" "$home/Documents/image.wasm"
     elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
@@ -57,7 +62,9 @@ run_row() {
             ! cmp -s "$indexed_checkpoint" "$home/valid.asw" || return 1
         fi
     fi
-    xcrun simctl spawn "$sim" "$row/check" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
+    local executable=check
+    if [[ $mode == scene-direct ]]; then executable=scene; fi
+    xcrun simctl spawn "$sim" "$row/$executable" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
     printf '%s\n' "$status" > "$row/$mode.status"
     printf '%s/%s=%s\n' "${row##*/}" "$mode" "$status"
     local oracle="$row/$mode.log"
@@ -86,6 +93,7 @@ if [[ ${7-} == --native-exec ]]; then
     plutil -insert wasmkit -json '["@rpath/WasmKitCommand.framework/WasmKitCommand","wasmkit","","file"]' "$proof/green/commandDictionary.plist"
     run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
     run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" scene-direct 0 ' two words; $HOME' scene-direct
     run_row "$proof/green" indexed-scene-groups 0 'scene process group: PASS' indexed-scene-groups
     run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
     run_row "$proof/green" tracked 0 process-broker-admission-ok

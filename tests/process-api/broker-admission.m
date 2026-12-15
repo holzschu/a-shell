@@ -506,7 +506,8 @@ int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
         BOOL sceneGroups = argc == 3 && strcmp(argv[2], "indexed-scene-groups") == 0;
-        BOOL nativeExec = sceneGroups || readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
+        BOOL direct = argc == 3 && strcmp(argv[2], "scene-direct") == 0;
+        BOOL nativeExec = direct || sceneGroups || readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
@@ -551,7 +552,7 @@ int main(int argc, char **argv) {
         NSString *cwd = [home stringByAppendingPathComponent:@"Documents"];
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
         // Do not expose worker entry points to the host's RTLD_DEFAULT lookup.
-        void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
+        void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT || direct ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
         assert(workerImage);
         NSObject<AShellPaneWire> *(*workerServiceEntry)(void) = dlsym(workerImage, "ashell_worker_service");
         assert(workerServiceEntry);
@@ -582,16 +583,17 @@ int main(int argc, char **argv) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
             initializeEnvironment();
-            if (sceneGroups) {
+            if (direct || sceneGroups) {
                 extern int ios_execv_async(const char *, char *const []);
                 ios_switchSession("host-command");
                 ios_setContext("host-command");
                 ios_setStreams(stdin, stdout, stderr);
-                char *args[] = {"wasmkit", "image.wasm", "groups", NULL};
+                char *args[] = {"wasmkit", "image.wasm", direct ? "direct" : "groups", NULL};
                 int pid = ios_fork();
                 if (pid < 0 || ios_execv_async(args[0], args)) return 46;
                 ios_waitpid(pid);
                 int status = ios_getCommandStatus();
+                if (direct) return status;
                 if (status) { fprintf(stderr, "scene group status=%d\n", status); return 47; }
                 puts("scene process group: PASS");
                 return 0;

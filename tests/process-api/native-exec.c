@@ -18,6 +18,13 @@ int main(int argc, char **argv) {
         return WEXITSTATUS(status);
     }
     char *args[] = {"alias", "", "two words; $HOME", NULL};
+    if (argc == 2 && !strcmp(argv[1], "direct")) {
+        char *denied[] = {"echo", "unexpected", NULL};
+        execv("/tmp/echo", denied);
+        if (errno != ENOENT) return 75;
+        execvp("echo", args);
+        return 100 + errno;
+    }
     int channel[2];
     if (argc > 1 && pipe(channel) < 0) return 50;
     pid_t pid = fork();
