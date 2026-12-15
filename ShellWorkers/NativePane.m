@@ -208,7 +208,7 @@ typedef struct pane_input_relay {
     // The relay echoes, edits and turns Ctrl-C into an interrupt, like the
     // main terminal does for non-interactive commands.
     pane_job *job;
-    int cooked, interrupt;
+    int cooked, interrupt, hidden_line;
     uint64_t interrupt_deadline;
     // The line is edited at the cursor; pending holds an escape sequence or a
     // UTF-8 character until it is complete. History lasts for one lease.
@@ -260,6 +260,7 @@ static int flush_input(int fd, input_queue *queue) {
 // Echo is best effort: a closed pane also ends the relay through its read side,
 // and a pane that stops reading must not stall the relay, so excess echo is dropped.
 static void echo_input(pane_input_relay *relay, const void *bytes, size_t length) {
+    if (relay->hidden_line) return;
     const char *next = bytes;
     while (length) {
         ssize_t count = send(relay->socket, next, length, MSG_DONTWAIT);
@@ -272,6 +273,7 @@ static void echo_input(pane_input_relay *relay, const void *bytes, size_t length
 
 static void clear_line(pane_input_relay *relay) {
     relay->line_length = relay->cursor = relay->pending_length = 0;
+    relay->hidden_line = 0;
     relay->history_index = relay->history_count;
 }
 
@@ -368,8 +370,10 @@ static int insert_text(pane_input_relay *relay, const unsigned char *bytes, size
         return 0;
     }
     if (relay->line_length + length > limit) {
+        int hidden = relay->hidden_line;
         int error = submit_line(relay);
         if (error) return error;
+        relay->hidden_line = hidden;
     }
     memmove(relay->line + relay->cursor + length, relay->line + relay->cursor,
         relay->line_length - relay->cursor);
@@ -391,7 +395,7 @@ static void replace_line(pane_input_relay *relay, const unsigned char *bytes, si
 
 static void remember_line(pane_input_relay *relay) {
     size_t count = relay->history_count;
-    if (!relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
+    if (relay->hidden_line || !relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
         !memcmp(relay->history[count - 1], relay->line, relay->line_length))) return;
     unsigned char *entry = malloc(relay->line_length);
     if (!entry) return;
@@ -407,6 +411,7 @@ static void remember_line(pane_input_relay *relay) {
 }
 
 static void recall_line(pane_input_relay *relay, int older) {
+    if (relay->hidden_line) return;
     size_t index = relay->history_index;
     if (older ? !index : index == relay->history_count) return;
     if (index == relay->history_count) {
@@ -523,10 +528,19 @@ static int edit_line(pane_input_relay *relay, unsigned char byte) {
 }
 
 static int route_input(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
+    // Sample once per read. A partially hidden line must never be redrawn or
+    // recalled, even if the foreground command restores echo before newline.
+    bool hide = false;
+    if (length && relay->cooked && relay->command && relay->job->logical_terminal) @autoreleasepool {
+        struct termios attrs;
+        int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
+        hide = !control || control(fileno(relay->job->streams[1]), AShellTTYGetAttributes, 0, &attrs) || !(attrs.c_lflag & ECHO);
+    }
     for (size_t i = 0; i < length; i++) {
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && relay->interactive && relay->interactive();
+        if (hide && foreground && !raw) relay->hidden_line = 1;
         if (relay->cooked && relay->command && !raw && byte == 3) {
             clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
