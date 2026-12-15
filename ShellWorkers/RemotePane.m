@@ -243,9 +243,18 @@ static NSData *terminal_identity(int fd) {
                         break;
                     }
                     [attributes getBytes:&attrs length:sizeof(attrs)];
-                    // The logical relay cannot drain output or flush queued input.
-                    if (value != TCSANOW) { status = -ENOTSUP; break; }
-                    domain.terminalAttributes = attrs;
+                    // The cooked relay implements immediate echo changes only.
+                    // Never acknowledge a new interrupt key or mode it won't use.
+                    struct termios current = domain.terminalAttributes;
+                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~ECHO) ||
+                        current.c_iflag != attrs.c_iflag || current.c_oflag != attrs.c_oflag ||
+                        current.c_cflag != attrs.c_cflag || current.c_ispeed != attrs.c_ispeed ||
+                        current.c_ospeed != attrs.c_ospeed || memcmp(current.c_cc, attrs.c_cc, sizeof(current.c_cc))) {
+                        status = -ENOTSUP;
+                        break;
+                    }
+                    current.c_lflag = attrs.c_lflag;
+                    domain.terminalAttributes = current;
                     status = 0;
                     break;
                 }
