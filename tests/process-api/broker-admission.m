@@ -505,7 +505,8 @@ static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
-        BOOL nativeExec = readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
+        BOOL sceneGroups = argc == 3 && strcmp(argv[2], "indexed-scene-groups") == 0;
+        BOOL nativeExec = sceneGroups || readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
@@ -581,6 +582,20 @@ int main(int argc, char **argv) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
             initializeEnvironment();
+            if (sceneGroups) {
+                extern int ios_execv_async(const char *, char *const []);
+                ios_switchSession("host-command");
+                ios_setContext("host-command");
+                ios_setStreams(stdin, stdout, stderr);
+                char *args[] = {"wasmkit", "image.wasm", "groups", NULL};
+                int pid = ios_fork();
+                if (pid < 0 || ios_execv_async(args[0], args)) return 46;
+                ios_waitpid(pid);
+                int status = ios_getCommandStatus();
+                if (status) { fprintf(stderr, "scene group status=%d\n", status); return 47; }
+                puts("scene process group: PASS");
+                return 0;
+            }
             void *kit = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
             if (!kit) { fprintf(stderr, "%s\n", dlerror()); return 23; }
             int (*run)(int, char **, int, const int *, const char *const *, ptrdiff_t, int) =

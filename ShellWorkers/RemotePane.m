@@ -24,14 +24,21 @@
 
 // A pipeline sibling can have changed ios_currentPid() since this command started.
 static pid_t hostCommandPid(void) {
+    bool (*workerRoot)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
+    if (workerRoot && workerRoot()) return -1;
     pid_t (*current)(void) = dlsym(RTLD_DEFAULT, "ios_commandPid");
     return current && ios_getContext() ? current() : -1;
 }
 
+static NSObject<AShellSpawnBrokerWire> *sceneBroker(void);
+
 __attribute__((used, visibility("default"))) int ashell_host_process_control(int operation, int target, int value) {
-    if (operation != AShellProcessGetPID) return -ENOTSUP;
-    pid_t pid = hostCommandPid();
-    return pid > 0 ? pid : -ENOTSUP;
+    if (operation < AShellProcessGetPID || operation > AShellProcessSetSID) return -ENOTSUP;
+    id<AShellSpawnBrokerWire> broker = sceneBroker();
+    if (!broker) return -ENOTSUP;
+    __block int result = -EPIPE;
+    [broker processControlV1:operation target:target value:value reply:^(int status) { result = status; }];
+    return result;
 }
 
 // Bind the guest's initial "." and "/" to the same directory, even if a
@@ -56,7 +63,7 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
-    return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+    return submit_indexed_fork(sceneBroker() ?: ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
@@ -165,6 +172,7 @@ static int reserve_process_id(void) {
 @end
 
 @interface SpawnBroker : NSObject <AShellSpawnBrokerWire>
+@property(nonatomic) pid_t commandPID;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
 @property(nonatomic, weak) NSXPCConnection *leaseConnection;
 @property(nonatomic, strong) NSUUID *leaseRequest;
@@ -184,7 +192,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
 - (void)ensureProcessDomain {
     @synchronized (self) {
         if (self.processDomain) return;
-        int pid = reserve_process_id();
+        int pid = self.commandPID ?: reserve_process_id();
         if (!pid) return;
         ProcessDomain *domain = [ProcessDomain new];
         LogicalProcess *root = [LogicalProcess new];
@@ -364,7 +372,9 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     LogicalProcess *process = [LogicalProcess new];
     @synchronized (domain) {
         if (caller.admitted) {
-            process.pid = reserve_process_id();
+            // The scene PID comes from ios_system, outside the broker allocator.
+            do { process.pid = reserve_process_id(); }
+            while (process.pid && [domain.processes objectForKey:@(process.pid)]);
             process.parentPID = caller.pid;
             process.group = caller.group;
             process.session = caller.session;
@@ -907,3 +917,18 @@ void ashell_pane_release(void *job) {
 }
 
 NSObject<AShellSpawnBrokerWire> *ashell_spawn_broker(void) { return [SpawnBroker new]; }
+
+// ios_system runs a command on its own thread. Its queries and forks must use
+// one process domain so the child inherits the group Bash saw at startup.
+static NSObject<AShellSpawnBrokerWire> *sceneBroker(void) {
+    pid_t pid = hostCommandPid();
+    if (pid <= 0) return nil;
+    NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
+    SpawnBroker *broker = thread[@"AShellSceneBroker"];
+    if (broker.commandPID != pid) {
+        broker = [SpawnBroker new];
+        broker.commandPID = pid;
+        thread[@"AShellSceneBroker"] = broker;
+    }
+    return broker;
+}

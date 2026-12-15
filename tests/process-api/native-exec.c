@@ -1,8 +1,22 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
+#include <string.h>
 int main(int argc, char **argv) {
-    (void)argv;
+    if (argc == 2 && !strcmp(argv[1], "groups")) {
+        pid_t parent = getpid();
+        if (parent <= 0 || getpgrp() != parent || getsid(0) != parent) return 70;
+        pid_t child = fork();
+        if (child < 0) return 71;
+        if (!child) {
+            if (getpid() == parent || getppid() != parent) _exit(72);
+            if (getpgrp() != parent || getsid(0) != parent) _exit(73);
+            _exit(0);
+        }
+        int status;
+        if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return 74;
+        return WEXITSTATUS(status);
+    }
     char *args[] = {"alias", "", "two words; $HOME", NULL};
     int channel[2];
     if (argc > 1 && pipe(channel) < 0) return 50;

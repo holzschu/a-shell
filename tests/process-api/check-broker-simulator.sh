@@ -40,7 +40,9 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+    if [[ $mode == indexed-scene-groups ]]; then
+        cp "$indexed_image" "$home/Documents/image.wasm"
+    elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
     elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
@@ -81,8 +83,10 @@ if [[ ${7-} == --native-exec ]]; then
         chmod 755 "$proof/$row/bin/echo"
         plutil -insert echo -json '["@rpath/shell.framework/shell","echo_main","n","no"]' "$proof/$row/commandDictionary.plist"
     done
+    plutil -insert wasmkit -json '["@rpath/WasmKitCommand.framework/WasmKitCommand","wasmkit","","file"]' "$proof/green/commandDictionary.plist"
     run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
     run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" indexed-scene-groups 0 'scene process group: PASS' indexed-scene-groups
     run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
