@@ -3,9 +3,9 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
+      ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -33,10 +33,15 @@ run_row() {
     shift 4
     home=$(mktemp -d "$row/home.XXXXXXXX")
     mkdir "$home/Documents"
+    if [[ $mode == command-tty ]]; then
+        cp "$command_tty_guest" "$home/Documents/tty-redirection.wasm"
+    fi
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
+    if [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+    elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
         if [[ $mode == aot-indexed-bad-digest ]]; then
@@ -134,6 +139,22 @@ if [[ ${7-} == --indexed-broker-jobs ]]; then
     run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
     exit 0
 fi
+if [[ ${7-} == --native-exec ]]; then
+    indexed_image=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+        ditto "${10}" "$proof/$row/Frameworks/shell.framework"
+        mkdir "$proof/$row/bin"
+        touch "$proof/$row/bin/echo"
+        chmod 755 "$proof/$row/bin/echo"
+        plutil -insert echo -json '["@rpath/shell.framework/shell","echo_main","n","no"]' "$proof/$row/commandDictionary.plist"
+    done
+    run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
+    run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
+    exit 0
+fi
 if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
     ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
@@ -147,7 +168,7 @@ if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
-if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
+if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-receipt-poll || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     if [[ ${7-} == --aot-indexed ]]; then
         run_row "$proof/green" aot-indexed-unavailable 0 process-aot-indexed-refused-ok aot-indexed-unavailable
@@ -164,6 +185,11 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
         run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
         run_row "$proof/green" aot-indexed-release 0 process-aot-indexed-release-ok aot-indexed-release
         run_row "$proof/green" aot-indexed-bad-digest 0 process-aot-indexed-refused-ok aot-indexed-refused
+        exit 0
+    fi
+    if [[ ${7-} == --indexed-receipt-poll ]]; then
+        run_row "$proof/red" indexed-receipt-poll 109 'indexed worker receipt poll unavailable' indexed-receipt-poll
+        run_row "$proof/green" indexed-receipt-poll 0 process-indexed-receipt-poll-ok indexed-receipt-poll
         exit 0
     fi
     if [[ ${7-} == --indexed-pid ]]; then
@@ -183,6 +209,14 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --command-tty ]]; then
+    command_tty_guest=$9
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" command-tty 1 'command tty guest exit 1: redirect /dev/tty: No such device or address' command-tty
+    run_row "$proof/green" command-tty 0 process-worker-command-tty-ok command-tty
     exit 0
 fi
 if [[ ${7-} == --logical-root ]]; then

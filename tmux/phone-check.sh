@@ -34,6 +34,8 @@ i=0
 while test "$i" -lt 20; do
     tmux -V < "$directory/version" > "$directory/file"
     cat "$directory/version" | tmux -V > "$directory/pipe-in"
+    IFS= read -r piped_version < "$directory/pipe-in"
+    test "$piped_version" = "tmux 3.8"
     tmux -V | cat > "$directory/pipe-out"
     version=$(tmux -V)
     test "$version" = 'tmux 3.8'

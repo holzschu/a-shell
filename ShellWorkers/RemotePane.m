@@ -30,6 +30,10 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
     return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
 }
 
+__attribute__((used, visibility("default"))) int ashell_worker_poll_indexed_fork(void *job, int *status) {
+    return poll_indexed_fork(job, status);
+}
+
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
     return reap_indexed_fork(job, status);
 }
@@ -119,6 +123,8 @@ static int guest_job_control(RemotePane *pane, int signal) {
     }
     if ((signal == SIGSTOP || signal == SIGTSTP) && !pane.stopRequested) pane.stopRequested = signal;
     if (pane.stopRequested && parked && !pane.guestStopped) {
+        // A new stop supersedes a continuation the parent hasn't observed.
+        pane.continuedPending = NO;
         pane.guestStopped = YES;
         pane.stoppedPending = W_STOPCODE(pane.stopRequested);
     }
@@ -243,7 +249,18 @@ static NSData *terminal_identity(int fd) {
                         break;
                     }
                     [attributes getBytes:&attrs length:sizeof(attrs)];
-                    domain.terminalAttributes = attrs;
+                    // The cooked relay implements immediate echo changes only.
+                    // Never acknowledge a new interrupt key or mode it won't use.
+                    struct termios current = domain.terminalAttributes;
+                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~ECHO) ||
+                        current.c_iflag != attrs.c_iflag || current.c_oflag != attrs.c_oflag ||
+                        current.c_cflag != attrs.c_cflag || current.c_ispeed != attrs.c_ispeed ||
+                        current.c_ospeed != attrs.c_ospeed || memcmp(current.c_cc, attrs.c_cc, sizeof(current.c_cc))) {
+                        status = -ENOTSUP;
+                        break;
+                    }
+                    current.c_lflag = attrs.c_lflag;
+                    domain.terminalAttributes = current;
                     status = 0;
                     break;
                 }
@@ -289,7 +306,7 @@ static NSData *terminal_identity(int fd) {
     }
     if (!pane) return -ECHILD;
     @synchronized (pane.guestJobLock) {
-        int error = (flags & AShellJobStopped) && pane.stopRequested && !pane.guestStopped
+        int error = pane.stopRequested && !pane.guestStopped
             ? guest_job_control(pane, 0) : 0;
         if ((flags & AShellJobStopped) && pane.stoppedPending) {
             int status = pane.stoppedPending;
@@ -751,8 +768,10 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         // A pathname alone grants no access to the containing app's private files.
         NSData *cwdBookmark = [cwdURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure];
+        // An absolute container-root bookmark can resolve to the extension's
+        // own home. Anchor the grant to the host Documents directory.
         NSData *homeBookmark = cwdBookmark ? [homeURL
-            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
+            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:documentsURL error:&bookmarkFailure] : nil;
         NSData *documentsBookmark = homeBookmark ? [documentsURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
         if (!cwdBookmark || !homeBookmark || !documentsBookmark) {

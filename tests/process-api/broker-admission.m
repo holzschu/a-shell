@@ -14,6 +14,7 @@
 #include "ProcessGrantWire.h"
 
 static dispatch_semaphore_t indexedEntry, indexedStart;
+static BOOL stopTwice;
 
 // The fixture keeps the worker in a dylib; the extension exports this in MAIN.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
@@ -24,6 +25,14 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
     if (indexedEntry) {
         dispatch_semaphore_signal(indexedEntry);
         dispatch_semaphore_wait(indexedStart, DISPATCH_TIME_FOREVER);
+        if (stopTwice) {
+            // Hold the guest between checkpoints while the parent requests another stop.
+            void (*checkpoint)(void) = dlsym(worker, "herdr_worker_guest_checkpoint");
+            assert(checkpoint);
+            checkpoint();
+            dispatch_semaphore_signal(indexedEntry);
+            dispatch_semaphore_wait(indexedStart, DISPATCH_TIME_FOREVER);
+        }
     }
     return entry(argc, argv);
 }
@@ -128,16 +137,18 @@ static NSXPCConnection *connect_broker(NSXPCListener *listener) {
 }
 @end
 
-static int check_indexed_sender(BOOL losePID) {
+static int check_indexed_sender(BOOL losePID, BOOL pollReceipt) {
     // Host and extension export the same command ABI in different products.
     // Resolve the extension's entry points explicitly in the co-process fixture.
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
     assert(worker);
     int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *, size_t, int, int, int, void **, int *) = dlsym(worker, "ashell_worker_submit_indexed_fork");
     int (*reap)(void *, int *) = dlsym(worker, "ashell_worker_reap_indexed_fork");
+    int (*pollExit)(void *, int *) = dlsym(worker, "ashell_worker_poll_indexed_fork");
     void (*release)(void *) = dlsym(worker, "ashell_worker_release_indexed_fork");
     dlclose(worker);
     if (!submit || !reap || !release) { puts("indexed worker sender unavailable"); return 87; }
+    if (pollReceipt && !pollExit) { puts("indexed worker receipt poll unavailable"); return 109; }
     char cwd[PATH_MAX], imagePath[PATH_MAX], checkpointPath[PATH_MAX];
     const char *home = getenv("ASHELL_FIXTURE_HOME");
     assert(home && getcwd(cwd, sizeof(cwd)));
@@ -160,6 +171,21 @@ static int check_indexed_sender(BOOL losePID) {
     struct pollfd readEnd = {pipeFD[0], POLLIN, 0};
     char byte;
     assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 1 && byte == 'P');
+    if (pollReceipt) {
+        assert(pollExit(NULL, &status) == -EINVAL && pollExit(job, NULL) == -EINVAL);
+        for (unsigned i = 0; i < 300 && !(error = pollExit(job, &status)); ++i) usleep(10000);
+        assert(error == 1 && status == 110);
+        status = -1;
+        assert(pollExit(job, &status) == 1 && status == 110);
+        status = -1;
+        assert(reap(job, &status) == 1 && WIFEXITED(status) && WEXITSTATUS(status) == 110);
+        status = -1;
+        assert(pollExit(job, &status) == -ESRCH && status == -1);
+        assert(reap(job, &status) == -ECHILD && status == -1);
+        release(job);
+        assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 0 && close(pipeFD[0]) == 0);
+        return 0;
+    }
     do {
         error = reap(job, &status);
         if (!error) usleep(10000);
@@ -238,6 +264,14 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         assert(pthread_sigmask(0, NULL, &mask) == 0);
         return sigismember(&mask, SIGHUP) ? 84 : 0;
     }
+    if (ios_getenv("ASHELL_FIXTURE_COMMAND_TTY")) {
+        void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
+        if (!framework) { fprintf(stderr, "%s\n", dlerror()); return 105; }
+        int (*run)(int, char **) = dlsym(framework, "wasmkit");
+        if (!run || access("tty-redirection.wasm", R_OK)) return 106;
+        char *guestArgs[] = {"wasmkit", "tty-redirection.wasm", NULL};
+        return run(2, guestArgs);
+    }
     if (ios_getenv("ASHELL_FIXTURE_TERMINAL")) {
         int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
         if (!control) return 94;
@@ -246,6 +280,35 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         if (control(input, 0, 0, &attrs) || !(attrs.c_lflag & ICANON) || attrs.c_cc[VINTR] != 3) return 95;
         attrs.c_lflag &= ~ECHO;
         if (control(input, 1, TCSANOW, &attrs) || control(output, 0, 0, &attrs) || (attrs.c_lflag & ECHO)) return 96;
+        {
+            void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+            assert(worker);
+            int (*begin)(FILE **, void **) = dlsym(worker, "ashell_pane_begin_foreground_input");
+            int (*end)(void *) = dlsym(worker, "ashell_pane_end_foreground_input");
+            FILE *reader = thread_stdin;
+            void *lease = NULL;
+            assert(begin && end && !begin(&reader, &lease) && lease);
+            for (int i = 0; i < 2; ++i) {
+                if (i) {
+                    attrs.c_lflag |= ECHO;
+                    assert(!control(output, AShellTTYSetAttributes, TCSANOW, &attrs));
+                }
+                assert(write(output, "!", 1) == 1);
+                assert(fgetc(reader) == (i ? 'Y' : 'X') && fgetc(reader) == '\n');
+            }
+            assert(!end(lease));
+            dlclose(worker);
+            assert(control(output, AShellTTYSetAttributes, TCSADRAIN, &attrs) == -ENOTSUP);
+            assert(control(output, AShellTTYSetAttributes, TCSAFLUSH, &attrs) == -ENOTSUP);
+            struct termios unsupported = attrs;
+            unsupported.c_lflag &= ~(ISIG | ECHO);
+            assert(control(output, AShellTTYSetAttributes, TCSANOW, &unsupported) == -ENOTSUP);
+            unsupported = attrs;
+            unsupported.c_cc[VINTR] = 7;
+            assert(control(output, AShellTTYSetAttributes, TCSANOW, &unsupported) == -ENOTSUP);
+            assert(!control(input, AShellTTYGetAttributes, 0, &unsupported));
+            assert(unsupported.c_lflag == attrs.c_lflag && unsupported.c_cc[VINTR] == attrs.c_cc[VINTR]);
+        }
         int unrelated[2];
         if (pipe(unrelated)) return 97;
         int rejected = control(unrelated[0], 0, 0, &attrs);
@@ -295,6 +358,21 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         if (pid <= 0 || control(AShellProcessGetPGID, 0, 0) != pid ||
             terminal(AShellTTYGetForegroundGroup, UINT64_C(0x100000003), 0) != pid ||
             control(AShellProcessSetSID, 0, 0) != -EPERM) return 93;
+    }
+    if (ios_getenv("ASHELL_FIXTURE_TRACKED_TTY")) {
+        void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+        assert(worker);
+        int (*begin)(FILE **, void **) = dlsym(worker, "ashell_pane_begin_foreground_input");
+        int (*end)(void *) = dlsym(worker, "ashell_pane_end_foreground_input");
+        FILE *reader = thread_stdin;
+        void *lease = NULL;
+        assert(begin && end && !begin(&reader, &lease) && lease);
+        assert(write(fileno(thread_stdout), "!", 1) == 1);
+        for (int i = 0; i < 2; ++i) assert(fgetc(reader) == 'Z' && fgetc(reader) == '\n');
+        assert(!end(lease));
+        dlclose(worker);
+        assert(write(fileno(thread_stdout), ".", 1) == 1);
+        return 3;
     }
     if (ios_getenv("ASHELL_FIXTURE_HOLD_EXIT")) {
         char byte;
@@ -598,6 +676,21 @@ static void check_indexed(id<AShellSpawnBrokerWire> broker, NSString *home, NSSt
                 _Exit(81);
             }
             assert(afterResume == 0);
+            if (stopTwice) {
+                assert(dispatch_semaphore_wait(indexedEntry, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+                [broker signalChildV1:request signal:SIGSTOP reply:^(int result) { code = result; }];
+                assert(code == 0);
+                dispatch_semaphore_signal(indexedStart);
+                int nextStop = 0;
+                for (unsigned i = 0; !nextStop && i < 100; ++i) {
+                    nextStop = job_event(broker, pid, AShellJobStopped);
+                    if (!nextStop) usleep(10000);
+                }
+                assert(nextStop == W_STOPCODE(SIGSTOP));
+                assert(job_event(broker, pid, AShellJobContinued) == 0);
+                [broker signalChildV1:request signal:SIGCONT reply:^(int result) { code = result; }];
+                assert(code == 0);
+            }
             assert(job_event(broker, pid, AShellJobContinued | AShellJobPeek) == W_STOPCODE(SIGCONT));
             assert(job_event(broker, pid, AShellJobContinued) == W_STOPCODE(SIGCONT));
             assert(job_event(broker, pid, AShellJobContinued) == 0);
@@ -685,13 +778,33 @@ static void verify_signal(id<AShellSpawnBrokerWire> broker, NSUUID *request) {
     assert(code == 0);
 }
 
+static BOOL check_terminal_echo(int fd) {
+    struct pollfd ready = {fd, POLLIN, 0};
+    if (poll(&ready, 1, 0) <= 0 || !(ready.revents & POLLIN)) return NO;
+    char marker;
+    if (read(fd, &marker, 1) != 1) return NO;
+    assert(marker == '!');
+    assert(write(fd, "\003X\n", 3) == 3);
+    // The next byte must be the second prompt, without echoing Ctrl-C or X.
+    assert(read(fd, &marker, 1) == 1 && marker == '!');
+    // The up arrow must not recall the hidden line after echo is restored.
+    assert(write(fd, "\033[AY\n", 5) == 5);
+    char echo[3];
+    assert(recv(fd, echo, sizeof(echo), MSG_WAITALL) == sizeof(echo));
+    assert(!memcmp(echo, "Y\r\n", sizeof(echo)));
+    return YES;
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
+        BOOL nativeExec = readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
-        BOOL indexedSender = losePID || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
+        BOOL pollReceipt = argc == 3 && strcmp(argv[2], "indexed-receipt-poll") == 0;
+        BOOL indexedSender = nativeExec || losePID || pollReceipt || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         int brokerJobs = NoBrokerJobs;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-jobs") == 0) brokerJobs = ConsumeStop;
         if (argc == 3 && strcmp(argv[2], "indexed-broker-peek") == 0) brokerJobs = PeekStop;
@@ -699,12 +812,14 @@ int main(int argc, char **argv) {
         if (argc == 3 && strcmp(argv[2], "indexed-broker-tstp") == 0) brokerJobs = ConsumeTerminalStop;
         BOOL indexedPause = brokerJobs || (argc == 3 && strcmp(argv[2], "indexed-pause") == 0);
         BOOL indexedCommit = indexedPause || (argc == 3 && strcmp(argv[2], "indexed-commit") == 0);
+        stopTwice = brokerJobs == ConsumeStop;
         if (indexedPause) {
             indexedEntry = dispatch_semaphore_create(0);
             indexedStart = dispatch_semaphore_create(0);
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
+        bool commandTTY = argc == 3 && strcmp(argv[2], "command-tty") == 0;
         bool hupMaskTTY = argc == 3 && strcmp(argv[2], "pane-hup-mask") == 0;
         bool hupMaskRedirected = argc == 3 && strcmp(argv[2], "redirected-hup-mask") == 0;
         bool paneHangup = argc == 3 && strcmp(argv[2], "pane-hangup") == 0;
@@ -738,12 +853,8 @@ int main(int argc, char **argv) {
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
         bool noTerminal = argc == 3 && strcmp(argv[2], "worker-endpoints-no-tty") == 0;
         bool workerEndpoints = noTerminal || (argc == 3 && strcmp(argv[2], "worker-endpoints") == 0);
-        if (workerEndpoints && !dlsym(RTLD_DEFAULT, "herdr_worker_guest_checkpoint")) {
-            puts("worker terminal and pause endpoints unavailable");
-            return 85;
-        }
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -784,17 +895,23 @@ int main(int argc, char **argv) {
             else if (!status) puts("logical pane command can receive SIGHUP");
             return status;
         }
+        if (workerEndpoints && !dlsym(workerImage, "herdr_worker_guest_checkpoint")) {
+            puts("worker terminal and pause endpoints unavailable");
+            return 85;
+        }
         NSObject<AShellPaneWire> *(*workerServiceEntry)(void) = dlsym(workerImage, "ashell_worker_service");
         assert(workerServiceEntry);
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        // Pane close terminates the worker; substitute that boundary so the fixture survives it.
-        if (hostAOT || indexedSender || aot || indexedCommit || indexedRelease || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        // Releasing a terminal pane terminates its extension. Here the worker
+        // shares the test process, so use the same termination boundary as indexed guests.
+        BOOL passCommit = hostAOT || indexedSender || aot || indexedCommit || indexedRelease || workerEndpoints || logicalRoot || commandTTY || paneHangup;
+        if (passCommit || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.marker = marker;
-            fault.passCommit = hostAOT || indexedSender || indexedCommit || indexedRelease || aot || paneHangup;
+            fault.passCommit = passCommit;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -810,6 +927,52 @@ int main(int argc, char **argv) {
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_for_fixture(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
+        if (nativeExec) {
+            assert(chdir(cwd.fileSystemRepresentation) == 0);
+            assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+            initializeEnvironment();
+            void *kit = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
+            if (!kit) { fprintf(stderr, "%s\n", dlerror()); return 23; }
+            int (*run)(int, char **, int, const int *, const char *const *, ptrdiff_t, int) =
+                dlsym(kit, "wasmkit_with_exact_process_grant");
+            assert(run);
+            int image = open("../image.wasm", O_RDONLY), directory = open(".", O_RDONLY | O_DIRECTORY);
+            int input = open("/dev/null", O_RDONLY), output[2];
+            assert(image >= 0 && directory >= 0 && input >= 0 && pipe(output) == 0);
+            const int records[] = {input, 0, 0, output[1], 1, 0, STDERR_FILENO, 2, 0};
+            const char *labels[] = {NULL, NULL, NULL};
+            char *guest[] = {"wasmkit", "image.wasm", readToEOF ? "pipe" : NULL, NULL};
+            char **args = guest;
+            const int *entries = records;
+            const char *const *names = labels;
+            __block int status = -1;
+            dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+            [NSThread detachNewThreadWithBlock:^{
+                ios_switchSession("host-native-exec");
+                ios_setStreams(stdin, stdout, stderr);
+                thread_stdin = stdin;
+                thread_stdout = stdout;
+                thread_stderr = stderr;
+                status = run(readToEOF ? 3 : 2, args, image, entries, names, 3, directory);
+                dispatch_semaphore_signal(finished);
+            }];
+            dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+            close(input);
+            close(output[1]);
+            close(directory);
+            close(image);
+            if (status) { fprintf(stderr, "guest status=%d\n", status); return 24; }
+            char bytes[40] = {0};
+            assert(fcntl(output[0], F_SETFL, O_NONBLOCK) == 0);
+            int n = (int)read(output[0], bytes, sizeof(bytes));
+            if (n != 18 || memcmp(bytes, " two words; $HOME\n", 18)) {
+                fprintf(stderr, "guest output length %d\n", n);
+                return 25;
+            }
+            close(output[0]);
+            puts("indexed native fork/exec/wait: PASS");
+            return 0;
+        }
         if (hostAOT) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
@@ -892,8 +1055,8 @@ int main(int argc, char **argv) {
             assert(admission == EINVAL);
             assert(setenv("ASHELL_FIXTURE_HOME", home.fileSystemRepresentation, 1) == 0);
             assert(chdir(cwd.fileSystemRepresentation) == 0);
-            int code = check_indexed_sender(losePID);
-            if (!code) puts("process-indexed-sender-ok");
+            int code = check_indexed_sender(losePID, pollReceipt);
+            if (!code) puts(pollReceipt ? "process-indexed-receipt-poll-ok" : "process-indexed-sender-ok");
             return code;
         }
         if (indexedCommit || indexedRelease || aot) {
@@ -1012,10 +1175,11 @@ int main(int argc, char **argv) {
             puts("process-pane-close-hangup-ok");
             return 0;
         }
-        if (logicalRoot) {
+        if (logicalRoot || commandTTY) {
             __block NSString *child;
             __block NSFileHandle *terminal;
-            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_TERMINAL=1"]
+            NSString *fixture = commandTTY ? @"ASHELL_FIXTURE_COMMAND_TTY=1" : @"ASHELL_FIXTURE_TERMINAL=1";
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], fixture]
                            cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
                 code = result;
                 child = token;
@@ -1023,17 +1187,51 @@ int main(int argc, char **argv) {
                 assert(result || (stream && !stderrStream));
             }];
             assert(code == 0 && child);
+            NSData *expected = [@"tty\ntty\n" dataUsingEncoding:NSUTF8StringEncoding];
+            NSMutableData *bytes = [NSMutableData data];
+            BOOL inputSent = NO;
+            BOOL echoed = NO;
             __block int status = 0;
-            do {
+            for (unsigned i = 0; !code && (!commandTTY || i < 300); ++i) {
+                if (commandTTY && !inputSent) {
+                    struct pollfd output = {.fd = terminal.fileDescriptor, .events = POLLIN};
+                    if (poll(&output, 1, 0) > 0 && (output.revents & POLLIN)) {
+                        char chunk[256];
+                        ssize_t count = read(output.fd, chunk, sizeof(chunk));
+                        if (count > 0) [bytes appendBytes:chunk length:(NSUInteger)count];
+                    }
+                    // Do not feed input to an already-failed baseline guest.
+                    if ([bytes isEqualToData:expected]) {
+                        [terminal writeData:[@"R\n" dataUsingEncoding:NSUTF8StringEncoding]];
+                        inputSent = YES;
+                    }
+                }
+                if (logicalRoot && !echoed) echoed = check_terminal_echo(terminal.fileDescriptor);
                 [initial pollChild:child reply:^(int result, int value) { code = result; status = value; }];
                 if (!code) usleep(10000);
-            } while (!code);
+            }
+            if (!code) {
+                [initial releaseChild:child];
+                return 108;
+            }
             assert(code == 1);
+            if (commandTTY) {
+                [bytes appendData:[terminal readDataToEndOfFile]];
+                [initial releaseChild:child];
+                if (status != 0) {
+                    fprintf(stderr, "command tty guest exit %d: %.*s\n", status, (int)bytes.length, (const char *)bytes.bytes);
+                    return status;
+                }
+                if (!inputSent || ![bytes isEqualToData:expected]) return 107;
+                puts("process-worker-command-tty-ok");
+                return 0;
+            }
             if (status == 94) {
                 [initial releaseChild:child];
                 puts("worker has no authenticated logical terminal callback");
                 return 80;
             }
+            if (!status) assert(echoed);
             if (status) fprintf(stderr, "logical terminal fixture exited %d\n", status);
             assert(status == 0);
             // Even a real descriptor from this pane is not enough on a foreign connection.
@@ -1075,7 +1273,8 @@ int main(int argc, char **argv) {
         [initial releaseChild:refused.UUIDString];
         assert(access(marker.fileSystemRepresentation, F_OK) == -1 && errno == ENOENT);
         NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithObject:[NSString stringWithFormat:@"HOME=%@", home]];
-        if (simulateExecutorDeath || trackedSignal || workerEndpoints) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
+        if (workerEndpoints && !noTerminal) [environment addObject:@"ASHELL_FIXTURE_TRACKED_TTY=1"];
+        else if (simulateExecutorDeath || trackedSignal || workerEndpoints) [environment addObject:@"ASHELL_FIXTURE_HOLD_EXIT=1"];
         if (nullDevice) {
             [environment addObject:@"ASHELL_FIXTURE_NULL_DEVICE=1"];
             if ([[NSFileManager defaultManager] fileExistsAtPath:[cwd stringByAppendingPathComponent:@"null-guest.wasm"]])
@@ -1126,6 +1325,19 @@ int main(int argc, char **argv) {
             [owner guestJobControlV1:request signal:SIGSTOP reply:^(int result, BOOL parked) {
                 assert(result == ENOTSUP && !parked);
             }];
+            // A tracked TTY is cooked locally, without a registered root terminal.
+            int stream = output.fileDescriptor;
+            char prompt;
+            assert(read(stream, &prompt, 1) == 1 && prompt == '!');
+            assert(write(stream, "Z\n\033[A\n", 6) == 6);
+            char line[3];
+            assert(recv(stream, line, sizeof(line), MSG_WAITALL) == sizeof(line));
+            assert(!memcmp(line, "Z\r\n", sizeof(line)));
+            BOOL recalled = NO;
+            while (read(stream, &prompt, 1) == 1 && prompt != '.') {
+                if (prompt == 'Z') recalled = YES;
+            }
+            assert(recalled && prompt == '.');
             [foreignWorker invalidate];
             puts("process-worker-endpoint-scope-ok");
             fflush(stdout);
