@@ -154,7 +154,7 @@ jobs:
             cat "$WASI_SDK_PATH/VERSION"
           } > "$RUNNER_TEMP/posix-receipts/package-inputs"
       - name: Run stock pkg and wasmkit inside each app
-        timeout-minutes: 10
+        timeout-minutes: 15
         shell: bash
         run: |
           apps="$RUNNER_TEMP/posix-apps"
