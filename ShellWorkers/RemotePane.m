@@ -247,10 +247,11 @@ static NSData *terminal_identity(int fd) {
                         break;
                     }
                     [attributes getBytes:&attrs length:sizeof(attrs)];
-                    // The cooked relay implements immediate echo changes only.
-                    // Never acknowledge a new interrupt key or mode it won't use.
+                    // Promoted command input also uses ICANON and VEOF. Keep
+                    // rejecting changes to keys the relay does not interpret.
                     struct termios current = domain.terminalAttributes;
-                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~ECHO) ||
+                    current.c_cc[VEOF] = attrs.c_cc[VEOF];
+                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~(ECHO | ICANON)) ||
                         current.c_iflag != attrs.c_iflag || current.c_oflag != attrs.c_oflag ||
                         current.c_cflag != attrs.c_cflag || current.c_ispeed != attrs.c_ispeed ||
                         current.c_ospeed != attrs.c_ospeed || memcmp(current.c_cc, attrs.c_cc, sizeof(current.c_cc))) {
