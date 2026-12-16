@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -117,6 +118,7 @@ def fetch(cache, source):
     if not archive.exists():
         with tempfile.TemporaryDirectory(dir=cache) as temporary:
             incoming = Path(temporary) / "download.zip"
+            deadline = time.monotonic() + 300
             response = subprocess.run(
                 [
                     "curl",
@@ -149,9 +151,33 @@ def fetch(cache, source):
             )
             label = Path(urlsplit(url).path).name or sha
             if response.returncode:
-                raise ArchiveError(
-                    f"Archive {label}: download failed (curl exit {response.returncode}, HTTP {response.stdout})"
+                error = f"Archive {label}: download failed (curl exit {response.returncode}, HTTP {response.stdout})"
+                # nightly.link may return 500 even while GitHub still serves the pinned ZIP.
+                artifact = re.fullmatch(
+                    r"https://nightly\.link/([\w-]+/[\w-][\w.-]*)/actions/artifacts/([0-9]+)\.zip",
+                    url,
+                    re.ASCII,
                 )
+                remaining = deadline - time.monotonic()
+                if not (
+                    artifact and response.returncode == 22
+                    and re.fullmatch(r"5[0-9]{2}", response.stdout)
+                    and remaining > 0 and shutil.which("gh")
+                ):
+                    raise ArchiveError(error)
+                repo, number = artifact.groups()
+                endpoint = f"repos/{repo}/actions/artifacts/{number}/zip"
+                try:
+                    with incoming.open("wb") as stream:
+                        subprocess.run(
+                            ["gh", "api", "--hostname", "github.com", endpoint],
+                            stdout=stream,
+                            stderr=subprocess.DEVNULL,
+                            timeout=min(90, remaining),
+                            check=True,
+                        )
+                except (OSError, subprocess.SubprocessError) as exc:
+                    raise ArchiveError(f"{error}, GitHub API download failed") from exc
             if digest(incoming) != sha:
                 raise ArchiveError(f"Archive {label}: download SHA-256 mismatch")
             incoming.replace(archive)

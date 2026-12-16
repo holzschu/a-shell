@@ -24,6 +24,68 @@
 #include "ProcessGrant.h"
 #include "WorkerLog.h"
 
+// Darwin's native termios has machine-width fields; keep them off the guest wire.
+typedef struct {
+    uint32_t iflag, oflag, cflag, lflag;
+    uint8_t cc[20];
+    uint32_t ispeed, ospeed;
+} TerminalAttributes;
+_Static_assert(sizeof(TerminalAttributes) == ASHELL_TERMIOS_SIZE && NCCS == 20, "termios wire layout");
+
+static int terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device, int drained) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    struct stat info;
+    if (fstat(fd, &info) != 0) return -errno;
+    if (!S_ISCHR(info.st_mode)) return -ENOTTY;
+    struct termios native;
+    if (tcgetattr(fd, &native) != 0) {
+        // Character drivers such as /dev/null can use a different ioctl errno.
+        int error = errno;
+        return error == EINTR || error == EBADF ? -error : -ENOTTY;
+    }
+    if (operation >= AShellTTYGetGroup) {
+        if (!device) return -EFAULT;
+        *device = (uint32_t)info.st_rdev;
+        return 0;
+    }
+    if (!attributes) return -EFAULT;
+    if (operation == AShellTTYGetAttributes) {
+        TerminalAttributes result = {
+            .iflag = native.c_iflag, .oflag = native.c_oflag,
+            .cflag = native.c_cflag, .lflag = native.c_lflag,
+            .ispeed = cfgetispeed(&native), .ospeed = cfgetospeed(&native),
+        };
+        memcpy(result.cc, native.c_cc, sizeof(result.cc));
+        memcpy(attributes, &result, sizeof(result));
+        return 0;
+    }
+    if (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH) return -EINVAL;
+    TerminalAttributes input;
+    memcpy(&input, attributes, sizeof(input));
+    // Darwin does not know the broker's logical groups.
+    if ((native.c_lflag ^ input.lflag) & (ISIG | TOSTOP)) return -ENOTSUP;
+    native.c_iflag = input.iflag;
+    native.c_oflag = input.oflag;
+    native.c_cflag = input.cflag;
+    native.c_lflag = input.lflag;
+    memcpy(native.c_cc, input.cc, sizeof(input.cc));
+    if (cfsetispeed(&native, input.ispeed) || cfsetospeed(&native, input.ospeed)) return -errno;
+    if (drained) {
+        if (value == TCSAFLUSH && tcflush(fd, TCIFLUSH) != 0) return -errno;
+        value = TCSANOW;
+    }
+    return tcsetattr(fd, value, &native) == 0 ? 0 : -errno;
+}
+
+__attribute__((used, visibility("default")))
+int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device) {
+    return terminal_attributes(fd, operation, value, attributes, device, 0);
+}
+
+int ashell_terminal_set_drained(int fd, int action, void *attributes) {
+    return terminal_attributes(fd, AShellTTYSetAttributes, action, attributes, NULL, 1);
+}
+
 // Each extension process owns one active native pane.
 static _Atomic int pane_in_flight;
 // Stock explicit-PID setter avoids the libc setenv fallback for the parent PID.
@@ -40,7 +102,7 @@ typedef struct {
     struct rusage usage;
     int usage_available;
     int completion_writer;
-    int peer_control, input_closed, is_pty;
+    int peer_control, input_closed, is_pty, logical_terminal, registered_terminal;
     atomic_int interactive;
     atomic_int foreground_command_pid;
     unsigned char eof_key;
@@ -93,9 +155,38 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ash
     *run = job->run_indexed;
     return job->indexed_state;
 }
+
+// An indexed child can exchange the guest for a command packaged with this
+// worker. Never derive an image name from an arbitrary path or guest APPDIR.
+__attribute__((used, visibility("default")))
+int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
+                                    const int streams[3], int directory) {
+    const ashell_owned_process_grant *grant;
+    ashell_indexed_run run;
+    if (!ashell_worker_borrow_indexed(&grant, &run)) return ESRCH;
+    int (*stage)(const char *, char *const [], char *const [], const int *, int) =
+        dlsym(RTLD_DEFAULT, "ios_stage_registered_worker_exec");
+    if (!stage) return ENOTSUP;
+    if (!path || !*path) return ENOENT;
+    NSString *input = [NSString stringWithUTF8String:path];
+    NSString *name = input.lastPathComponent;
+    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return ENOENT;
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *relative = [@"bin" stringByAppendingPathComponent:name];
+    NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
+    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
+        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
+            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return ENOENT;
+    }
+    struct stat info;
+    if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return ENOENT;
+    return stage(name.UTF8String, argv, envp, streams, directory);
+}
 #endif
 
-__attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
+// ios_system owns the Dash entry point and calls this pane-local mirror.
+__attribute__((used, visibility("default"))) int herdr_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || ios_getContext() != job->key) return 0;
     return atomic_exchange(&job->foreground_command_pid, pid);
@@ -127,7 +218,7 @@ typedef struct pane_input_relay {
     // The relay echoes, edits and turns Ctrl-C into an interrupt, like the
     // main terminal does for non-interactive commands.
     pane_job *job;
-    int cooked, interrupt;
+    int cooked, interrupt, hidden_line;
     uint64_t interrupt_deadline;
     // The line is edited at the cursor; pending holds an escape sequence or a
     // UTF-8 character until it is complete. History lasts for one lease.
@@ -179,6 +270,7 @@ static int flush_input(int fd, input_queue *queue) {
 // Echo is best effort: a closed pane also ends the relay through its read side,
 // and a pane that stops reading must not stall the relay, so excess echo is dropped.
 static void echo_input(pane_input_relay *relay, const void *bytes, size_t length) {
+    if (relay->hidden_line) return;
     const char *next = bytes;
     while (length) {
         ssize_t count = send(relay->socket, next, length, MSG_DONTWAIT);
@@ -191,6 +283,7 @@ static void echo_input(pane_input_relay *relay, const void *bytes, size_t length
 
 static void clear_line(pane_input_relay *relay) {
     relay->line_length = relay->cursor = relay->pending_length = 0;
+    relay->hidden_line = 0;
     relay->history_index = relay->history_count;
 }
 
@@ -287,8 +380,10 @@ static int insert_text(pane_input_relay *relay, const unsigned char *bytes, size
         return 0;
     }
     if (relay->line_length + length > limit) {
+        int hidden = relay->hidden_line;
         int error = submit_line(relay);
         if (error) return error;
+        relay->hidden_line = hidden;
     }
     memmove(relay->line + relay->cursor + length, relay->line + relay->cursor,
         relay->line_length - relay->cursor);
@@ -310,7 +405,7 @@ static void replace_line(pane_input_relay *relay, const unsigned char *bytes, si
 
 static void remember_line(pane_input_relay *relay) {
     size_t count = relay->history_count;
-    if (!relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
+    if (relay->hidden_line || !relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
         !memcmp(relay->history[count - 1], relay->line, relay->line_length))) return;
     unsigned char *entry = malloc(relay->line_length);
     if (!entry) return;
@@ -326,6 +421,7 @@ static void remember_line(pane_input_relay *relay) {
 }
 
 static void recall_line(pane_input_relay *relay, int older) {
+    if (relay->hidden_line) return;
     size_t index = relay->history_index;
     if (older ? !index : index == relay->history_count) return;
     if (index == relay->history_count) {
@@ -442,13 +538,22 @@ static int edit_line(pane_input_relay *relay, unsigned char byte) {
 }
 
 static int route_input(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
+    // Sample once per read. A partially hidden line must never be redrawn or
+    // recalled, even if the foreground command restores echo before newline.
+    bool hide = false;
+    if (length && relay->cooked && relay->command && relay->job->registered_terminal) @autoreleasepool {
+        struct termios attrs;
+        int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
+        hide = !control || control(fileno(relay->job->streams[1]), AShellTTYGetAttributes, 0, &attrs) || !(attrs.c_lflag & ECHO);
+    }
     for (size_t i = 0; i < length; i++) {
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && atomic_load(&relay->command->job->interactive);
+        if (hide && foreground && !raw) relay->hidden_line = 1;
         if (relay->cooked && relay->command && !raw && byte == 3) {
-            clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
+            clear_line(relay);
             relay->interrupt = 1;
             continue;
         }
@@ -895,6 +1000,9 @@ static void *run_pane(void *cookie) {
         ios_setContext(job->key);
         baseline_streams(job, job->streams[0]);
         ios_settty(job->streams[0]);
+        // The relay owns reads from the socket; command input comes from its pipe.
+        void (*setSplitCommandTTY)(FILE *, FILE *) = job->logical_terminal ? dlsym(RTLD_DEFAULT, "ios_setSplitCommandTTY") : NULL;
+        if (setSplitCommandTTY) setSplitCommandTTY(job->streams[0], job->streams[1]);
         if (job->set_secret_input) job->set_secret_input(job->secret_input);
         thread_stdin = job->streams[0];
         thread_stdout = job->streams[1];
@@ -961,6 +1069,10 @@ static void *run_pane(void *cookie) {
             ios_releaseThreadId(pid);
         }
         pthread_mutex_lock(&job->mutex);
+        if (setSplitCommandTTY) setSplitCommandTTY(NULL, NULL);
+        // A parent can read to EOF before waitpid releases the receipt.
+        // The command has stopped borrowing these descriptors.
+        ashell_close_process_grant(&job->indexed_grant);
         int stream_error = close_streams(job);
         if (!error) error = stream_error;
         // Restore the extension process cwd before publishing completion.
@@ -1188,6 +1300,7 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
             job->session_err = fopen("/dev/null", "w");
             if ((!job->session_in && !stdin_tty) || !job->session_out || !job->session_err) { error = errno; goto failed; }
         }
+        job->logical_terminal = !indexed && admission == PANE_PARKED && options->tty && !options->separate_stderr && !job->is_pty;
         if (!job->is_pty) error = prepare_input_relay(job);
         if (!error) error = ashell_register_owned_streams(job->streams[0], job->streams[1], job->streams[2], &job->registration);
         if (error) goto failed;
@@ -1266,6 +1379,9 @@ int ashell_worker_pane_commit_reporting(void *handle, int writer) {
     int error = 0;
     switch (job->admission) {
         case PANE_PARKED:
+            // Interactive roots commit after terminal registration. Tracked
+            // children have a completion writer and keep their local relay.
+            job->registered_terminal = job->logical_terminal && writer < 0;
             job->completion_writer = writer;
             writer = -1;
             job->admission = PANE_COMMITTED;
@@ -1299,6 +1415,31 @@ int ashell_pane_poll_usage(void *handle, int *status_out, struct rusage *usage_o
     pthread_mutex_unlock(&job->mutex);
     return result;
 }
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output) {
+    *input = *output = -1;
+    if (!handle) return ESRCH;
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = job->admission == PANE_PARKED && !job->done ? 0 : ESRCH;
+    if (!error && !job->logical_terminal) error = ENOTTY;
+    if (!error) {
+        *input = fcntl(fileno(job->streams[0]), F_DUPFD_CLOEXEC, 0);
+        if (*input < 0) error = errno;
+        else {
+            *output = fcntl(fileno(job->streams[1]), F_DUPFD_CLOEXEC, 0);
+            if (*output < 0) {
+                error = errno;
+                close(*input);
+                *input = -1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&job->mutex);
+    return error;
+}
+#endif
 
 int ashell_pane_resize(void *handle, unsigned cols, unsigned rows) {
     if (!handle || !cols || cols > 9999 || !rows || rows > 9999) return EINVAL;

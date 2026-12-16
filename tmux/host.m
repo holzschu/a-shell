@@ -1,6 +1,7 @@
 #import <Foundation/Foundation.h>
 #include <TargetConditionals.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <poll.h>
 #include <fcntl.h>
@@ -16,6 +17,14 @@ typedef int (*poll_fn)(void *, int *);
 typedef int (*resize_fn)(void *, unsigned, unsigned);
 typedef int (*close_fn)(void *);
 typedef void (*release_fn)(void *);
+
+static const char *environment_value(char **env, const char *name) {
+    if (!env) return ios_getenv(name);
+    size_t length = strlen(name);
+    for (; *env; env++)
+        if (!strncmp(*env, name, length) && (*env)[length] == '=') return *env + length + 1;
+    return NULL;
+}
 
 static NSString *quote(NSString *text) {
     return [NSString stringWithFormat:@"'%@'", [text stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
@@ -183,17 +192,20 @@ __attribute__((visibility("default"))) int tmux_main(int argc, char **argv) {
         int command_start = optind;
         if (command_start < 1 || command_start > argc) { fprintf(thread_stderr, "tmux: argument parsing failed\n"); return 1; }
         for (int i = command_start; i < argc; i++) [args addObject:@(argv[i])];
+        // A pipeline sibling can replace the global PID's environment during startup.
+        char **(*command_environment)(void) = dlsym(RTLD_DEFAULT, "ios_commandEnvironment");
+        char **inherited = command_environment ? command_environment() : NULL;
         // Version/help are handled by the stock engine without resolving a socket.
         if (!version) {
             if (!socket && !label) {
-                const char *inherited_socket = ios_getenv("TMUX");
+                const char *inherited_socket = environment_value(inherited, "TMUX");
                 if (inherited_socket && *inherited_socket && *inherited_socket != ',')
                     socket = [@(inherited_socket) componentsSeparatedByString:@","][0];
             }
             if (!socket) {
                 if (!label) label = @"default";
                 if ([label containsString:@"/"] || [label isEqual:@"."] || [label isEqual:@".."]) return 1;
-                const char *temporary = ios_getenv("TMUX_TMPDIR");
+                const char *temporary = environment_value(inherited, "TMUX_TMPDIR");
                 NSString *root = temporary && *temporary ? @(temporary) : nil;
                 if (!root) {
                     NSURL *container = group ? [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group] : nil;
@@ -216,20 +228,47 @@ __attribute__((visibility("default"))) int tmux_main(int argc, char **argv) {
                 fprintf(thread_stderr, "tmux: socket path=%s bytes=%zu\n", socket.fileSystemRepresentation, strlen(socket.fileSystemRepresentation));
         }
         NSString *cwd = [[NSFileManager defaultManager] currentDirectoryPath];
-        char **inherited = environmentVariables(ios_currentPid());
         NSMutableArray<NSString *> *values = [NSMutableArray new];
-        for (size_t i = 0; inherited && inherited[i]; i++)
-            if (strncmp(inherited[i], "TERM=", 5) && strncmp(inherited[i], "TERMINFO_DIRS=", 14) && strncmp(inherited[i], "ASHELL_REQUIRED_APP_GROUP=", 26) && strncmp(inherited[i], "ASHELL_TMUX_START=", 18)) [values addObject:@(inherited[i])];
+        char **entries = inherited ?: environmentVariables(ios_currentPid());
+        for (size_t i = 0; entries && entries[i]; i++)
+            if (strncmp(entries[i], "TERM=", 5) && strncmp(entries[i], "TERMINFO_DIRS=", 14) && strncmp(entries[i], "ASHELL_REQUIRED_APP_GROUP=", 26) && strncmp(entries[i], "ASHELL_TMUX_START=", 18)) [values addObject:@(entries[i])];
         [values addObject:[@"ASHELL_REQUIRED_APP_GROUP=" stringByAppendingString:group]];
         [values addObject:@"TERM=xterm-256color"];
         Dl_info image;
         if (!dladdr((const void *)tmux_main, &image) || !image.dli_fname) return 1;
         NSString *terminfo = [[@(image.dli_fname) stringByDeletingLastPathComponent] stringByAppendingPathComponent:@"terminfo"];
-        const char *directories = ios_getenv("TERMINFO_DIRS");
+        const char *directories = environment_value(inherited, "TERMINFO_DIRS");
         [values addObject:[NSString stringWithFormat:@"TERMINFO_DIRS=%@:%s", terminfo, directories ? directories : ""]];
         BOOL starts = !no_start && !version;
         TmuxServer *created = nil, *previous;
         @synchronized (servers) { previous = servers[socket]; }
+        // A Documents-only worker cannot inspect the app's Library/bin.
+        // Pass names to the server, without granting access to Library.
+        if (starts && !nested && (!previous || previous.exited)) {
+            NSString *bin = [NSHomeDirectory() stringByAppendingPathComponent:@"Library/bin"];
+            NSFileManager *files = NSFileManager.defaultManager;
+            NSMutableArray *names = [NSMutableArray arrayWithObjects:@"pip", @"pip3", @"ipython", @"ipython3", nil];
+            for (NSString *name in [files contentsOfDirectoryAtPath:bin error:NULL]) {
+                if ([name hasPrefix:@"."] || [name rangeOfCharacterFromSet:NSCharacterSet.whitespaceAndNewlineCharacterSet].location != NSNotFound) continue;
+                if (ios_executable(name.UTF8String) || [names containsObject:name]) continue;
+                NSString *path = [bin stringByAppendingPathComponent:name];
+                struct stat st;
+                if (lstat(path.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode) || !(st.st_mode & S_IXUSR)) continue;
+                int fd = open(path.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+                if (fd < 0) continue;
+                char magic[2];
+                if (read(fd, magic, sizeof(magic)) == sizeof(magic) && !memcmp(magic, "#!", 2))
+                    [names addObject:name];
+                close(fd);
+            }
+            NSString *prefix = @"ASHELL_HOST_COMMANDS=";
+            NSUInteger index = [values indexOfObjectPassingTest:^BOOL(NSString *value, NSUInteger i, BOOL *stop) {
+                return [value hasPrefix:prefix];
+            }];
+            NSString *extra = [names componentsJoinedByString:@" "];
+            if (index == NSNotFound) [values addObject:[prefix stringByAppendingString:extra]];
+            else values[index] = [values[index] stringByAppendingFormat:@" %@", extra];
+        }
         NSMutableString *command = version ? [NSMutableString stringWithString:@"tmux-native"] :
             [NSMutableString stringWithFormat:@"tmux-native -N -S %@", quote(socket)];
         for (NSString *arg in args) [command appendFormat:@" %@", quote(arg)];
