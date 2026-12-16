@@ -1,6 +1,7 @@
 #ifndef ASHELL_NATIVE_PANE_H
 #define ASHELL_NATIVE_PANE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/resource.h>
@@ -78,7 +79,9 @@ typedef int (*ashell_indexed_run)(int, char **, void *, const ashell_process_des
 int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
     unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
     int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
-    ashell_pane_options *options, int *fd_out, void **job_out);
+    bool wasi, ashell_pane_options *options, int *fd_out, void **job_out);
+int ashell_worker_poll_guest_signals(int target, int interest);
+bool ashell_worker_queue_guest_signal(void *job, int signal);
 void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run);
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory);

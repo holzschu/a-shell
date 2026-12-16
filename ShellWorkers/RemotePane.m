@@ -611,7 +611,8 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    if (signal != 0 && signal != SIGINT && signal != SIGTERM) { reply(ENOTSUP); return; }
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(ESRCH); return; }
     BrokerChild *child = request ? [self child:request.UUIDString] : nil;
     if (!child.tracked) { reply(ESRCH); return; }
     RemotePane *pane = (__bridge RemotePane *)child.job;
@@ -628,7 +629,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
                 pane.pendingTerminations--;
             }
         }
-        reply(result);
+        reply(result == AShellPaneSignalQueued ? 0 : result);
     };
     id<AShellPaneWire> proxy = [pane.connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
         finish(EPIPE);

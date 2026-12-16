@@ -3,9 +3,9 @@
 set -euo pipefail
 if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --umask ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null && ${7-} != --native-stock ) ) &&
-      ( $# != 9 || ( ${7-} != --indexed-spawn && ${7-} != --spawn-setup ) ) &&
+      ( $# != 9 || ( ${7-} != --indexed-spawn && ${7-} != --spawn-setup && ${7-} != --directed-signals ) ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --umask | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-stock TEXT_FRAMEWORK | {--indexed-spawn|--spawn-setup} COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | --umask | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | --native-stock TEXT_FRAMEWORK | {--indexed-spawn|--spawn-setup|--directed-signals} COMMAND_FRAMEWORK GUEST_WASM | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -52,7 +52,7 @@ run_row() {
         cp "$indexed_image" "$home/Documents/image.wasm"
     elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
-    elif [[ $mode == indexed-spawn || $mode == spawn-setup ]]; then
+    elif [[ $mode == indexed-spawn || $mode == spawn-setup || $mode == directed-signals ]]; then
         cp "$indexed_image" "$home/image.wasm"
         mkdir "$home/grant-cwd"
         printf C > "$home/grant-cwd/cwd-marker"
@@ -105,12 +105,18 @@ if [[ ${7-} == --native-stock ]]; then
     run_row "$proof/green" scene-umask 0 process-scene-umask-ok scene-umask
     exit 0
 fi
-if [[ ${7-} == --indexed-spawn || ${7-} == --spawn-setup ]]; then
+if [[ ${7-} == --indexed-spawn || ${7-} == --spawn-setup || ${7-} == --directed-signals ]]; then
     indexed_image=$9
     for row in red green; do
         ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
         run_row "$proof/$row" tracked 0 process-broker-admission-ok
     done
+    if [[ ${7-} == --directed-signals ]]; then
+        run_row "$proof/red" directed-signals 88 'directed signal poll unavailable: -22' directed-signals
+        run_row "$proof/green" directed-signals 0 process-directed-signals-ok directed-signals
+        run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
+        exit 0
+    fi
     if [[ ${7-} == --spawn-setup ]]; then
         run_row "$proof/red" spawn-setup 87 'spawn setup sender unavailable' spawn-setup
         run_row "$proof/green" spawn-setup 0 process-indexed-spawn-setup-ok spawn-setup

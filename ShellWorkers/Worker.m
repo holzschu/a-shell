@@ -236,6 +236,7 @@ int herdr_worker_open_null_device(int access, int *opened) {
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_process_control(int operation, int target, int value) {
+    if (operation == AShellProcessSignalPoll) return ashell_worker_poll_guest_signals(target, value);
     @autoreleasepool {
         id<AShellSpawnBrokerWire> broker = spawnBroker;
         if (!broker) return -ENOTSUP;
@@ -557,7 +558,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         void *state = (__bridge_retained void *)image;
         register_indexed_root();
         error = ashell_worker_pane_prepare_indexed(nativeArgv, path, 80, 24, environment, slots, count,
-            workingDirectory, state, release_native_spawn, run_native_spawn, options, fd, pane);
+            workingDirectory, state, release_native_spawn, run_native_spawn, false, options, fd, pane);
         if (error) release_native_spawn(state);
         return error;
     } reply:reply];
@@ -585,7 +586,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         if (!state) return EIO;
         register_indexed_root();
         error = ashell_worker_pane_prepare_indexed(argv, path, cols, rows, environment, slots, count,
-            workingDirectory, state, engine.release, engine.resume, options, fd, pane);
+            workingDirectory, state, engine.release, engine.resume, true, options, fd, pane);
         if (error) engine.release(state);
         return error;
     } reply:reply];
@@ -795,10 +796,15 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     _directories = nil;
 }
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    if (signal != 0 && signal != SIGINT && signal != SIGTERM) { reply(ENOTSUP); return; }
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     @synchronized (self) {
         if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
+        if (signal && ashell_worker_queue_guest_signal(_pane, signal)) {
+            reply(AShellPaneSignalQueued);
+            return;
+        }
+        if (signal == SIGINT) { reply(ENOTSUP); return; }
         if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
         // Queue the reply before allowing SIGTERM to stop this executor.
         reply(0);

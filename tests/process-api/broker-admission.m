@@ -13,6 +13,7 @@
 #include "ProcessGrantWire.h"
 
 static dispatch_semaphore_t setupReady, setupContinue, setupTerminated;
+static atomic_int directedSignalPoll;
 typedef int (*SpawnWithSetup)(const char *const *, const char *, const char *const *,
                              const ashell_process_grant_slot *, size_t, int, int,
                              const uint32_t *, void **, int *);
@@ -33,6 +34,23 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
     assert(worker);
     int (*entry)(int, char **) = dlsym(worker, "ashell_run_indexed_wasmkit");
     assert(entry);
+    if (argc == 4 && !strcmp(argv[2], "directed-signals")) {
+        int (*control)(int, int, int) = dlsym(worker, "ashell_worker_process_control");
+        assert(control);
+        int subscription = control(12, 0, 3);
+        atomic_store(&directedSignalPoll, subscription);
+        dispatch_semaphore_signal(setupReady);
+        assert(dispatch_semaphore_wait(setupContinue, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        if (subscription) return 88;
+        int row = atoi(argv[3]);
+        assert(control(12, 1, 0) == -EINVAL && control(12, 0, 4) == -EINVAL);
+        if (row == 0) assert(control(12, 0, 0) == 3); // The exec reset drains both pending bits.
+        else assert(control(12, 0, 3) == (row == 3 ? 2 : row));
+        assert(control(12, 0, 0) == 0);
+        dispatch_semaphore_signal(setupReady);
+        assert(dispatch_semaphore_wait(setupContinue, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        return 80 + row;
+    }
     if (setupReady) {
         int (*control)(int, int, int) = dlsym(worker, "ashell_worker_process_control");
         verify_spawn_setup(control);
@@ -197,6 +215,65 @@ static int check_indexed_sender(BOOL losePID) {
     assert(reap(job, &status) == -ECHILD);
     release(job);
     assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 0 && close(pipeFD[0]) == 0);
+    return 0;
+}
+
+static int check_directed_signals(NSString *cwd) {
+    typedef int (*Spawn)(const char *const *, const char *, const char *const *,
+                         const ashell_process_grant_slot *, size_t, int, int, void **, int *);
+    Spawn submit = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_spawn");
+    int (*sendSignal)(void *, int) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_signal_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_release_indexed_fork");
+    assert(submit && sendSignal && reap && release);
+    NSString *imagePath = [cwd.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"image.wasm"];
+    int image = open(imagePath.fileSystemRepresentation, O_RDONLY);
+    int directory = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(image >= 0 && directory >= 0);
+    setupReady = dispatch_semaphore_create(0);
+    setupContinue = dispatch_semaphore_create(0);
+    const char *rows[] = {"1", "2", "0", "3"};
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(*rows); i++) {
+        const char *args[] = {"wasmkit", "image.wasm", "directed-signals", rows[i], NULL};
+        void *job = NULL;
+        int pid = -1;
+        assert(submit(args, cwd.fileSystemRepresentation, NULL, NULL, 0, directory, image, &job, &pid) == 0);
+        assert(job && pid > 0);
+        assert(dispatch_semaphore_wait(setupReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        int subscription = atomic_load(&directedSignalPoll);
+        if (!subscription) {
+            assert(sendSignal(job, 0) == 0);
+            if (i == 0 || i == 2) assert(sendSignal(job, SIGINT) == 0 && sendSignal(job, SIGINT) == 0);
+            if (i != 0) assert(sendSignal(job, SIGTERM) == 0);
+        }
+        dispatch_semaphore_signal(setupContinue);
+        int status = -1, result = 0;
+        if (!subscription) {
+            assert(dispatch_semaphore_wait(setupReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+            assert(sendSignal(job, 0) == 0 && sendSignal(job, SIGINT) == ENOTSUP);
+            if (i == 3) {
+                // A queued TERM does not explain an executor death without raw status.
+                assert(executorExit);
+                executorExit(AShellExecutorDeathWithoutStatus);
+                assert(reap(job, &status) == 1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+            }
+            dispatch_semaphore_signal(setupContinue);
+        }
+        if (i != 3) {
+            for (unsigned attempt = 0; attempt < 200 && result == 0; attempt++) {
+                result = reap(job, &status);
+                if (!result) usleep(10000);
+            }
+            assert(result == 1 && WIFEXITED(status));
+        }
+        release(job);
+        if (subscription) {
+            fprintf(stderr, "directed signal poll unavailable: %d\n", subscription);
+            return 88;
+        }
+        if (i != 3) assert(WEXITSTATUS(status) == 80 + atoi(rows[i]));
+    }
+    assert(close(image) == 0 && close(directory) == 0);
     return 0;
 }
 
@@ -527,6 +604,8 @@ static int check_native_renamed_cwd(NSString *cwd, BOOL renameWhileConnecting) {
 
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "directed-signals"))
+        return check_directed_signals(NSFileManager.defaultManager.currentDirectoryPath);
     if (argc == 2 && !strcmp(argv[1], "spawn-setup"))
         return check_spawn_setup(NSFileManager.defaultManager.currentDirectoryPath);
     if (argc == 2 && !strcmp(argv[1], "scene-mask")) {
@@ -1002,8 +1081,9 @@ int main(int argc, char **argv) {
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
         BOOL spawnSetup = argc == 3 && strcmp(argv[2], "spawn-setup") == 0;
+        BOOL directedSignals = argc == 3 && strcmp(argv[2], "directed-signals") == 0;
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || spawnSetup || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
+        assert(argc == 2 || directedSignals || spawnSetup || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot || nullDevice || legacy || groups || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -1024,12 +1104,12 @@ int main(int argc, char **argv) {
         NSObject<AShellPaneWire> *service = workerServiceEntry();
         id workerService = service;
         DropCommitReply *fault = nil;
-        if (spawnSetup || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
+        if (directedSignals || spawnSetup || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
             fault.simulateSpawnSetupTermination = spawnSetup;
             fault.marker = marker;
-            fault.passCommit = spawnSetup || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot;
+            fault.passCommit = directedSignals || spawnSetup || hostAOT || indexedSender || indexedSpawn || nativeStock || sceneMask || brokerMask || indexedCommit || indexedRelease || aot;
             fault.beforeClaim = dropBeforeClaim;
             fault.afterClaim = dropAfterClaim;
             fault.invalidCompletion = invalidCompletion;
@@ -1045,7 +1125,7 @@ int main(int argc, char **argv) {
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_xpc(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
-        if (sceneMask || spawnSetup) {
+        if (sceneMask || spawnSetup || directedSignals) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
             initializeEnvironment();
@@ -1053,14 +1133,14 @@ int main(int argc, char **argv) {
             ios_switchSession("host-umask");
             ios_setContext("host-umask");
             ios_setStreams(stdin, stdout, stderr);
-            char *args[] = {"broker-admission-fixture", spawnSetup ? "spawn-setup" : "scene-mask", NULL};
+            char *args[] = {"broker-admission-fixture", directedSignals ? "directed-signals" : spawnSetup ? "spawn-setup" : "scene-mask", NULL};
             int pid = ios_fork();
             assert(pid > 0 && ios_execv_async(args[0], args) == 0);
             ios_waitpid(pid);
             int status = ios_getCommandStatus();
             ios_releaseThreadId(pid);
             if (status == 87) puts(spawnSetup ? "spawn setup sender unavailable" : "scene umask unavailable");
-            if (!status) puts(spawnSetup ? "process-indexed-spawn-setup-ok" : "process-scene-umask-ok");
+            if (!status) puts(directedSignals ? "process-directed-signals-ok" : spawnSetup ? "process-indexed-spawn-setup-ok" : "process-scene-umask-ok");
             return status;
         }
         if (nativeExec) {

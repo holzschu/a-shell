@@ -11,6 +11,7 @@ NSString *ashell_stock_command_name(const char *path);
 - (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)prepareNativeSpawnPaneV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
+// A queued guest signal succeeds without acknowledging executor termination.
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)poll:(void (^)(int, int))reply;
 - (void)pollUsage:(void (^)(int, int, NSData *))reply;
@@ -54,6 +55,8 @@ NSObject<AShellPaneWire> *ashell_worker_service(void);
 
 // The observer returns a raw status or one of these distinct outcomes.
 enum { AShellExecutorDeathWithoutStatus = -1, AShellExecutorObservationExpired = -2 };
+// The worker replies with this value or a nonnegative errno; the broker maps queued to success.
+enum { AShellPaneSignalQueued = -1 };
 
 // Committed records permission to run. Losing the lease before the runner
 // receives it can leave no command effects and no reportable wait status.
@@ -66,6 +69,7 @@ enum {
     // Operation 6 is reserved for signaling.
     AShellProcessUmask = 7,
     AShellProcessSpawnSignalState = 11,
+    AShellProcessSignalPoll = 12,
 };
 // Same-bundle setup words: group kind, pgid, mask low/high, ignored low/high.
 enum { AShellSpawnInheritGroup, AShellSpawnSetGroup, AShellSpawnNewSession };
@@ -96,7 +100,8 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
 - (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;
-// 0 probes the tracked lease; SIGTERM asks its executor to terminate.
+// 0 probes the tracked lease. An interested indexed guest receives INT or TERM;
+// otherwise TERM asks the executor to terminate.
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)bookmarkedDirectory:(NSString * _Nonnull)path reply:(void (^ _Nonnull)(NSString * _Nonnull))reply;
 - (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;
