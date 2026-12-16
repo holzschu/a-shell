@@ -787,6 +787,10 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             // ExtensionFoundation and Cocoa error numbers are not POSIX errno.
             // In particular, framework code 1 must not masquerade as EPERM.
             error = failure ? ([failure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)failure.code : EIO) : 0;
+            // Pane callers expect ENOSPC. Indexed children need a retryable
+            // process-limit error, without masking real storage failures.
+            if (indexed && error == ENOSPC && [failure.userInfo[@"AShellWorkerCapacityExceeded"] boolValue])
+                error = EAGAIN;
             if (failure) os_log_error(ashell_worker_log(), "Shell extension launch failed: %{public}@", failure);
             dispatch_semaphore_signal(ready);
         });

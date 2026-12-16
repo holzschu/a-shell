@@ -431,6 +431,37 @@ static void benchmark(const char *image, int use_fork)
 #endif
 }
 
+/* Run separately on a disposable app with no occupied panes. */
+static void worker_limit(const char *image)
+{
+    pid_t children[11], next;
+    int barrier[2], error = 0, count = 0;
+    char *hold[] = { "pool", "hold-child", NULL };
+    char *retry[] = { "pool", "bench-child", NULL };
+    posix_spawn_file_actions_t actions;
+    int slot = dup(STDOUT_FILENO);
+    CHECK(slot >= 0 && close(slot) == 0);
+    CHECK(pipe(barrier) == 0);
+    SPAWN_CHECK(posix_spawn_file_actions_init(&actions));
+    SPAWN_CHECK(posix_spawn_file_actions_adddup2(&actions, barrier[0], STDIN_FILENO));
+    SPAWN_CHECK(posix_spawn_file_actions_addclose(&actions, barrier[0]));
+    SPAWN_CHECK(posix_spawn_file_actions_addclose(&actions, barrier[1]));
+    while (count < 11) {
+        error = posix_spawn(&children[count], image, &actions, NULL, hold, empty_env);
+        if (error) break;
+        ++count;
+    }
+    SPAWN_CHECK(posix_spawn_file_actions_destroy(&actions));
+    CHECK(close(barrier[0]) == 0 && close(barrier[1]) == 0);
+    for (int i = 0; i < count; ++i) expect_exit(children[i], 42);
+    CHECK(waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD);
+    CHECK(dup(STDOUT_FILENO) == slot && close(slot) == 0);
+    SPAWN_CHECK(posix_spawn(&next, image, NULL, NULL, retry, empty_env));
+    expect_exit(next, 42);
+    printf("workers=%d error=%d recovered=42\n", count, error);
+    CHECK(count > 0 && count <= 10 && error == EAGAIN);
+}
+
 int main(int argc, char **argv)
 {
     CHECK(argc >= 2);
@@ -440,6 +471,11 @@ int main(int argc, char **argv)
         return 23;
     }
     if (strcmp(mode, "bench-child") == 0) return 42;
+    if (strcmp(mode, "hold-child") == 0) {
+        char c;
+        CHECK(read(STDIN_FILENO, &c, 1) == 0);
+        return 42;
+    }
     if (strcmp(mode, "modes-child") == 0) {
         char identity[identity_size];
         read_identity(identity);
@@ -511,6 +547,7 @@ int main(int argc, char **argv)
     else if (strcmp(mode, "descriptors") == 0) descriptors(image);
     else if (strcmp(mode, "modes") == 0) modes(image);
     else if (strcmp(mode, "signal") == 0) signal_child(image);
+    else if (strcmp(mode, "worker-limit") == 0) worker_limit(image);
     else if (strcmp(mode, "bench-spawn") == 0) benchmark(image, 0);
     else if (strcmp(mode, "bench-fork") == 0) benchmark(image, 1);
     else CHECK(0 && "unknown case");

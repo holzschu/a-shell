@@ -106,7 +106,10 @@ final class ShellWorkerPool {
                     try await Task.sleep(for: .milliseconds(100))
                     continue
                 }
-                throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC), userInfo: [NSLocalizedDescriptionKey: "All shell workers are in use. Close a pane before opening another."])
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENOSPC), userInfo: [
+                    NSLocalizedDescriptionKey: "All shell workers are in use. Close a pane before opening another.",
+                    "AShellWorkerCapacityExceeded": true
+                ])
             }
             if let identity = monitor.identities.sorted(by: { $0.bundleIdentifier < $1.bundleIdentifier }).first(where: { slots[$0.bundleIdentifier] == nil }) {
                 let key = identity.bundleIdentifier

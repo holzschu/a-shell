@@ -29,6 +29,10 @@ Run each app with its own variant argument. To measure the WebView engine as wel
 
 For the optional external shell pipeline, run the staged script with argument `external` through the selected Bash or Zsh image where real `cat` is available. Require exit 0, stdout equal to `pipe` followed by a newline, and empty stderr. The regular shell rows use builtins for the nested pipeline and compare the files byte for byte from the harness. The separate `native-pipe` row requires a real external `echo`.
 
+### Optional worker capacity check
+
+Run in a disposable Full or Mini scene with no other jobs, a known worker limit of 1 through 10 and a 100-second external timeout. From a fresh directory, create `bin`, copy the executable probe to `bin/probe.wasm` and run `wasmkit ./bin/probe.wasm worker-limit /bin/probe.wasm`. Each child holds a worker until the parent closes the pipe. Require exit 0, the configured worker count, `recovered=42` and `ok worker-limit`. The extra process must get `EAGAIN`. The separate pane API keeps its `ENOSPC` result.
+
 ## Receipts
 
 Each case gets separate `stdout`, `stderr`, and `status` files, plus a working subdirectory for synthetic files. `matrix.tsv` starts with `posix-matrix-v2<TAB>variant<TAB>engine` and appends `case<TAB>pass|fail<TAB>status`. Accept a run only with all 12 distinct expected rows below, empty stderr for every case, and `result` equal to `complete<TAB>12<TAB>0`. Expect status 23 for `runtime-exit` and 0 for each other passing case. The script requires the case-specific stdout marker or the benchmark's numeric receipt before recording a pass. On failure it prints the assertion category and its receipt directory. Missing shell images are failures with status 127. A watchdog kill leaves an incomplete run, even if earlier cases passed. Use fresh directories for retries so existing receipts cannot pass a new invocation.
