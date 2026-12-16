@@ -483,6 +483,11 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
 @interface PaneService : NSObject <AShellPaneWire>
 @end
 
+static BOOL paneCommandRunning(void *pane) {
+    int status;
+    return ashell_pane_poll(pane, &status) == 0;
+}
+
 // ASHELL_WORKER_WAIT_DEBUGGER=1 holds every new worker before its pane setup,
 // any other value only a worker whose command is that name, so a debugger
 // can attach by the logged PID before spawn: sets the pane up and run_pane
@@ -522,7 +527,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     void *_pane;
     NSUUID *_request;
     __weak NSXPCConnection *_requestConnection;
-    BOOL _indexedGuest, _guestCommitted, _interactivePrepared;
+    BOOL _indexedGuest, _guestCommitted, _interactivePrepared, _logicalTerminal;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
@@ -793,6 +798,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     @synchronized (self) {
         error = connection && connection == _requestConnection && [_request isEqual:request]
             ? ashell_worker_pane_copy_logical_terminal(_pane, &input, &output) : ESRCH;
+        if (!error) _logicalTerminal = YES;
     }
     reply(error, input < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:input closeOnDealloc:YES],
         output < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:output closeOnDealloc:YES]);
@@ -823,24 +829,34 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         _pane = NULL;
         _request = nil;
         _requestConnection = nil;
-        _indexedGuest = _guestCommitted = _interactivePrepared = NO;
+        _indexedGuest = _guestCommitted = _interactivePrepared = _logicalTerminal = NO;
     }
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
 }
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    if (signal != 0 && signal != SIGTERM && signal != SIGHUP) { reply(ENOTSUP); return; }
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     @synchronized (self) {
         if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
         if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
-        // Queue the reply before allowing SIGTERM to stop this executor.
+        if (signal == SIGHUP) {
+            // Only the owner that received this pane's logical terminal can close it.
+            if (!connection || connection != _requestConnection) { reply(ESRCH); return; }
+            if (!_logicalTerminal) { reply(ENOTTY); return; }
+            // Once the command is gone, SIGHUP would only end the worker itself.
+            if (!paneCommandRunning(_pane)) { reply(ESRCH); return; }
+        }
+        // Queue the reply before the signal can stop this executor.
         reply(0);
-        if (signal == SIGTERM) [connection scheduleSendBarrierBlock:^{
+        if (signal) [connection scheduleSendBarrierBlock:^{
             @synchronized (self) {
-                if (self->_pane && [self->_request isEqual:request]) {
-                    if (self->_indexedGuest) resumeGuest();
-                    kill(getpid(), SIGTERM);
+                if (self->_pane && [self->_request isEqual:request] && (signal != SIGHUP || paneCommandRunning(self->_pane))) {
+                    if (signal == SIGHUP) ashell_pane_hangup(self->_pane);
+                    else {
+                        if (self->_indexedGuest) resumeGuest();
+                        kill(getpid(), signal);
+                    }
                 }
             }
         }];

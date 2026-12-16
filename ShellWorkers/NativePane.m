@@ -5,6 +5,7 @@
 #include <limits.h>
 #include <pthread.h>
 #include <poll.h>
+#include <signal.h>
 #include <dlfcn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -102,6 +103,7 @@ typedef struct {
     int usage_available;
     int completion_writer;
     int peer_control, input_closed, is_pty, logical_terminal, registered_terminal;
+    int command_pid;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -1210,14 +1212,23 @@ static void *run_pane(void *cookie) {
         thread_stdout = job->streams[1];
         thread_stderr = job->streams[2];
         thread_context = job->key;
-        ios_setDirectoryURL([NSURL fileURLWithPath:@(job->cwd) isDirectory:YES]);
-        // The stock setter has no error return; confirm its actual process directory.
         char observed[PATH_MAX];
         int error = 0;
+        if (job->logical_terminal) {
+            // The interactive command must not inherit ExtensionKit's blocked SIGHUP.
+            sigset_t hangup;
+            sigemptyset(&hangup);
+            sigaddset(&hangup, SIGHUP);
+            error = pthread_sigmask(SIG_UNBLOCK, &hangup, NULL);
+        }
         struct stat wanted, actual;
-        if (!getcwd(observed, sizeof(observed))) error = errno;
-        else if (stat(job->cwd, &wanted) || stat(observed, &actual)) error = errno;
-        else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
+        if (!error) {
+            ios_setDirectoryURL([NSURL fileURLWithPath:@(job->cwd) isDirectory:YES]);
+            // The stock setter has no error return; confirm its actual process directory.
+            if (!getcwd(observed, sizeof(observed))) error = errno;
+            else if (stat(job->cwd, &wanted) || stat(observed, &actual)) error = errno;
+            else if (wanted.st_dev != actual.st_dev || wanted.st_ino != actual.st_ino) error = EACCES;
+        }
         if (!error) {
             ios_setWindowSize((int)job->cols, (int)job->rows, job->key);
             pthread_mutex_lock(&job->mutex);
@@ -1250,6 +1261,7 @@ static void *run_pane(void *cookie) {
 #endif
             pthread_mutex_lock(&job->mutex);
             job->initialized = 1;
+            job->command_pid = pid;
             pthread_cond_signal(&job->ready);
             pthread_mutex_unlock(&job->mutex);
             os_log_info(ashell_worker_log(), "Shell pane lifecycle: ready key=%{public}s pid=%d pty=%d", job->key, pid, job->is_pty);
@@ -1720,6 +1732,26 @@ int ashell_pane_interrupt(void *handle) {
     // Never cancel a shell waiter: cancellation of pthread_cond_wait can leave
     // the stock completion mutex locked. Raw TUIs already use the ETX path.
     return pthread_equal(foreground, pthread_self()) ? ESRCH : pthread_cancel(foreground);
+}
+
+int ashell_pane_hangup(void *handle) {
+    if (!handle) return EINVAL;
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = job->done ? ESRCH : !job->logical_terminal ? ENOTTY : 0;
+    pthread_t command = NULL;
+    if (!error) {
+        // Dash publishes the command it is waiting for; otherwise the root command reads the terminal.
+        int pid = atomic_load(&foreground_command_pid);
+        if (pid <= 0) pid = job->command_pid;
+        command = pid > 0 ? ios_getThreadId(pid) : NULL;
+        if (!command || command == (pthread_t)-1) error = ESRCH;
+    }
+    // Thread-directed, so a terminal read in the command returns EINTR. A process-directed
+    // kill() may run the handler on another thread and leave the read blocked.
+    if (!error) error = pthread_kill(command, SIGHUP);
+    pthread_mutex_unlock(&job->mutex);
+    return error;
 }
 
 int ashell_pane_cancel(void *handle) {
