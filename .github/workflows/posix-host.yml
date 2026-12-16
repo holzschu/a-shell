@@ -24,6 +24,20 @@ jobs:
         run: |
           xcodebuild -version
           sh tests/process-api/posix/matrix.sh host "$RUNNER_TEMP/posix-host"
+      - name: Check descriptors across sequential launches
+        if: always()
+        shell: bash
+        timeout-minutes: 2
+        run: |
+          mkdir -p "$RUNNER_TEMP/posix-host"
+          probe="$RUNNER_TEMP/posix-host/fd-launches"
+          "$CC" -std=c17 -O2 -Wall -Wextra -Werror tests/process-api/posix/fd-launches.c -o "$RUNNER_TEMP/posix-fds"
+          status=0
+          "$RUNNER_TEMP/posix-fds" fd-launches "$RUNNER_TEMP/posix-fds" > "$probe.stdout" 2> "$probe.stderr" || status=$?
+          printf '%s\n' "$status" > "$probe.status"
+          test "$status" -eq 0
+          printf 'ok fd-launches\n' | cmp - "$probe.stdout"
+          test ! -s "$probe.stderr"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         if: always()
         with:
