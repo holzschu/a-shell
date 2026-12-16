@@ -170,6 +170,23 @@ static void errors(void)
     CHECK(close(-1) == -1 && errno == EBADF);
     CHECK(open("./missing-file", O_RDONLY) == -1 && errno == ENOENT);
     CHECK(waitpid(-1, NULL, 0) == -1 && errno == ECHILD);
+
+    CHECK(mkdir("empty-path", 0700) == 0);
+    CHECK(setenv("PATH", "empty-path", 1) == 0);
+    posix_spawnattr_t attributes;
+    sigset_t mask;
+    CHECK(sigemptyset(&mask) == 0 && sigaddset(&mask, SIGTERM) == 0);
+    SPAWN_CHECK(posix_spawnattr_init(&attributes));
+    SPAWN_CHECK(posix_spawnattr_setsigmask(&attributes, &mask));
+    SPAWN_CHECK(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK));
+    int error = posix_spawnp(&pid, "posix-suite-missing-command", NULL, &attributes, args, empty_env);
+    SPAWN_CHECK(posix_spawnattr_destroy(&attributes));
+    CHECK(rmdir("empty-path") == 0);
+    if (error != ENOENT) {
+        fprintf(stderr, "masked posix_spawnp returned %d (%s), expected ENOENT\n", error, strerror(error));
+        exit(1);
+    }
+    CHECK(waitpid(-1, NULL, 0) == -1 && errno == ECHILD);
 }
 
 static void descriptors(const char *image)
@@ -256,8 +273,23 @@ static void modes(const char *image)
     CHECK(umask(previous) == 027);
 }
 
+static void spawn_dispositions(const char *image)
+{
+    pid_t pid;
+    char *args[] = { "signal image", "disposition-child", "ignored", NULL };
+    CHECK(signal(SIGTERM, SIG_IGN) != SIG_ERR);
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, args, empty_env));
+    expect_exit(pid, 0);
+    CHECK(signal(SIGTERM, SIG_DFL) != SIG_ERR);
+    args[2] = "default";
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, args, empty_env));
+    expect_exit(pid, 0);
+}
+
 static void signal_child(const char *image)
 {
+    spawn_dispositions(image);
+
     int in[2], out[2], status;
     pid_t pid;
     posix_spawn_file_actions_t actions;
@@ -367,6 +399,16 @@ int main(int argc, char **argv)
         CHECK(fcntl(9, F_GETFD) == -1 && errno == EBADF);
         read_exact(8, "b");
         return 41;
+    }
+    if (strcmp(mode, "disposition-child") == 0) {
+        struct sigaction action;
+        CHECK(argc == 3 && sigaction(SIGTERM, NULL, &action) == 0);
+        if (strcmp(argv[2], "ignored") == 0) {
+            CHECK(action.sa_handler == SIG_IGN);
+        } else {
+            CHECK(strcmp(argv[2], "default") == 0 && action.sa_handler == SIG_DFL);
+        }
+        return 0;
     }
     if (strcmp(mode, "block-child") == 0) {
         CHECK(write(STDOUT_FILENO, "ready\n", 6) == 6);
