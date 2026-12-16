@@ -4,6 +4,7 @@
 #import "ios_system.h"
 #include <assert.h>
 #include <dlfcn.h>
+#include <fcntl.h>
 #include <signal.h>
 #include <poll.h>
 #include <termios.h>
@@ -12,6 +13,10 @@
 #include <sys/wait.h>
 #import <objc/runtime.h>
 #include "ProcessGrantWire.h"
+
+#ifdef NDEBUG
+#error This fixture requires active assertions.
+#endif
 
 static dispatch_semaphore_t indexedEntry, indexedStart;
 static BOOL stopTwice;
@@ -236,6 +241,136 @@ static void retire_fixture_pane(void) {
     // A reply on the same connection orders it after releasePane.
     [worker signalPaneV1:NSUUID.UUID signal:0 reply:^(int result) { assert(result == ESRCH); }];
     [service invalidate];
+static int command_eof_fixture(void) {
+    void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
+    int (*begin)(FILE **, void **) = worker ? dlsym(worker, "ashell_pane_begin_foreground_input") : NULL;
+    ssize_t (*checkedRead)(int, void *, size_t) = worker ? dlsym(worker, "ashell_command_terminal_read") : NULL;
+    int (*promote)(FILE *) = worker ? dlsym(worker, "ashell_worker_promote_command_input") : NULL;
+    int (*end)(void *) = worker ? dlsym(worker, "ashell_pane_end_foreground_input") : NULL;
+    bool wasm = ios_getenv("ASHELL_FIXTURE_COMMAND_EOF_WASM") != NULL;
+    bool afterEOF = ios_getenv("ASHELL_FIXTURE_COMMAND_AFTER_EOF") != NULL;
+    FILE *input = thread_stdin;
+    void *lease = NULL;
+    int admission = begin && end ? begin(&input, &lease) : ENOSYS;
+    if (admission || !lease) {
+        fprintf(stderr, "foreground input: admission=%d lease=%d\n", admission, lease != NULL);
+        return 111;
+    }
+    // Let the relay observe Ctrl-D on the stock pipe before entering the
+    // interpreter, so the production promotion must preserve an earlier EOF.
+    fputs("ready\n", thread_stdout);
+    fflush(thread_stdout);
+    if (promote || wasm) {
+        struct pollfd legacy = {.fd = fileno(input), .events = POLLHUP};
+        if (poll(&legacy, 1, 2000) != 1 || !(legacy.revents & POLLHUP) || (!wasm && promote(input))) {
+            end(lease); return 119;
+        }
+    }
+    if (wasm) {
+        int (*run)(int, char **) = worker ? dlsym(worker, "ashell_run_foreground_wasmkit") : NULL;
+        void *image = NULL;
+        if (!run && !promote) {
+            image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+            if (image) run = dlsym(image, "wasmkit");
+        }
+        FILE *saved = thread_stdin;
+        thread_stdin = input;
+        char *arguments[] = {"wasmkit", "command-terminal-eof.wasm", NULL};
+        int result = run ? run(2, arguments) : 117;
+        thread_stdin = saved;
+        if (image) dlclose(image);
+        int error = end(lease);
+        return result ? result : error ? 114 : 0;
+    }
+    int fd = fcntl(fileno(input), F_DUPFD_CLOEXEC, 0);
+    if (fd < 0) { end(lease); return 117; }
+    char byte = 0;
+    if (checkedRead) {
+        int unrelated[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM, 0, unrelated)) {
+            close(fd); end(lease); return 117;
+        }
+        assert(write(unrelated[1], "U", 1) == 1);
+        ssize_t disposition = checkedRead(unrelated[0], &byte, 1);
+        bool preserved = disposition == -2 && read(unrelated[0], &byte, 1) == 1 && byte == 'U';
+        int (*control)(int, int, int, struct termios *) = dlsym(worker, "ashell_worker_native_terminal_control");
+        struct termios attributes;
+        if (!control || control(fd, AShellTTYGetAttributes, 0, &attributes) != -ENOTTY ||
+            control(fd, AShellTTYSetGroup, 1, NULL) != -ENOTTY) preserved = false;
+        close(unrelated[0]); close(unrelated[1]);
+        if (!preserved) { close(fd); end(lease); return 118; }
+    }
+    int status = 0;
+    if (ios_getenv("ASHELL_FIXTURE_COMMAND_LINE_EOF")) {
+        char line[8];
+        ssize_t count = checkedRead ? checkedRead(fd, line, sizeof(line)) : read(fd, line, sizeof(line));
+        if (count != 2 || memcmp(line, "x\n", 2)) status = 110;
+        struct pollfd eof = {.fd = fd, .events = POLLIN};
+        if (!status && poll(&eof, 1, 300) != 1) status = 120;
+    }
+    if (!status && (checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1)) != 0) status = 112;
+    if (!status && afterEOF) {
+        char line[8];
+        ssize_t count = checkedRead ? checkedRead(fd, line, sizeof(line)) : read(fd, line, sizeof(line));
+        if (count != 2 || memcmp(line, "x\n", 2)) status = 121;
+    }
+    if (!status && afterEOF && checkedRead) {
+        int (*control)(int, int, struct termios *) = dlsym(worker, "ashell_worker_command_terminal_control");
+        struct termios attrs;
+        if (!control || control(AShellTTYGetAttributes, 0, &attrs)) status = 122;
+        if (!status) {
+            char record[8];
+            if (checkedRead(fd, &byte, 1) != 1 || byte != 'a' ||
+                checkedRead(fd, record, sizeof(record)) != 1 || record[0] != 'b' ||
+                checkedRead(fd, record, sizeof(record)) != 2 || memcmp(record, "cd", 2)) status = 125;
+        }
+        if (!status) {
+            // The queued 'z' and empty Ctrl-D were accepted before this change.
+            attrs.c_cc[VEOF] = 'z';
+            if (control(AShellTTYSetAttributes, TCSANOW, &attrs)) status = 122;
+            char line[8];
+            if (checkedRead(fd, line, sizeof(line)) != 2 || memcmp(line, "z\n", 2) ||
+                checkedRead(fd, &byte, 1) != 0) status = 126;
+            attrs.c_cc[VEOF] = 5;
+            if (control(AShellTTYSetAttributes, TCSANOW, &attrs)) status = 122;
+        }
+        if (!status) {
+            fputs("custom-eof\n", thread_stdout);
+            fflush(thread_stdout);
+            struct pollfd next = {.fd = fd, .events = POLLIN};
+            if (poll(&next, 1, 2000) != 1 || checkedRead(fd, &byte, 1) != 0) status = 122;
+            // Leave the second canonical EOF queued across the switch to raw input.
+            if (poll(&next, 1, 2000) != 1) status = 127;
+            attrs.c_lflag &= ~ICANON;
+            if (control(AShellTTYSetAttributes, TCSANOW, &attrs)) status = 123;
+        }
+    }
+    if (!status) {
+        fputs("first-eof\n", thread_stdout);
+        fflush(thread_stdout);
+        ssize_t count = checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1);
+        if (afterEOF) {
+            if (count == -2) count = read(fd, &byte, 1);
+            if (count != 1 || byte != 5) status = 128;
+            count = checkedRead ? checkedRead(fd, &byte, 1) : read(fd, &byte, 1);
+            if (count == -2) count = read(fd, &byte, 1);
+        }
+        if (count != 1) status = 113;
+        else if (byte != 'R') status = 116;
+    }
+    close(fd);
+    int error = end(lease);
+    return status ? status : error ? 114 : 0;
+}
+
+static BOOL expect_terminal_line(int fd, const char *expected) {
+    for (; *expected; expected++) {
+        struct pollfd next = {.fd = fd, .events = POLLIN};
+        char byte;
+        if (poll(&next, 1, 3000) != 1 || read(fd, &byte, 1) != 1 || byte != *expected)
+            return NO;
+    }
+    return YES;
 }
 
 static atomic_int writer = -1;
@@ -264,6 +399,7 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         assert(pthread_sigmask(0, NULL, &mask) == 0);
         return sigismember(&mask, SIGHUP) ? 84 : 0;
     }
+    if (ios_getenv("ASHELL_FIXTURE_COMMAND_EOF")) return command_eof_fixture();
     if (ios_getenv("ASHELL_FIXTURE_COMMAND_TTY")) {
         void *framework = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
         if (!framework) { fprintf(stderr, "%s\n", dlerror()); return 105; }
@@ -280,7 +416,7 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         if (control(input, 0, 0, &attrs) || !(attrs.c_lflag & ICANON) || attrs.c_cc[VINTR] != 3) return 95;
         attrs.c_lflag &= ~ECHO;
         if (control(input, 1, TCSANOW, &attrs) || control(output, 0, 0, &attrs) || (attrs.c_lflag & ECHO)) return 96;
-        {
+        if (!ios_getenv("ASHELL_FIXTURE_COMMAND_TERMINAL")) {
             void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
             assert(worker);
             int (*begin)(FILE **, void **) = dlsym(worker, "ashell_pane_begin_foreground_input");
@@ -296,6 +432,19 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
                 assert(write(output, "!", 1) == 1);
                 assert(fgetc(reader) == (i ? 'Y' : 'X') && fgetc(reader) == '\n');
             }
+            // Ordinary commands share the same logical terminal settings.
+            struct termios changed = attrs;
+            changed.c_lflag &= ~ECHO;
+            changed.c_cc[VEOF] = 033;
+            assert(!control(output, AShellTTYSetAttributes, TCSANOW, &changed));
+            assert(write(output, "!", 1) == 1);
+            struct pollfd next = {fileno(reader), POLLIN, 0};
+            assert(poll(&next, 1, 2000) == 1 && fgetc(reader) == 'R');
+            changed.c_lflag &= ~ICANON;
+            assert(!control(output, AShellTTYSetAttributes, TCSANOW, &changed));
+            assert(write(output, "!", 1) == 1);
+            assert(poll(&next, 1, 2000) == 1 && fgetc(reader) == 033);
+            assert(!control(output, AShellTTYSetAttributes, TCSANOW, &attrs));
             assert(!end(lease));
             dlclose(worker);
             assert(control(output, AShellTTYSetAttributes, TCSADRAIN, &attrs) == -ENOTSUP);
@@ -311,9 +460,73 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         }
         int unrelated[2];
         if (pipe(unrelated)) return 97;
-        int rejected = control(unrelated[0], 0, 0, &attrs);
-        close(unrelated[0]); close(unrelated[1]);
-        return rejected == -ENOTTY ? 0 : 98;
+        assert(control(unrelated[0], AShellTTYGetAttributes, 0, &attrs) == -ENOTTY);
+        int status = 0;
+        if (ios_getenv("ASHELL_FIXTURE_COMMAND_TERMINAL")) {
+            int (*commandTTY)(int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_command_terminal_control");
+            if (!commandTTY) status = 99;
+            else {
+                FILE *savedInput = thread_stdin, *savedOutput = thread_stdout, *savedError = thread_stderr;
+                FILE *pipeInput = fdopen(unrelated[0], "r");
+                FILE *regular = tmpfile();
+                assert(pipeInput && regular);
+                thread_stdin = pipeInput;
+                // Pending command input must survive every terminal operation.
+                assert(fcntl(unrelated[0], F_SETFL, fcntl(unrelated[0], F_GETFL) | O_NONBLOCK) == 0);
+                assert(write(unrelated[1], "P", 1) == 1);
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) || (attrs.c_lflag & ECHO)) return 100;
+                // Errors from the terminal operation itself are returned, not skipped.
+                if (commandTTY(AShellTTYGetAttributes, 0, NULL) != -EFAULT ||
+                    commandTTY(AShellTTYSetAttributes, 12345, &attrs) != -EINVAL ||
+                    commandTTY(-1, 0, &attrs) != -EINVAL) return 104;
+                struct termios unsupported = attrs;
+                unsupported.c_cc[VINTR] = 7;
+                unsupported.c_lflag |= ECHO;
+                assert(commandTTY(AShellTTYSetAttributes, TCSANOW, &unsupported) == -ENOTSUP);
+                assert(!commandTTY(AShellTTYGetAttributes, 0, &unsupported));
+                assert(unsupported.c_cc[VINTR] == attrs.c_cc[VINTR] && unsupported.c_lflag == attrs.c_lflag);
+                attrs.c_lflag |= ECHO;
+                if (commandTTY(AShellTTYSetAttributes, TCSANOW, &attrs) || control(output, AShellTTYGetAttributes, 0, &attrs) ||
+                    !(attrs.c_lflag & ECHO)) return 105;
+                attrs.c_lflag &= ~ECHO;
+                if (commandTTY(AShellTTYSetAttributes, TCSANOW, &attrs) || control(output, AShellTTYGetAttributes, 0, &attrs) ||
+                    (attrs.c_lflag & ECHO)) return 105;
+                char byte;
+                if (read(unrelated[0], &byte, 1) != 1 || byte != 'P') return 109;
+                assert(fcntl(unrelated[1], F_SETNOSIGPIPE, 1) == 0);
+                thread_stdin = regular;
+                assert(fclose(pipeInput) == 0);
+                unrelated[0] = -1;
+                if (write(unrelated[1], "X", 1) != -1 || errno != EPIPE) return 101;
+                assert(control(fileno(regular), AShellTTYGetAttributes, 0, &attrs) == -ENOTTY);
+                thread_stdout = regular; // stderr is still connected to the terminal.
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs)) return 102;
+                thread_stderr = regular;
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) != -ENOTTY) return 103;
+                // A live terminal input still confers no authority.
+                thread_stdin = savedInput;
+                assert(control(fileno(savedInput), AShellTTYGetAttributes, 0, &attrs) == 0);
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) != -ENOTTY) return 108;
+                // Unregistered pipes pass the local check and are refused by the broker.
+                int outputPipe[2], errorPipe[2];
+                assert(pipe(outputPipe) == 0 && pipe(errorPipe) == 0);
+                FILE *pipeOutput = fdopen(outputPipe[1], "w"), *pipeError = fdopen(errorPipe[1], "w");
+                assert(pipeOutput && pipeError);
+                thread_stdout = pipeOutput;
+                thread_stderr = savedError;
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs)) return 106;
+                thread_stderr = pipeError;
+                if (commandTTY(AShellTTYGetAttributes, 0, &attrs) != -ENOTTY) return 107;
+                thread_stdout = savedOutput;
+                thread_stderr = savedError;
+                assert(fclose(pipeOutput) == 0 && fclose(pipeError) == 0);
+                assert(close(outputPipe[0]) == 0 && close(errorPipe[0]) == 0);
+                assert(fclose(regular) == 0);
+            }
+        }
+        if (unrelated[0] >= 0) close(unrelated[0]);
+        close(unrelated[1]);
+        return status;
     }
     if (ios_getenv("ASHELL_FIXTURE_NULL_DEVICE")) {
         int (*openNull)(int, int *) = dlsym(RTLD_DEFAULT, "herdr_worker_open_null_device");
@@ -792,6 +1005,10 @@ static BOOL check_terminal_echo(int fd) {
     char echo[3];
     assert(recv(fd, echo, sizeof(echo), MSG_WAITALL) == sizeof(echo));
     assert(!memcmp(echo, "Y\r\n", sizeof(echo)));
+    assert(read(fd, &marker, 1) == 1 && marker == '!');
+    assert(write(fd, "R\033", 2) == 2);
+    assert(read(fd, &marker, 1) == 1 && marker == '!');
+    assert(write(fd, "\033", 1) == 1);
     return YES;
 }
 
@@ -818,11 +1035,16 @@ int main(int argc, char **argv) {
             indexedStart = dispatch_semaphore_create(0);
         }
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
-        bool logicalRoot = argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0;
+        bool commandWasmEOF = argc == 3 && strcmp(argv[2], "command-wasm-eof") == 0;
+        bool commandLineEOF = argc == 3 && strcmp(argv[2], "command-line-eof") == 0;
+        bool commandAfterEOF = argc == 3 && strcmp(argv[2], "command-after-eof") == 0;
+        bool commandEOF = commandWasmEOF || commandLineEOF || commandAfterEOF || (argc == 3 && strcmp(argv[2], "command-eof") == 0);
         bool commandTTY = argc == 3 && strcmp(argv[2], "command-tty") == 0;
         bool hupMaskTTY = argc == 3 && strcmp(argv[2], "pane-hup-mask") == 0;
         bool hupMaskRedirected = argc == 3 && strcmp(argv[2], "redirected-hup-mask") == 0;
         bool paneHangup = argc == 3 && strcmp(argv[2], "pane-hangup") == 0;
+        bool commandTerminal = argc == 3 && strcmp(argv[2], "command-terminal") == 0;
+        bool logicalRoot = commandTerminal || (argc == 3 && strcmp(argv[2], "logical-root-terminal") == 0);
         BOOL aotPause = argc == 3 && strcmp(argv[2], "aot-indexed-pause-denied") == 0;
         if (aotPause) {
             indexedEntry = dispatch_semaphore_create(0);
@@ -1174,12 +1396,76 @@ int main(int argc, char **argv) {
             [initial releaseChild:terminalChild.UUIDString];
             puts("process-pane-close-hangup-ok");
             return 0;
+        if (commandEOF) {
+            __block NSString *child;
+            __block NSFileHandle *terminal;
+            NSMutableArray<NSString *> *environment = [NSMutableArray arrayWithArray:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_COMMAND_EOF=1"]];
+            if (commandWasmEOF) [environment addObject:@"ASHELL_FIXTURE_COMMAND_EOF_WASM=1"];
+            if (commandLineEOF) [environment addObject:@"ASHELL_FIXTURE_COMMAND_LINE_EOF=1"];
+            if (commandAfterEOF) [environment addObject:@"ASHELL_FIXTURE_COMMAND_AFTER_EOF=1"];
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:environment
+                cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil
+                reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
+                    code = result; child = token; terminal = stream;
+                }];
+            assert(code == 0 && child && terminal);
+            int fd = terminal.fileDescriptor;
+            int result = 0;
+            if (!expect_terminal_line(fd, "ready\n")) result = 111;
+            if (!result) {
+                const char *input = commandLineEOF ? "x\n\004" : commandAfterEOF ? "\004y\177x\rab\004cd\004z\r\004" : "\004";
+                const char *echo = commandLineEOF ? "x\r\n" : commandAfterEOF ? "y\033[1D\033[Kx\r\nabcdz\r\n" : "";
+                assert(write(fd, input, strlen(input)) == (ssize_t)strlen(input));
+                bool echoed = expect_terminal_line(fd, echo);
+                if (echoed && commandAfterEOF && expect_terminal_line(fd, "custom-eof\n"))
+                    assert(write(fd, "\005\005", 2) == 2);
+                if (!echoed || !expect_terminal_line(fd, "first-eof\n")) {
+                    __block int done = 0, status = 0;
+                    for (unsigned i = 0; !done && i < 100; i++) {
+                        [initial pollChild:child reply:^(int ready, int value) { done = ready; status = value; }];
+                        if (!done) usleep(10000);
+                    }
+                    result = done == 1 && status ? status : 124;
+                }
+            }
+            if (!result) {
+                for (unsigned i = 0; !result && i < 10; i++) {
+                    __block int ended;
+                    [initial pollChild:child reply:^(int ready, int status) { ended = ready; }];
+                    if (ended) result = 113;
+                    else usleep(10000);
+                }
+                if (!result) {
+                    assert(write(fd, commandAfterEOF ? "\005R" : "R\r", 2) == 2);
+                }
+            }
+            if (!result) {
+                __block int status = 0;
+                for (unsigned i = 0; !code && i < 300; i++) {
+                    [initial pollChild:child reply:^(int ready, int value) { code = ready; status = value; }];
+                    if (!code) usleep(10000);
+                }
+                if (code != 1) result = 115;
+                else result = status;
+            }
+            if (result == 112) puts("Ctrl-D did not end the first foreground read as EOF");
+            if (result == 113) puts("Ctrl-D also ended the next foreground read");
+            if (result == 116) puts("the next foreground read returned the wrong input");
+            if (result == 120) puts("VEOF did not remain queued after the complete line");
+            if (result == 121) puts("Enter after VEOF was not delivered as a complete line");
+            if (!result) puts("process-worker-command-eof-ok");
+            // This fixture embeds the worker in the observer process. Releasing
+            // the pane triggers extension termination, which can mask the result.
+            fflush(stdout);
+            _Exit(result);
         }
         if (logicalRoot || commandTTY) {
             __block NSString *child;
             __block NSFileHandle *terminal;
             NSString *fixture = commandTTY ? @"ASHELL_FIXTURE_COMMAND_TTY=1" : @"ASHELL_FIXTURE_TERMINAL=1";
-            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:@[[NSString stringWithFormat:@"HOME=%@", home], fixture]
+            NSMutableArray *env = [NSMutableArray arrayWithArray:@[[NSString stringWithFormat:@"HOME=%@", home], fixture]];
+            if (commandTerminal) [env addObject:@"ASHELL_FIXTURE_COMMAND_TERMINAL=1"];
+            [initial spawnChild:@"broker-admission-fixture" cwd:cwd env:env
                            cols:80 rows:24 tty:YES separateStderr:NO secretInput:nil reply:^(int result, NSString *token, NSFileHandle *stream, NSFileHandle *stderrStream) {
                 code = result;
                 child = token;
@@ -1206,7 +1492,7 @@ int main(int argc, char **argv) {
                         inputSent = YES;
                     }
                 }
-                if (logicalRoot && !echoed) echoed = check_terminal_echo(terminal.fileDescriptor);
+                if (logicalRoot && !commandTerminal && !echoed) echoed = check_terminal_echo(terminal.fileDescriptor);
                 [initial pollChild:child reply:^(int result, int value) { code = result; status = value; }];
                 if (!code) usleep(10000);
             }
@@ -1231,19 +1517,33 @@ int main(int argc, char **argv) {
                 puts("worker has no authenticated logical terminal callback");
                 return 80;
             }
-            if (!status) assert(echoed);
+            if (status == 99 && commandTerminal) {
+                [initial releaseChild:child];
+                puts("worker has no command terminal attachment callback");
+                return 84;
+            }
+            if (commandTerminal && status >= 100 && status <= 109) {
+                [initial releaseChild:child];
+                const char *failures[] = {"terminal output did not supply command tty", "broker kept the pipe reader alive", "terminal stderr did not supply command tty", "command tty allowed with both outputs redirected", "command tty did not return terminal errors", "command tty attributes did not reach the terminal", "terminal stderr did not supply command tty behind an output pipe", "command tty allowed with both outputs on unregistered pipes", "live terminal input granted command tty", "command tty consumed pending command input"};
+                puts(failures[status - 100]);
+                return status;
+            }
+            if (!commandTerminal && !status) assert(echoed);
             if (status) fprintf(stderr, "logical terminal fixture exited %d\n", status);
             assert(status == 0);
             // Even a real descriptor from this pane is not enough on a foreign connection.
             EndpointDelegate *impostor __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
             NSXPCListener *wrongPeer = listen_for_fixture(impostor, workerConnection.exportedObject, @protocol(AShellSpawnBrokerWire));
             NSXPCConnection *foreignTerminal = connect_broker(wrongPeer);
+            __block int rejected = EPIPE;
             [broker_proxy(foreignTerminal) streamTerminalV1:terminal operation:0 value:0 attributes:[NSData data] reply:^(int result, NSData *attributes) {
-                assert(result == -ENOTTY && !attributes.length);
+                rejected = result;
+                assert(!attributes.length);
             }];
+            assert(rejected == -ENOTTY);
             [foreignTerminal invalidate];
             [initial releaseChild:child];
-            puts("process-worker-logical-root-terminal-ok");
+            puts(commandTerminal ? "process-worker-command-terminal-ok" : "process-worker-logical-root-terminal-ok");
             return 0;
         }
         if (legacy) {
