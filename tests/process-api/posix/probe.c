@@ -103,6 +103,15 @@ static void write_witness(const char *path)
     CHECK(fd >= 0 && write(fd, "cwd\n", 4) == 4 && close(fd) == 0);
 }
 
+static void init_spawn_mask(posix_spawnattr_t *attributes, int signo)
+{
+    sigset_t mask;
+    CHECK(sigemptyset(&mask) == 0 && sigaddset(&mask, signo) == 0);
+    SPAWN_CHECK(posix_spawnattr_init(attributes));
+    SPAWN_CHECK(posix_spawnattr_setsigmask(attributes, &mask));
+    SPAWN_CHECK(posix_spawnattr_setflags(attributes, POSIX_SPAWN_SETSIGMASK));
+}
+
 static void spawn_path(const char *image)
 {
     CHECK(image[0] == '/');
@@ -119,8 +128,23 @@ static void spawn_path(const char *image)
     *name++ = '\0';
     CHECK(setenv("PATH", directory, 1) == 0);
     SPAWN_CHECK(posix_spawnp(&pid, name, NULL, NULL, args, fixture_env));
-    free(directory);
     expect_exit(pid, 37);
+
+    CHECK(mkdir("empty-path", 0700) == 0);
+    size_t path_size = sizeof "empty-path:" + strlen(directory);
+    char *path = malloc(path_size);
+    CHECK(path);
+    snprintf(path, path_size, "empty-path:%s", directory);
+    CHECK(setenv("PATH", path, 1) == 0);
+    posix_spawnattr_t attributes;
+    init_spawn_mask(&attributes, SIGUSR1);
+    char *masked_args[] = { "signal image", "mask-child", "usr1", NULL };
+    SPAWN_CHECK(posix_spawnp(&pid, name, NULL, &attributes, masked_args, empty_env));
+    SPAWN_CHECK(posix_spawnattr_destroy(&attributes));
+    expect_exit(pid, 0);
+    CHECK(rmdir("empty-path") == 0);
+    free(path);
+    free(directory);
     CHECK(strcmp(getenv("POSIX_PARENT_ONLY"), "parent") == 0);
     CHECK(unlink("witness") == 0);
 }
@@ -161,7 +185,7 @@ static void fork_exec(const char *image)
     CHECK(unlink("sub/witness") == 0 && rmdir("sub") == 0);
 }
 
-static void errors(void)
+static void errors(const char *image)
 {
     pid_t pid;
     char *args[] = { "missing", NULL };
@@ -174,11 +198,7 @@ static void errors(void)
     CHECK(mkdir("empty-path", 0700) == 0);
     CHECK(setenv("PATH", "empty-path", 1) == 0);
     posix_spawnattr_t attributes;
-    sigset_t mask;
-    CHECK(sigemptyset(&mask) == 0 && sigaddset(&mask, SIGTERM) == 0);
-    SPAWN_CHECK(posix_spawnattr_init(&attributes));
-    SPAWN_CHECK(posix_spawnattr_setsigmask(&attributes, &mask));
-    SPAWN_CHECK(posix_spawnattr_setflags(&attributes, POSIX_SPAWN_SETSIGMASK));
+    init_spawn_mask(&attributes, SIGTERM);
     int error = posix_spawnp(&pid, "posix-suite-missing-command", NULL, &attributes, args, empty_env);
     SPAWN_CHECK(posix_spawnattr_destroy(&attributes));
     CHECK(rmdir("empty-path") == 0);
@@ -187,6 +207,23 @@ static void errors(void)
         exit(1);
     }
     CHECK(waitpid(-1, NULL, 0) == -1 && errno == ECHILD);
+
+    const char invalid[] = "not an executable\n";
+    int fd = open("invalid-image.wasm", O_CREAT | O_EXCL | O_WRONLY, 0700);
+    CHECK(fd >= 0);
+    CHECK(write(fd, invalid, sizeof invalid - 1) == (ssize_t)(sizeof invalid - 1));
+    CHECK(close(fd) == 0);
+    error = posix_spawn(&pid, "./invalid-image.wasm", NULL, NULL, args, empty_env);
+    if (error != ENOEXEC) {
+        fprintf(stderr, "invalid image posix_spawn returned %d (%s), expected ENOEXEC\n",
+                error, strerror(error));
+        exit(1);
+    }
+    CHECK(waitpid(-1, NULL, 0) == -1 && errno == ECHILD);
+    CHECK(unlink("invalid-image.wasm") == 0);
+    char *valid_args[] = { "recovery image", "bench-child", NULL };
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, valid_args, empty_env));
+    expect_exit(pid, 42);
 }
 
 static void descriptors(const char *image)
@@ -286,9 +323,29 @@ static void spawn_dispositions(const char *image)
     expect_exit(pid, 0);
 }
 
+static void spawn_masks(const char *image)
+{
+    sigset_t term, original;
+    CHECK(sigemptyset(&term) == 0 && sigaddset(&term, SIGTERM) == 0);
+    CHECK(sigprocmask(SIG_SETMASK, &term, &original) == 0);
+    pid_t pid;
+    char *args[] = { "signal image", "mask-child", "term", NULL };
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, NULL, args, empty_env));
+    expect_exit(pid, 0);
+
+    posix_spawnattr_t attributes;
+    init_spawn_mask(&attributes, SIGUSR1);
+    args[2] = "usr1";
+    SPAWN_CHECK(posix_spawn(&pid, image, NULL, &attributes, args, empty_env));
+    SPAWN_CHECK(posix_spawnattr_destroy(&attributes));
+    expect_exit(pid, 0);
+    CHECK(sigprocmask(SIG_SETMASK, &original, NULL) == 0);
+}
+
 static void signal_child(const char *image)
 {
     spawn_dispositions(image);
+    spawn_masks(image);
 
     int in[2], out[2], status;
     pid_t pid;
@@ -410,6 +467,17 @@ int main(int argc, char **argv)
         }
         return 0;
     }
+    if (strcmp(mode, "mask-child") == 0) {
+        sigset_t mask;
+        CHECK(argc == 3 && sigprocmask(SIG_SETMASK, NULL, &mask) == 0);
+        if (strcmp(argv[2], "term") == 0) {
+            CHECK(sigismember(&mask, SIGTERM) == 1 && sigismember(&mask, SIGUSR1) == 0);
+        } else {
+            CHECK(strcmp(argv[2], "usr1") == 0);
+            CHECK(sigismember(&mask, SIGTERM) == 0 && sigismember(&mask, SIGUSR1) == 1);
+        }
+        return 0;
+    }
     if (strcmp(mode, "block-child") == 0) {
         CHECK(write(STDOUT_FILENO, "ready\n", 6) == 6);
         read_exact(STDIN_FILENO, "X");
@@ -439,7 +507,7 @@ int main(int argc, char **argv)
     if (strcmp(mode, "native-pipe") == 0) native_pipe();
     else if (strcmp(mode, "spawn-path") == 0) spawn_path(image);
     else if (strcmp(mode, "fork-exec") == 0) fork_exec(image);
-    else if (strcmp(mode, "errors") == 0) errors();
+    else if (strcmp(mode, "errors") == 0) errors(image);
     else if (strcmp(mode, "descriptors") == 0) descriptors(image);
     else if (strcmp(mode, "modes") == 0) modes(image);
     else if (strcmp(mode, "signal") == 0) signal_child(image);
