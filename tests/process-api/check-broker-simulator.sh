@@ -33,6 +33,9 @@ run_row() {
     shift 4
     home=$(mktemp -d "$row/home.XXXXXXXX")
     mkdir "$home/Documents"
+    if [[ $mode == command-tty ]]; then
+        cp "$command_tty_guest" "$home/Documents/tty-redirection.wasm"
+    fi
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
@@ -193,6 +196,14 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-rece
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --command-tty ]]; then
+    command_tty_guest=$9
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" command-tty 1 'command tty guest exit 1: redirect /dev/tty: No such device or address' command-tty
+    run_row "$proof/green" command-tty 0 process-worker-command-tty-ok command-tty
     exit 0
 fi
 if [[ ${7-} == --logical-root ]]; then
