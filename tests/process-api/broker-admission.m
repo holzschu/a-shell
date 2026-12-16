@@ -76,8 +76,12 @@ static NSXPCConnection *workerConnection;
 static atomic_uint workerDisconnects;
 static atomic_uint workerObservations;
 static void (^executorExit)(int);
+static void (^beforeWorkerConnect)(void);
 void ashell_extension_connect(const char *group, void (^reply)(NSXPCConnection *, NSError *)) {
     (void)group;
+    void (^beforeConnect)(void) = beforeWorkerConnect;
+    beforeWorkerConnect = nil;
+    if (beforeConnect) beforeConnect();
     workerConnection = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
     workerConnection.exportedInterface = fixture_interface(@protocol(AShellSpawnBrokerWire));
     workerConnection.exportedObject = ashell_spawn_broker();
@@ -455,6 +459,69 @@ static int check_native_stock(NSString *cwd, BOOL shell, BOOL verifyMask) {
     assert(error == 1 && status == W_EXITCODE(23, 0));
     release(receipt);
     puts(shell ? "process-native-stock-sh-ok" : "process-native-stock-ok");
+    return 0;
+}
+
+static void make_cwd_marker(NSString *directory, NSString *marker) {
+    assert(mkdir(directory.fileSystemRepresentation, 0700) == 0);
+    assert([marker writeToFile:[directory stringByAppendingPathComponent:@"marker"] atomically:YES
+                      encoding:NSUTF8StringEncoding error:NULL]);
+}
+
+static int check_native_renamed_cwd(NSString *cwd, BOOL renameWhileConnecting) {
+    int (*spawn)(const char *, int, const char *const *, const char *const *, const int *, void **, int *) =
+        dlsym(RTLD_MAIN_ONLY, "ashell_wasi_spawn_stock");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_reap_stock");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_release_stock");
+    if (!spawn || !reap || !release) return 87;
+
+    NSString *trial = [cwd stringByAppendingPathComponent:renameWhileConnecting ? @"rename-during" : @"rename-before"];
+    assert(mkdir(trial.fileSystemRepresentation, 0700) == 0);
+    NSString *original = [trial stringByAppendingPathComponent:@"held-original"];
+    NSString *renamed = [trial stringByAppendingPathComponent:@"held-renamed"];
+    NSString *moved = [trial stringByAppendingPathComponent:@"held-after-bookmark"];
+    make_cwd_marker(original, @"H");
+    int directory = open(original.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(directory >= 0);
+    assert(rename(original.fileSystemRepresentation, renamed.fileSystemRepresentation) == 0);
+    make_cwd_marker(original, @"A");
+    // Run after the host has made the cwd bookmark, before the worker gets it.
+    if (renameWhileConnecting) beforeWorkerConnect = ^{
+        assert(rename(renamed.fileSystemRepresentation, moved.fileSystemRepresentation) == 0);
+        make_cwd_marker(renamed, @"B");
+    };
+
+    int output[2];
+    int null = open("/dev/null", O_RDWR);
+    assert(null >= 0 && pipe(output) == 0);
+    const int streams[] = {null, output[1], null};
+    const char *args[] = {"cat", "marker", NULL};
+    void *receipt = NULL;
+    int pid = -1;
+    int error = spawn("cat", directory, args, NULL, streams, &receipt, &pid);
+    assert(!beforeWorkerConnect);
+    assert(close(directory) == 0 && close(null) == 0 && close(output[1]) == 0);
+
+    struct pollfd readEnd = {output[0], POLLIN, 0};
+    char byte;
+    if (error) {
+        assert(renameWhileConnecting && (error == ESTALE || error == ENOENT) && !receipt && pid == 0);
+        puts(error == ESTALE ? "renamed cwd rejected before admission: ESTALE" : "renamed cwd rejected before admission: ENOENT");
+    } else {
+        assert(receipt && pid > 0);
+        assert(poll(&readEnd, 1, 2000) == 1 && read(output[0], &byte, 1) == 1 && byte == 'H');
+        int status = -1;
+        for (unsigned attempt = 0; attempt < 200; attempt++) {
+            error = reap(receipt, &status);
+            if (error) break;
+            usleep(10000);
+        }
+        assert(error == 1 && status == W_EXITCODE(0, 0));
+        assert(reap(receipt, &status) == -ECHILD);
+        release(receipt);
+        puts("renamed cwd read from held directory");
+    }
+    assert(poll(&readEnd, 1, 2000) == 1 && read(output[0], &byte, 1) == 0 && close(output[0]) == 0);
     return 0;
 }
 
@@ -907,7 +974,8 @@ int main(int argc, char **argv) {
         BOOL sceneMask = argc == 3 && strcmp(argv[2], "scene-umask") == 0;
         BOOL brokerMask = argc == 3 && strcmp(argv[2], "umask") == 0;
         BOOL stockShell = argc == 3 && strcmp(argv[2], "native-stock-sh") == 0;
-        BOOL nativeStock = stockShell || (argc == 3 && strcmp(argv[2], "native-stock") == 0);
+        BOOL stockRenamedCwd = argc == 3 && strcmp(argv[2], "native-stock-renamed-cwd") == 0;
+        BOOL nativeStock = stockShell || stockRenamedCwd || (argc == 3 && strcmp(argv[2], "native-stock") == 0);
         BOOL indexedCommit = argc == 3 && strcmp(argv[2], "indexed-commit") == 0;
         BOOL indexedRelease = argc == 3 && strcmp(argv[2], "indexed-release") == 0;
         BOOL aotCommit = argc == 3 && strcmp(argv[2], "aot-indexed-commit") == 0;
@@ -1148,7 +1216,10 @@ int main(int argc, char **argv) {
             [NSThread detachNewThreadWithBlock:^{
                 if (nativeStock) {
                     assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
-                    status = check_native_stock(cwd, stockShell, NO);
+                    if (stockRenamedCwd) {
+                        status = check_native_renamed_cwd(cwd, NO) ?: check_native_renamed_cwd(cwd, YES);
+                        if (!status) puts("process-native-stock-renamed-cwd-ok");
+                    } else status = check_native_stock(cwd, stockShell, NO);
                 } else status = check_indexed_spawn(initial, home, cwd);
                 dispatch_semaphore_signal(finished);
             }];
