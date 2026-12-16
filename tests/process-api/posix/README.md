@@ -18,14 +18,16 @@ Set `COMMANDS` to an absolute path to the committed a-Shell-commands SDK checkou
 sh tests/process-api/posix/matrix.sh build ./posix-inputs
 ```
 
-Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests and the generated `SHA256SUMS`, which also covers the SDK and overlay commit receipts. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants. Each guest case starts from its own working directory. The launcher gets the external input path. C children use a staged executable at guest path `/bin/probe.wasm` and the shell cases read `/bin/redirects.sh` within the same scene preopen.
+Place the qualified indexed Bash and Zsh port images in `posix-inputs` as `bash.wasm` and `zsh.wasm`. Record their SHA-256 digests and port revisions beside the generated build manifest. Verify the transferred inputs against those digests and the generated `SHA256SUMS`, which also covers the SDK and overlay commit receipts. Stage this directory in a disposable app's Documents folder with the images executable. Run from that Documents folder with an outer watchdog that preserves partial receipts and can cancel the owned app command. Use the same input bytes on both app variants. Relative inputs and receipt directories are resolved from the starting directory. Each guest case starts from its own working directory. The launcher gets the external input path. C children use a staged executable at guest path `/bin/probe.wasm` and the shell cases read `/bin/redirects.sh` within the same scene preopen.
 
 ```sh
 dash posix-inputs/matrix.sh guest Full wasmkit posix-inputs posix-full-wasmkit
 dash posix-inputs/matrix.sh guest Mini wasmkit posix-inputs posix-mini-wasmkit
 ```
 
-Run each app with its own variant argument. To measure the WebView engine as well, use `wasm` and fresh receipt directory names. Record app revision, installed bundle identifier, OS/device, engine and worker configuration in the outer run record. The CLI's variant argument labels a receipt. The prebuilt app, engine and worker composition must be established by the runner.
+Run each app with its own variant argument. To measure the WebView engine as well, use `wasm` and fresh receipt directory names. Record app revision, installed bundle identifier, OS/device, engine and worker configuration in the outer run record. The CLI's variant argument labels a receipt. The guest `modes` invocation uses native mask `022` within the private receipt tree and restores the incoming mask afterward. The guest applies `027`, so a requested mode of `0666` must produce `0640`. The prebuilt app, engine and worker composition must be established by the runner.
+
+For the optional external shell pipeline, run the staged script with argument `external` through the selected Bash or Zsh image where real `cat` is available. Require exit 0, stdout equal to `pipe` followed by a newline, and empty stderr. The regular shell rows use builtins for the nested pipeline and compare the files byte for byte from the harness. The separate `native-pipe` row requires a real external `echo`.
 
 ## Receipts
 

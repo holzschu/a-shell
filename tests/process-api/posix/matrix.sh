@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 unset CDPATH
-umask 077
+start=$(pwd -P)
 
 usage() {
     cat >&2 <<'USAGE'
@@ -13,20 +13,17 @@ USAGE
     exit 2
 }
 
-absolute_dir() {
-    (cd -- "$1" && pwd -P)
+absolute_path() {
+    case $1 in
+        /*) printf '%s\n' "$1" ;;
+        *) printf '%s/%s\n' "${start%/}" "$1" ;;
+    esac
 }
-
-new_dir() {
-    case $1 in -*) usage ;; esac
-    mkdir -- "$1" || return
-    absolute_dir "$1"
-}
-
-here=$(absolute_dir "$(dirname -- "$0")")
 case ${1:-} in
     build)
         [ "$#" -eq 2 ] || usage
+        umask 077
+        here=$(absolute_path "$(dirname -- "$0")")
         : "${COMMANDS:?set COMMANDS to an a-Shell-commands SDK checkout}"
         : "${ASHELL_SOURCE:?set ASHELL_SOURCE to the process overlay checkout}"
         : "${WASI_SDK_PATH:?set WASI_SDK_PATH to WASI SDK 34}"
@@ -42,7 +39,8 @@ case ${1:-} in
             printf 'Expected WASI SDK 34.0\n' >&2
             exit 2
         fi
-        root=$(new_dir "$2") || exit
+        root=$(absolute_path "$2")
+        mkdir -m 700 -- "$root"
         bash "$sdk/build-fork.sh" "$root/probe.wasm" "$here/probe.c"
         git -C "$COMMANDS" diff --quiet "$sdk_commit" -- rust-pkg
         wasm-tools validate "$root/probe.wasm"
@@ -60,9 +58,12 @@ case ${1:-} in
         ;;
     host)
         [ "$#" -eq 2 ] || usage
+        umask 077
+        here=$(absolute_path "$(dirname -- "$0")")
         lane=host
         engine=libc
-        root=$(new_dir "$2") || exit
+        root=$(absolute_path "$2")
+        mkdir -m 700 -- "$root"
         input=$root
         "${CC:-cc}" -std=c17 -O2 -Wall -Wextra -Werror "$here/probe.c" -o "$input/probe"
         probe=$input/probe
@@ -72,10 +73,15 @@ case ${1:-} in
         [ "$#" -eq 5 ] || usage
         case $2 in Full|Mini) lane=$2 ;; *) usage ;; esac
         case $3 in wasmkit|wasm) engine=$3 ;; *) usage ;; esac
-        input=$(absolute_dir "$4")
+        input=$(absolute_path "$4")
+        if [ ! -d "$input" ]; then
+            printf 'Input directory does not exist: %s\n' "$input" >&2
+            exit 2
+        fi
         probe=$input/probe.wasm
         redirects=$input/redirects.sh
-        root=$(new_dir "$5") || exit
+        root=$(absolute_path "$5")
+        mkdir -m 700 -- "$root"
         ;;
     *) usage ;;
 esac
@@ -83,6 +89,25 @@ esac
 printf 'posix-matrix-v2\t%s\t%s\n' "$lane" "$engine" > "$root/matrix.tsv"
 failures=0
 count=0
+
+check_shell_bytes() {
+    for output in fd3 fd4 fd5 fd6 fd7 fd8 fd9 merged stdout stderr pipeline; do
+        case $output in
+            fd4) set -- 4 parent ;;
+            fd?) set -- "${output#fd}" ;;
+            merged) set -- out err ;;
+            stdout) set -- out ;;
+            stderr) set -- err ;;
+            pipeline) set -- pipe ;;
+        esac
+        printf '%s\n' "$@" > "$case_dir/expected-$output"
+        if ! diff "$case_dir/expected-$output" "$case_dir/work/$output" \
+            > "$case_dir/work-$output.diff" 2>&1; then
+            reason="unexpected bytes in work/$output"
+            return 1
+        fi
+    done
+}
 
 record() {
     printf '%s\n' "$rc" > "$case_dir/status"
@@ -115,7 +140,12 @@ record() {
                 ;;
             *)
                 printf 'ok %s\n' "$marker" > "$case_dir/expected"
-                if diff "$case_dir/expected" "$case_dir/stdout" > "$case_dir/stdout.diff"; then verdict=pass; fi
+                if diff "$case_dir/expected" "$case_dir/stdout" > "$case_dir/stdout.diff"; then
+                    case $label in
+                        bash|zsh) if check_shell_bytes; then verdict=pass; fi ;;
+                        *) verdict=pass ;;
+                    esac
+                fi
                 ;;
         esac
     fi
@@ -145,6 +175,7 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
     case $label in
         bash|zsh)
             marker=shell-redirections
+            mkdir sub
             case $label in
                 bash) set -- --noprofile --norc ;;
                 zsh) set -- -f ;;
@@ -174,8 +205,17 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
                     chmod 700 bin/probe.wasm >>"$case_dir/stdout" 2>>"$case_dir/stderr" ||
                     rc=$?
                 if [ "$rc" -eq 0 ]; then
+                    if [ "$label" = modes ]; then
+                        native_mask=$(umask)
+                        trap 'umask "$native_mask"' 0
+                        umask 022
+                    fi
                     "$engine" "$probe" "$label" /bin/probe.wasm \
                         >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
+                    if [ "$label" = modes ]; then
+                        umask "$native_mask"
+                        trap - 0
+                    fi
                 fi
             fi
             ;;
