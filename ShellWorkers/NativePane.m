@@ -101,7 +101,7 @@ typedef struct {
     struct rusage usage;
     int usage_available;
     int completion_writer;
-    int peer_control, input_closed, is_pty;
+    int peer_control, input_closed, is_pty, logical_terminal, registered_terminal;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -174,7 +174,8 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
 }
 #endif
 
-__attribute__((used, visibility("default"))) int ashell_pane_exchange_foreground_pid(int pid) {
+// ios_system owns the Dash entry point and calls this pane-local mirror.
+__attribute__((used, visibility("default"))) int herdr_pane_exchange_foreground_pid(int pid) {
     pane_job *job = atomic_load(&foreground_pane);
     if (!job || ios_getContext() != job->key) return 0;
     return atomic_exchange(&foreground_command_pid, pid);
@@ -207,7 +208,7 @@ typedef struct pane_input_relay {
     // The relay echoes, edits and turns Ctrl-C into an interrupt, like the
     // main terminal does for non-interactive commands.
     pane_job *job;
-    int cooked, interrupt;
+    int cooked, interrupt, hidden_line;
     uint64_t interrupt_deadline;
     // The line is edited at the cursor; pending holds an escape sequence or a
     // UTF-8 character until it is complete. History lasts for one lease.
@@ -259,6 +260,7 @@ static int flush_input(int fd, input_queue *queue) {
 // Echo is best effort: a closed pane also ends the relay through its read side,
 // and a pane that stops reading must not stall the relay, so excess echo is dropped.
 static void echo_input(pane_input_relay *relay, const void *bytes, size_t length) {
+    if (relay->hidden_line) return;
     const char *next = bytes;
     while (length) {
         ssize_t count = send(relay->socket, next, length, MSG_DONTWAIT);
@@ -271,6 +273,7 @@ static void echo_input(pane_input_relay *relay, const void *bytes, size_t length
 
 static void clear_line(pane_input_relay *relay) {
     relay->line_length = relay->cursor = relay->pending_length = 0;
+    relay->hidden_line = 0;
     relay->history_index = relay->history_count;
 }
 
@@ -367,8 +370,10 @@ static int insert_text(pane_input_relay *relay, const unsigned char *bytes, size
         return 0;
     }
     if (relay->line_length + length > limit) {
+        int hidden = relay->hidden_line;
         int error = submit_line(relay);
         if (error) return error;
+        relay->hidden_line = hidden;
     }
     memmove(relay->line + relay->cursor + length, relay->line + relay->cursor,
         relay->line_length - relay->cursor);
@@ -390,7 +395,7 @@ static void replace_line(pane_input_relay *relay, const unsigned char *bytes, si
 
 static void remember_line(pane_input_relay *relay) {
     size_t count = relay->history_count;
-    if (!relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
+    if (relay->hidden_line || !relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
         !memcmp(relay->history[count - 1], relay->line, relay->line_length))) return;
     unsigned char *entry = malloc(relay->line_length);
     if (!entry) return;
@@ -406,6 +411,7 @@ static void remember_line(pane_input_relay *relay) {
 }
 
 static void recall_line(pane_input_relay *relay, int older) {
+    if (relay->hidden_line) return;
     size_t index = relay->history_index;
     if (older ? !index : index == relay->history_count) return;
     if (index == relay->history_count) {
@@ -522,13 +528,22 @@ static int edit_line(pane_input_relay *relay, unsigned char byte) {
 }
 
 static int route_input(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
+    // Sample once per read. A partially hidden line must never be redrawn or
+    // recalled, even if the foreground command restores echo before newline.
+    bool hide = false;
+    if (length && relay->cooked && relay->command && relay->job->registered_terminal) @autoreleasepool {
+        struct termios attrs;
+        int (*control)(int, int, int, struct termios *) = dlsym(RTLD_DEFAULT, "ashell_worker_native_terminal_control");
+        hide = !control || control(fileno(relay->job->streams[1]), AShellTTYGetAttributes, 0, &attrs) || !(attrs.c_lflag & ECHO);
+    }
     for (size_t i = 0; i < length; i++) {
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
         int raw = foreground && relay->interactive && relay->interactive();
+        if (hide && foreground && !raw) relay->hidden_line = 1;
         if (relay->cooked && relay->command && !raw && byte == 3) {
-            clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
+            clear_line(relay);
             relay->interrupt = 1;
             continue;
         }
@@ -1269,6 +1284,7 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
             job->session_err = fopen("/dev/null", "w");
             if ((!job->session_in && !stdin_tty) || !job->session_out || !job->session_err) { error = errno; goto failed; }
         }
+        job->logical_terminal = !indexed && admission == PANE_PARKED && options->tty && !options->separate_stderr && !job->is_pty;
         if (!job->is_pty) error = prepare_input_relay(job);
         if (!error) error = ashell_register_owned_streams(job->streams[0], job->streams[1], job->streams[2], &job->registration);
         if (error) goto failed;
@@ -1347,6 +1363,9 @@ int ashell_worker_pane_commit_reporting(void *handle, int writer) {
     int error = 0;
     switch (job->admission) {
         case PANE_PARKED:
+            // Interactive roots commit after terminal registration. Tracked
+            // children have a completion writer and keep their local relay.
+            job->registered_terminal = job->logical_terminal && writer < 0;
             job->completion_writer = writer;
             writer = -1;
             job->admission = PANE_COMMITTED;
@@ -1380,6 +1399,31 @@ int ashell_pane_poll_usage(void *handle, int *status_out, struct rusage *usage_o
     pthread_mutex_unlock(&job->mutex);
     return result;
 }
+
+#ifndef ASHELL_HOST_PANE
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output) {
+    *input = *output = -1;
+    if (!handle) return ESRCH;
+    pane_job *job = handle;
+    pthread_mutex_lock(&job->mutex);
+    int error = job->admission == PANE_PARKED && !job->done ? 0 : ESRCH;
+    if (!error && !job->logical_terminal) error = ENOTTY;
+    if (!error) {
+        *input = fcntl(fileno(job->streams[0]), F_DUPFD_CLOEXEC, 0);
+        if (*input < 0) error = errno;
+        else {
+            *output = fcntl(fileno(job->streams[1]), F_DUPFD_CLOEXEC, 0);
+            if (*output < 0) {
+                error = errno;
+                close(*input);
+                *input = -1;
+            }
+        }
+    }
+    pthread_mutex_unlock(&job->mutex);
+    return error;
+}
+#endif
 
 int ashell_pane_resize(void *handle, unsigned cols, unsigned rows) {
     if (!handle || !cols || cols > 9999 || !rows || rows > 9999) return EINVAL;
