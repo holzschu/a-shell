@@ -875,10 +875,10 @@
       }
     },
     "a-shell-WasmKitCommand": {
-      "url": "https://nightly.link/holzschu/WasmKitCommand/actions/artifacts/16867591419.zip",
-      "sha256": "f1d42cda3f7b8a618af25cbb3fb58ab7e92c12afe5a04631afeee32d3b60e0c6",
-      "run": "https://github.com/holzschu/WasmKitCommand/actions/runs/49507284514/attempts/1",
-      "revision": "563d99078bfc7d536ca3c70e2edd8a66e2ef6d24",
+      "url": "https://nightly.link/holzschu/WasmKitCommand/actions/artifacts/16937033478.zip",
+      "sha256": "4de6c04decc9478ed022d83fb686cb04ea402a28d7e38e9003bd20d31f63dd00",
+      "run": "https://github.com/holzschu/WasmKitCommand/actions/runs/49654775896/attempts/1",
+      "revision": "c53a7af829ec58eddc8fc0c98d4acc6f8cd8feb1",
       "frameworks": {
         "WasmKitCommand": null
       }
