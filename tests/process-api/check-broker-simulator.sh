@@ -101,6 +101,7 @@ if [[ ${7-} == --native-stock ]]; then
     run_row "$proof/red" native-stock 87 'native stock sender unavailable' native-stock
     run_row "$proof/green" native-stock 0 process-native-stock-ok native-stock
     run_row "$proof/green" native-stock-sh 0 process-native-stock-sh-ok native-stock-sh
+    run_row "$proof/green" native-stock-renamed-cwd 0 process-native-stock-renamed-cwd-ok native-stock-renamed-cwd
     run_row "$proof/green" scene-umask 0 process-scene-umask-ok scene-umask
     exit 0
 fi
