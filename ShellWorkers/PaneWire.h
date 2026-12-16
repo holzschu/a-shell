@@ -69,6 +69,8 @@ enum {
     // Operation 6 is reserved for signaling.
     AShellProcessUmask = 7,
     AShellProcessSpawnSignalState = 11,
+    // Worker root only: target 0, interest INT=1 and TERM=2. Returns and drains pending bits.
+    // At exec commit the outgoing guest passes interest 0 to clear both masks before replacement.
     AShellProcessSignalPoll = 12,
 };
 // Same-bundle setup words: group kind, pgid, mask low/high, ignored low/high.

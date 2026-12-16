@@ -804,6 +804,8 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
             reply(AShellPaneSignalQueued);
             return;
         }
+        // Before the first poll, the app cannot distinguish a default INT from
+        // a masked, ignored, or caught INT, including a disposition restored by fork.
         if (signal == SIGINT) { reply(ENOTSUP); return; }
         if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
         // Queue the reply before allowing SIGTERM to stop this executor.

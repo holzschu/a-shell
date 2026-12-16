@@ -13,6 +13,7 @@
 #include "ProcessGrantWire.h"
 
 static dispatch_semaphore_t setupReady, setupContinue, setupTerminated;
+static dispatch_semaphore_t directedSignalSubscribe;
 static atomic_int directedSignalPoll;
 typedef int (*SpawnWithSetup)(const char *const *, const char *, const char *const *,
                              const ashell_process_grant_slot *, size_t, int, int,
@@ -37,6 +38,7 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
     if (argc == 4 && !strcmp(argv[2], "directed-signals")) {
         int (*control)(int, int, int) = dlsym(worker, "ashell_worker_process_control");
         assert(control);
+        assert(dispatch_semaphore_wait(directedSignalSubscribe, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
         int subscription = control(12, 0, 3);
         atomic_store(&directedSignalPoll, subscription);
         dispatch_semaphore_signal(setupReady);
@@ -232,6 +234,7 @@ static int check_directed_signals(NSString *cwd) {
     assert(image >= 0 && directory >= 0);
     setupReady = dispatch_semaphore_create(0);
     setupContinue = dispatch_semaphore_create(0);
+    directedSignalSubscribe = dispatch_semaphore_create(0);
     const char *rows[] = {"1", "2", "0", "3"};
     for (unsigned i = 0; i < sizeof(rows) / sizeof(*rows); i++) {
         const char *args[] = {"wasmkit", "image.wasm", "directed-signals", rows[i], NULL};
@@ -239,8 +242,14 @@ static int check_directed_signals(NSString *cwd) {
         int pid = -1;
         assert(submit(args, cwd.fileSystemRepresentation, NULL, NULL, 0, directory, image, &job, &pid) == 0);
         assert(job && pid > 0);
+        // Spawn is already committed. The sender never waits for guest readiness.
+        int earlyInterrupt = sendSignal(job, SIGINT);
+        assert(sendSignal(job, 0) == 0);
+        dispatch_semaphore_signal(directedSignalSubscribe);
         assert(dispatch_semaphore_wait(setupReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
         int subscription = atomic_load(&directedSignalPoll);
+        assert(earlyInterrupt == ENOTSUP);
+        if (i == 0) puts("process-directed-signals-pre-subscription-enotsup");
         if (!subscription) {
             assert(sendSignal(job, 0) == 0);
             if (i == 0 || i == 2) assert(sendSignal(job, SIGINT) == 0 && sendSignal(job, SIGINT) == 0);
@@ -266,6 +275,7 @@ static int check_directed_signals(NSString *cwd) {
             }
             assert(result == 1 && WIFEXITED(status));
         }
+        if (!subscription) assert(sendSignal(job, 0) == ESRCH && sendSignal(job, SIGINT) == ESRCH);
         release(job);
         if (subscription) {
             fprintf(stderr, "directed signal poll unavailable: %d\n", subscription);

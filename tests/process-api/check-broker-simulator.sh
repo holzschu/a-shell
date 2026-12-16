@@ -114,6 +114,7 @@ if [[ ${7-} == --indexed-spawn || ${7-} == --spawn-setup || ${7-} == --directed-
     if [[ ${7-} == --directed-signals ]]; then
         run_row "$proof/red" directed-signals 88 'directed signal poll unavailable: -22' directed-signals
         run_row "$proof/green" directed-signals 0 process-directed-signals-ok directed-signals
+        grep -Fx process-directed-signals-pre-subscription-enotsup "$proof/green/directed-signals.log"
         run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
         exit 0
     fi
