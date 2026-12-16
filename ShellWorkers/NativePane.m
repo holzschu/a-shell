@@ -990,6 +990,9 @@ static void *run_pane(void *cookie) {
         ios_setContext(job->key);
         baseline_streams(job, job->streams[0]);
         ios_settty(job->streams[0]);
+        // The relay owns reads from the socket; command input comes from its pipe.
+        void (*setSplitCommandTTY)(FILE *, FILE *) = job->logical_terminal ? dlsym(RTLD_DEFAULT, "ios_setSplitCommandTTY") : NULL;
+        if (setSplitCommandTTY) setSplitCommandTTY(job->streams[0], job->streams[1]);
         if (job->set_secret_input) job->set_secret_input(job->secret_input);
         thread_stdin = job->streams[0];
         thread_stdout = job->streams[1];
@@ -1056,6 +1059,7 @@ static void *run_pane(void *cookie) {
             ios_releaseThreadId(pid);
         }
         pthread_mutex_lock(&job->mutex);
+        if (setSplitCommandTTY) setSplitCommandTTY(NULL, NULL);
         // A parent can read to EOF before waitpid releases the receipt.
         // The command has stopped borrowing these descriptors.
         ashell_close_process_grant(&job->indexed_grant);
