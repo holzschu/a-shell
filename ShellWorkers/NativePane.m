@@ -101,7 +101,7 @@ typedef struct {
     struct rusage usage;
     int usage_available;
     int completion_writer;
-    int peer_control, input_closed, is_pty, logical_terminal;
+    int peer_control, input_closed, is_pty, logical_terminal, registered_terminal;
     unsigned char eof_key;
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
@@ -143,6 +143,34 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ash
     *grant = &job->indexed_grant;
     *run = job->run_indexed;
     return job->indexed_state;
+}
+
+// An indexed child can exchange the guest for a command packaged with this
+// worker. Never derive an image name from an arbitrary path or guest APPDIR.
+__attribute__((used, visibility("default")))
+int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
+                                    const int streams[3], int directory) {
+    const ashell_owned_process_grant *grant;
+    ashell_indexed_run run;
+    if (!ashell_worker_borrow_indexed(&grant, &run)) return ESRCH;
+    int (*stage)(const char *, char *const [], char *const [], const int *, int) =
+        dlsym(RTLD_DEFAULT, "ios_stage_registered_worker_exec");
+    if (!stage) return ENOTSUP;
+    if (!path || !*path) return ENOENT;
+    NSString *input = [NSString stringWithUTF8String:path];
+    NSString *name = input.lastPathComponent;
+    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return ENOENT;
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *relative = [@"bin" stringByAppendingPathComponent:name];
+    NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
+    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
+        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
+            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return ENOENT;
+    }
+    struct stat info;
+    if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return ENOENT;
+    return stage(name.UTF8String, argv, envp, streams, directory);
 }
 #endif
 
@@ -192,7 +220,7 @@ typedef struct pane_input_relay {
     // The relay echoes, edits and turns Ctrl-C into an interrupt, like the
     // main terminal does for non-interactive commands.
     pane_job *job;
-    int cooked, interrupt;
+    int cooked, interrupt, hidden_line;
     uint64_t interrupt_deadline;
     // The line is edited at the cursor; pending holds an escape sequence or a
     // UTF-8 character until it is complete. History lasts for one lease.
@@ -244,6 +272,7 @@ static int flush_input(int fd, input_queue *queue) {
 // Echo is best effort: a closed pane also ends the relay through its read side,
 // and a pane that stops reading must not stall the relay, so excess echo is dropped.
 static void echo_input(pane_input_relay *relay, const void *bytes, size_t length) {
+    if (relay->hidden_line) return;
     const char *next = bytes;
     while (length) {
         ssize_t count = send(relay->socket, next, length, MSG_DONTWAIT);
@@ -256,6 +285,7 @@ static void echo_input(pane_input_relay *relay, const void *bytes, size_t length
 
 static void clear_line(pane_input_relay *relay) {
     relay->line_length = relay->cursor = relay->pending_length = 0;
+    relay->hidden_line = 0;
     relay->history_index = relay->history_count;
 }
 
@@ -352,8 +382,10 @@ static int insert_text(pane_input_relay *relay, const unsigned char *bytes, size
         return 0;
     }
     if (relay->line_length + length > limit) {
+        int hidden = relay->hidden_line;
         int error = submit_line(relay);
         if (error) return error;
+        relay->hidden_line = hidden;
     }
     memmove(relay->line + relay->cursor + length, relay->line + relay->cursor,
         relay->line_length - relay->cursor);
@@ -375,7 +407,7 @@ static void replace_line(pane_input_relay *relay, const unsigned char *bytes, si
 
 static void remember_line(pane_input_relay *relay) {
     size_t count = relay->history_count;
-    if (!relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
+    if (relay->hidden_line || !relay->line_length || (count && relay->history_length[count - 1] == relay->line_length &&
         !memcmp(relay->history[count - 1], relay->line, relay->line_length))) return;
     unsigned char *entry = malloc(relay->line_length);
     if (!entry) return;
@@ -391,6 +423,7 @@ static void remember_line(pane_input_relay *relay) {
 }
 
 static void recall_line(pane_input_relay *relay, int older) {
+    if (relay->hidden_line) return;
     size_t index = relay->history_index;
     if (older ? !index : index == relay->history_count) return;
     if (index == relay->history_count) {
@@ -485,13 +518,6 @@ static int edit_line(pane_input_relay *relay, unsigned char byte) {
         relay->line[relay->line_length++] = '\n';
         return submit_line(relay);
     }
-    if (byte == 4 && !relay->command->keeps_input_open) {
-        if (!relay->line_length) {
-            relay->command_eof = 1;
-            relay->command->pending_veof = true;
-        }
-        return submit_line(relay);
-    }
     if (byte == 127 || byte == 8) {
         if (!relay->cursor) return 0;
         size_t start = previous_char(relay, relay->cursor);
@@ -547,23 +573,32 @@ static int queue_boundary(command_input *command, input_queue *queue, bool empty
 
 static int route_input(pane_input_relay *relay, const unsigned char *bytes, size_t length) {
     bool promoted = relay->command && relay->command->keeps_input_open;
+    // Sample once per read. Keep a partially hidden line out of redraw and history.
+    bool checkEcho = relay->cooked && relay->command && relay->job->registered_terminal;
     struct termios attrs;
-    bool terminal = length && promoted && !command_attributes(relay->job, &attrs);
-    unsigned char eof = terminal ? attrs.c_cc[VEOF] : 4;
+    bool haveAttrs = length && (promoted || checkEcho) && !command_attributes(relay->job, &attrs);
+    bool hide = checkEcho && (!haveAttrs || !(attrs.c_lflag & ECHO));
+    unsigned char eof = haveAttrs ? attrs.c_cc[VEOF] : 4;
     for (size_t i = 0; i < length; i++) {
         unsigned char byte = bytes[i];
         int foreground = relay->command && !relay->command_eof;
-        int raw = foreground && (terminal ? !(attrs.c_lflag & ICANON) : relay->interactive && relay->interactive());
-        if (promoted && foreground && !raw && eof != _POSIX_VDISABLE && byte == eof) {
+        int raw = foreground && ((haveAttrs && !(attrs.c_lflag & ICANON)) ||
+            ((!promoted || !haveAttrs) && relay->interactive && relay->interactive()));
+        if (hide && foreground && !raw) relay->hidden_line = 1;
+        if (foreground && !raw && eof != _POSIX_VDISABLE && byte == eof) {
             bool empty = !relay->line_length && !relay->pending_length;
             int error = submit_line(relay);
-            if (!error) error = queue_boundary(relay->command, &relay->command_queue, empty, byte);
+            if (!error && promoted) error = queue_boundary(relay->command, &relay->command_queue, empty, byte);
+            if (!error && !promoted && empty) {
+                relay->command_eof = 1;
+                relay->command->pending_veof = true;
+            }
             if (error) return error;
             continue;
         }
         if (relay->cooked && relay->command && !raw && byte == 3) {
-            clear_line(relay);
             echo_input(relay, "^C\r\n", 4);
+            clear_line(relay);
             relay->interrupt = 1;
             continue;
         }
@@ -574,11 +609,6 @@ static int route_input(pane_input_relay *relay, const unsigned char *bytes, size
         if (relay->cooked && foreground && !raw) {
             int error = edit_line(relay, byte);
             if (error) return error;
-            continue;
-        }
-        if (foreground && !raw && !relay->command->keeps_input_open && byte == 4) {
-            relay->command_eof = 1;
-            relay->command->pending_veof = true;
             continue;
         }
         if (foreground && !raw && byte == '\r') byte = '\n';
@@ -1242,6 +1272,9 @@ static void *run_pane(void *cookie) {
         }
         pthread_mutex_lock(&job->mutex);
         if (setSplitCommandTTY) setSplitCommandTTY(NULL, NULL);
+        // A parent can read to EOF before waitpid releases the receipt.
+        // The command has stopped borrowing these descriptors.
+        ashell_close_process_grant(&job->indexed_grant);
         int stream_error = close_streams(job);
         if (!error) error = stream_error;
         // Restore the extension process cwd before publishing completion.
@@ -1546,6 +1579,9 @@ int ashell_worker_pane_commit_reporting(void *handle, int writer) {
     int error = 0;
     switch (job->admission) {
         case PANE_PARKED:
+            // Interactive roots commit after terminal registration. Tracked
+            // children have a completion writer and keep their local relay.
+            job->registered_terminal = job->logical_terminal && writer < 0;
             job->completion_writer = writer;
             writer = -1;
             job->admission = PANE_COMMITTED;

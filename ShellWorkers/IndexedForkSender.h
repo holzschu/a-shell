@@ -85,6 +85,19 @@ static int submit_indexed_fork(id<AShellSpawnBrokerWire> broker,
     }
 }
 
+// Poll the scoped receipt without consuming it. The broker returns a command
+// status here; only reap_indexed_fork returns the raw POSIX wait status.
+static int poll_indexed_fork(void *job, int *status) {
+    if (!job || !status) return -EINVAL;
+    BrokerRemoteChild *child = (__bridge BrokerRemoteChild *)job;
+    __block int result = -EPIPE;
+    [child.broker pollChild:child.token reply:^(int code, int waitStatus) {
+        result = code;
+        if (code == 1) *status = waitStatus;
+    }];
+    return result;
+}
+
 static int reap_indexed_fork(void *job, int *status) {
     if (!job || !status) return -EINVAL;
     BrokerRemoteChild *child = (__bridge BrokerRemoteChild *)job;

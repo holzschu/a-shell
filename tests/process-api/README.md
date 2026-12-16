@@ -59,6 +59,19 @@ Compile `webview-keyboard-eof.c` with the WASI SDK, then run `node tests/process
 
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
+## Native exec in an indexed child
+
+Build the guest with the process overlay from a-Shell-commands. Set `WASI_SDK_PATH` as described in its fork profile instructions. Use the Simulator builds of ios_system, WasmKitCommand and shell.framework.
+
+```sh
+bash "$COMMANDS/rust-pkg/build-fork.sh" "$GUEST_WASM" tests/process-api/native-exec.c
+bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_HEADERS" \
+    "$IOS_SYSTEM_PRODUCT_DIR" "$BASE" "$CANDIDATE" "$RECEIPTS" \
+    --native-exec "$COMMAND_FRAMEWORK" "$GUEST_WASM" "$SHELL_FRAMEWORK"
+```
+
+The pipe case reads the child output through EOF before calling `waitpid`. A retained writer makes this case time out. The interpreter forks through the broker. The child calls `execvp("echo", args)` and the parent waits for that child. The base reports a missing image. The candidate must return zero and write an empty argument followed by the literal text `two words; $HOME` to an inherited pipe. The fixture uses Foundation XPC and loads the worker in the same Simulator process as the host.
+
 ## Opt-in indexed Dash worker
 
 The indexed broker accepts an `ASA1` continuation only if the embedded WasmKitCommand framework provides all three AOT entries: `ashell_wasm_aot_prepare_indexed_fork`, `ashell_wasm_aot_release_indexed_fork`, and `wasm_aot_with_indexed_process_grant`. The adapter validates the held image and the full continuation before worker commit. Without the adapter, the worker rejects `ASA1` without attempting interpreter restore. The command catalogue is unchanged. Non-`ASA1` checkpoints still use WasmKit. Indexed panes regenerate `PWD` and `ROWS` from the child pane rather than adding duplicate entries from its parent's environment.
