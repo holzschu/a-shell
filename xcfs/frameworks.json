@@ -875,10 +875,10 @@
       }
     },
     "a-shell-WasmKitCommand": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/WasmKitCommand-40afdaa.xcframework.zip",
-      "sha256": "16036320f7efda45597cbd2e664d3eea572fbf8e96baaf6e57e6c8f694376387",
-      "run": "https://github.com/holzschu/WasmKitCommand/actions/runs/49708828122/attempts/1",
-      "revision": "40afdaa6c97850f5b5d22c96ad0f08f99e89d929",
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/WasmKitCommand-e68b63e.xcframework.zip",
+      "sha256": "9b1aeba1802165ecf407821f4ceebe49b800997f5b3c5859d4bce595d3a9401a",
+      "run": "https://github.com/holzschu/WasmKitCommand/actions/runs/49740577170/attempts/1",
+      "revision": "e68b63edcf8701c0dada7fa10cbf616ca5f2c39a",
       "frameworks": {
         "WasmKitCommand": null
       }
