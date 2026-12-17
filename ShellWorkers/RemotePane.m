@@ -138,6 +138,8 @@ static void log_host_library(const char *phase) {
 @property(nonatomic) int stopRequested, stoppedPending;
 @property(nonatomic) BOOL guestStopped, continuedPending;
 @property(nonatomic, strong) NSUUID *request;
+// Set only when the host owns the pane's logical terminal; close hangs it up.
+@property(atomic, strong) NSUUID *terminalRequest;
 @property(nonatomic, strong) NSFileHandle *completionReader;
 @property(nonatomic, strong) NSFileHandle *completionWriter;
 @property(nonatomic, strong) NSData *completion;
@@ -314,10 +316,11 @@ static NSData *terminal_identity(int fd) {
                         break;
                     }
                     [attributes getBytes:&attrs length:sizeof(attrs)];
-                    // The cooked relay implements immediate echo changes only.
-                    // Never acknowledge a new interrupt key or mode it won't use.
+                    // Promoted command input also uses ICANON and VEOF. Keep
+                    // rejecting changes to keys the relay does not interpret.
                     struct termios current = domain.terminalAttributes;
-                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~ECHO) ||
+                    current.c_cc[VEOF] = attrs.c_cc[VEOF];
+                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~(ECHO | ICANON)) ||
                         current.c_iflag != attrs.c_iflag || current.c_oflag != attrs.c_oflag ||
                         current.c_cflag != attrs.c_cflag || current.c_ispeed != attrs.c_ispeed ||
                         current.c_ospeed != attrs.c_ospeed || memcmp(current.c_cc, attrs.c_cc, sizeof(current.c_cc))) {
@@ -1025,16 +1028,18 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
                 terminalOwner.leaseConnection = connection;
                 terminalOwner.leaseRequest = interactiveRequest;
                 error = EPIPE;
+                __block BOOL logicalTerminal = NO;
                 [pane.proxy copyLogicalTerminalV1:interactiveRequest reply:^(int status, NSFileHandle *input, NSFileHandle *output) {
                     if (status == ENOTTY) error = 0; // Preserve kernel tty fallback.
                     else if (status) error = status;
-                    else if (input && output) error = [terminalOwner registerTerminal:fd input:input.fileDescriptor output:output.fileDescriptor];
+                    else if (input && output) logicalTerminal = !(error = [terminalOwner registerTerminal:fd input:input.fileDescriptor output:output.fileDescriptor]);
                     else error = EPROTO;
                 }];
                 if (!error) {
                     error = EPIPE;
                     [pane.proxy commitInteractivePaneV1:interactiveRequest reply:^(int status) { error = status; }];
                 }
+                if (!error && logicalTerminal) pane.terminalRequest = interactiveRequest;
             }
         } else {
             [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:adopt];
@@ -1194,11 +1199,32 @@ int ashell_pane_interrupt(void *job) {
     [pane.proxy interrupt:^(int error) { result = error; }];
     return result;
 }
+// A logical terminal has no kernel tty to raise SIGHUP when its pane closes.
+// Deliver it before the worker is retired and give the command a short window
+// to clean up; the wait ends early when the pane's output hangs up.
+static void hangup_logical_terminal(RemotePane *pane) {
+    NSUUID *request = pane.terminalRequest;
+    if (!request || pane.executorExit) return;
+    __block int result = EPIPE;
+    [pane.proxy signalPaneV1:request signal:SIGHUP reply:^(int status) { result = status; }];
+    if (result || !pane.output) return;
+    struct pollfd stream = {.fd = pane.output.fileDescriptor, .events = 0};
+    struct timespec now, deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_nsec += 250 * 1000 * 1000;
+    if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
+    for (;;) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long remaining = (deadline.tv_sec - now.tv_sec) * 1000 + (deadline.tv_nsec - now.tv_nsec) / 1000000;
+        if (remaining <= 0 || poll(&stream, 1, (int)remaining) != -1 || errno != EINTR) break;
+    }
+}
 int ashell_pane_cancel(void *job) {
     RemotePane *pane = (__bridge RemotePane *)job;
     if (!pane) return EINVAL;
     pane.cancelled = YES;
     pane.interrupted = YES;
+    hangup_logical_terminal(pane);
     [pane.proxy terminate:^{}];
     ashell_extension_disconnect(pane.connection);
     return 0;
@@ -1206,6 +1232,7 @@ int ashell_pane_cancel(void *job) {
 void ashell_pane_release(void *job) {
     if (!job) return;
     RemotePane *pane = (__bridge_transfer RemotePane *)job;
+    if (!pane.cancelled) hangup_logical_terminal(pane);
     [pane.proxy releasePane];
     [pane.proxy terminate:^{}];
     ashell_extension_disconnect(pane.connection);

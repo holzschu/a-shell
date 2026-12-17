@@ -2341,6 +2341,13 @@ public func stopInteractive() {
     }
 }
 
+@_cdecl("ashell_command_terminal_read")
+public func ashellCommandTerminalRead(
+    _ descriptor: Int32, _ buffer: UnsafeMutableRawPointer?, _ count: Int
+) -> Int {
+    ashell_scene_command_terminal_read(descriptor, buffer, count)
+}
+
 @_cdecl("storeInteractive")
 public func storeInteractive() -> Int32 {
     if (runningInExtension) {
