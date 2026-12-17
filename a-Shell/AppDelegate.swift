@@ -291,8 +291,8 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         joinMainThread = false
         ios_setBookmarkDictionaryName("bookmarkNames")
         replaceCommand("relay", "relay_main", true)
-        replaceCommand("coreml", "coreml_main", true)
         replaceCommand("history", "history", true)
+        replaceCommand("coreml", "coreml_main", true)
         replaceCommand("help", "help", true)
         replaceCommand("clear", "clear", true)
         replaceCommand("isForeground", "isForeground", true)

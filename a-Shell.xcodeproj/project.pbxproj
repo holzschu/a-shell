@@ -1197,7 +1197,6 @@
 		F4276B2BA7C245A48B6E2821 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		F4276B2BA7C245A48B6E2822 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		F4276B2BA7C245A48B6E2823 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
-		FD33E045D3FF5D175364CB7C /* ShellWorkerC.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 1D81B2E2F18AE7821D05A7AD /* ShellWorkerC.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		98E3468FA1332A864BA012C5 /* AShellML.swift in Sources */ = {isa = PBXBuildFile; fileRef = 84C97E163975F0B76384E824 /* AShellML.swift */; };
 		C65A380ED9C106F32F62E6EE /* AShellMLInstall.swift in Sources */ = {isa = PBXBuildFile; fileRef = BE2DE7F4BD3205B0CCED463F /* AShellMLInstall.swift */; };
 		089FE29F553BD09EA08A4922 /* AShellMLJob.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18DE82F26C93786584C7DB5E /* AShellMLJob.swift */; };
@@ -1219,6 +1218,7 @@
 		706299DDBA0F638B3F5DB0DD /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2780BFE7D434F38C6FAEB084 /* Accelerate.framework */; };
 		28849F1CE48899A8214D8CEE /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2780BFE7D434F38C6FAEB084 /* Accelerate.framework */; };
 		79DD5A8ADABBCC8A054D290F /* Accelerate.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2780BFE7D434F38C6FAEB084 /* Accelerate.framework */; };
+		FD33E045D3FF5D175364CB7C /* ShellWorkerC.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 1D81B2E2F18AE7821D05A7AD /* ShellWorkerC.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -5655,11 +5655,11 @@
 			files = (
 				D8F1C3A27B5E4E0C9A61B2F4 /* ExecuteLongCommandIntent.swift in Sources */,
 				224A903B2ADD0999006DB9CC /* ExtraCommands.swift in Sources */,
+				601A00000000000000000004 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				98E3468FA1332A864BA012C5 /* AShellML.swift in Sources */,
 				C65A380ED9C106F32F62E6EE /* AShellMLInstall.swift in Sources */,
 				089FE29F553BD09EA08A4922 /* AShellMLJob.swift in Sources */,
 				04674832A3C11B22BF64C729 /* AShellEmbedding.swift in Sources */,
-				601A00000000000000000004 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000002 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000002 /* TerminalTheme.swift in Sources */,
 				620000000000000000000002 /* TerminalPrompt.swift in Sources */,
@@ -5694,11 +5694,11 @@
 			buildActionMask = 2147483647;
 			files = (
 				22D23118231940B3005B0C12 /* ExtraCommands.swift in Sources */,
+				601A00000000000000000005 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				672DA256C6D4AE6D1602EF9C /* AShellML.swift in Sources */,
 				44DC949832C7EB91EA6BCBEB /* AShellMLInstall.swift in Sources */,
 				C2FA37E8D2E26C9286A3A3A7 /* AShellMLJob.swift in Sources */,
 				A9F0C37E9E0B1275C70F1857 /* AShellEmbedding.swift in Sources */,
-				601A00000000000000000005 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000003 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000004 /* TerminalTheme.swift in Sources */,
 				620000000000000000000004 /* TerminalPrompt.swift in Sources */,
@@ -5738,11 +5738,11 @@
 				601A00000000000000000001 /* ShellWorkers/HostPane.m in Sources */,
 				7A025EB47CCEBDAA7E49CB3E /* ShellWorkers/Host.swift in Sources */,
 				229D2477257931E4004A78AC /* ExtraCommands.swift in Sources */,
+				601A00000000000000000006 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				ED528911AF340B8ECE8A76C3 /* AShellML.swift in Sources */,
 				5A2A4961C06BA39777FBE5E3 /* AShellMLInstall.swift in Sources */,
 				BB7289332D8AD9A04FCADEFD /* AShellMLJob.swift in Sources */,
 				61C2A6356E03137EDBA58ECA /* AShellEmbedding.swift in Sources */,
-				601A00000000000000000006 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000004 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000003 /* TerminalTheme.swift in Sources */,
 				620000000000000000000003 /* TerminalPrompt.swift in Sources */,
