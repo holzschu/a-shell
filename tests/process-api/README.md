@@ -94,3 +94,15 @@ The indexed broker accepts an `ASA1` continuation only if the embedded WasmKitCo
 `--aot-host-null` uses the opt-in Dash image and a WasmKitCommand framework with the fixed-device runtime companion. Pass the host sender without the null-device callback as the base. The foreground invocation starts an asynchronous Dash child, reads its output, and reaps status 37 with empty stderr. `--aot-indexed` also checks that the broker denies an unleased caller, rejects extra open flags, and grants only plain read, write, or read-write access to `/dev/null` through the existing worker lease. No path comes from the guest on this broker request.
 
 In a disposable test app with `wasm-aot` enabled, run `dash aot-dash-fork.sh` in a fresh Documents subdirectory. Require exit 0, a positive child ID with status 37, pipe output `P`, and a separate admission receipt from a fresh ExtensionKit worker. The script alone cannot distinguish a real worker from a host fixture that returns a synthetic child ID.
+
+## Direct indexed Wasm spawn
+
+Build the fixture with `wasm-tools parse tests/process-api/indexed-spawn.wat -o indexed-spawn.wasm`. Run `check-broker-simulator.sh ... --indexed-spawn COMMAND_FRAMEWORK indexed-spawn.wasm` with the same spawn-capable WasmKitCommand framework on both rows. The candidate must launch the unlinked held image without a checkpoint, preserve literal arguments, read from the exact cwd descriptor, and write through slot 60 while stdout is absent. The fixture checks fork refusal for missing and truncated continuations, release of a parked spawn, worker reuse, one successful reap, and pipe EOF.
+
+## Native stock spawn
+
+Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64 Simulator slice of the packaged text framework and an ios_system build exporting registered-worker exec. The fixture calls the stock C ABI to start the real `cat` with pipe stdin and a literal filename relative to the held directory. It repeats the pipe and filename check through the registered `sh -c` command. Another registered command checks argv[0], environment, redirected stderr, and a nonzero raw wait status. The fixture also checks missing and unbundled names, a misdirected stream, signal 0, EOF before reap, and release.
+
+## Logical file creation mask
+
+Run `check-broker-simulator.sh ... --umask` with the same ios_system runtime on both rows. The fixture checks the default and invalid requests over XPC, changes the parent's mask after preparing a child, and observes the inherited mask and isolated changes through the worker's process-control entry. Creating a Darwin file while the logical mask is `0777` must produce the same mode as before the logical change. The `--native-stock` mode also checks the scene entry and verifies that a child retains its mask through staged native exec.

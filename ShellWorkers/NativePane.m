@@ -120,6 +120,9 @@ typedef struct {
     void *indexed_state;
     void (*release_indexed)(void *);
     ashell_indexed_run run_indexed;
+    bool indexed_wasi;
+    // The guest thread exchanges these bits under mutex; the XPC callback only queues.
+    unsigned signal_interest, signal_pending;
     unsigned cols, rows;
     struct pane_input_relay *input_relay;
 } pane_job;
@@ -133,20 +136,66 @@ static _Atomic(pane_job *) foreground_pane;
 static _Atomic int foreground_command_pid;
 
 #ifndef ASHELL_HOST_PANE
-void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
-    if (!grant || !run) return NULL;
-    *grant = NULL;
-    *run = NULL;
+static pane_job *registered_indexed_pane(void) {
     bool (*is_registered_root)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
     // The typed root's runner owns the pane reference until ios_waitpid.
     if (!is_registered_root || !is_registered_root()) return NULL;
     pane_job *job = atomic_load(&foreground_pane);
-    if (!job || !job->indexed_state || ios_getContext() != job->key) return NULL;
+    return job && job->indexed_state && ios_getContext() == job->key ? job : NULL;
+}
+
+void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
+    if (!grant || !run) return NULL;
+    *grant = NULL;
+    *run = NULL;
+    pane_job *job = registered_indexed_pane();
+    if (!job) return NULL;
     *grant = &job->indexed_grant;
     *run = job->run_indexed;
     return job->indexed_state;
 }
+
+int ashell_worker_poll_guest_signals(int target, int interest) {
+    if (target || interest < 0 || interest > 3) return -EINVAL;
+    pane_job *job = registered_indexed_pane();
+    if (!job || !job->indexed_wasi) return -ENOTSUP;
+    pthread_mutex_lock(&job->mutex);
+    int pending = (int)job->signal_pending;
+    job->signal_pending = 0;
+    job->signal_interest = (unsigned)interest;
+    pthread_mutex_unlock(&job->mutex);
+    return pending;
+}
+
+bool ashell_worker_queue_guest_signal(void *handle, int signal) {
+    pane_job *job = handle;
+    if (!job || !job->indexed_wasi) return false;
+    unsigned bit = signal == SIGINT ? 1 : signal == SIGTERM ? 2 : 0;
+    pthread_mutex_lock(&job->mutex);
+    bool queued = atomic_load(&foreground_pane) == job && (job->signal_interest & bit);
+    if (queued) job->signal_pending |= bit;
+    pthread_mutex_unlock(&job->mutex);
+    return queued;
+}
 #endif
+
+NSString *ashell_stock_command_name(const char *path) {
+    if (!path || !*path) return nil;
+    NSString *input = [NSString stringWithUTF8String:path];
+    NSString *name = input.lastPathComponent;
+    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return nil;
+    NSBundle *bundle = NSBundle.mainBundle;
+    NSString *relative = [@"bin" stringByAppendingPathComponent:name];
+    NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
+    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
+        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
+            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return nil;
+    }
+    struct stat info;
+    if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
+    return name;
+}
 
 // Both a scene command and an indexed child can replace the guest with a
 // bundled command. Never trust arbitrary paths or the guest's APPDIR.
@@ -157,29 +206,24 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     if (!ios_getContext()) return ESRCH;
     const char *symbol = "ios_stage_command_exec";
 #else
-    const ashell_owned_process_grant *grant;
-    ashell_indexed_run run;
-    if (!ashell_worker_borrow_indexed(&grant, &run)) return ESRCH;
+    pane_job *job = registered_indexed_pane();
+    if (!job) return ESRCH;
     const char *symbol = "ios_stage_registered_worker_exec";
 #endif
     int (*stage)(const char *, char *const [], char *const [], const int *, int) =
         dlsym(RTLD_DEFAULT, symbol);
     if (!stage) return ENOTSUP;
-    if (!path || !*path) return ENOENT;
-    NSString *input = [NSString stringWithUTF8String:path];
-    NSString *name = input.lastPathComponent;
-    if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return ENOENT;
-    NSBundle *bundle = NSBundle.mainBundle;
-    NSString *relative = [@"bin" stringByAppendingPathComponent:name];
-    NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
-    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
-        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
-            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return ENOENT;
+    NSString *name = ashell_stock_command_name(path);
+    if (!name) return ENOENT;
+    int result = stage(name.UTF8String, argv, envp, streams, directory);
+#ifndef ASHELL_HOST_PANE
+    if (!result && job->indexed_wasi) {
+        pthread_mutex_lock(&job->mutex);
+        job->signal_pending = job->signal_interest = 0;
+        pthread_mutex_unlock(&job->mutex);
     }
-    struct stat info;
-    if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return ENOENT;
-    return stage(name.UTF8String, argv, envp, streams, directory);
+#endif
+    return result;
 }
 
 // ios_system owns the Dash entry point and calls this pane-local mirror.
@@ -1378,7 +1422,7 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
         bool (*is_registered_root)(void) = NULL;
         size_t argc = 0;
         if (indexed) {
-            if (!indexed->argv || !indexed->argv[0] || !indexed->argv[1]) return EINVAL;
+            if (!indexed->argv || !indexed->argv[0]) return EINVAL;
             for (; indexed->argv[argc]; argc++) {
                 if (argc == 256) return E2BIG;
                 if (![NSString stringWithUTF8String:indexed->argv[argc]]) return EILSEQ;
@@ -1568,7 +1612,7 @@ int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned co
 int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
     unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
     int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
-    ashell_pane_options *options, int *fd_out, void **job_out) {
+    bool wasi, ashell_pane_options *options, int *fd_out, void **job_out) {
     if (fd_out) *fd_out = -1;
     if (job_out) *job_out = NULL;
     if (!state || !release_state || !run) return EINVAL;
@@ -1582,6 +1626,7 @@ int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd,
     job->indexed_state = state;
     job->release_indexed = release_state;
     job->run_indexed = run;
+    job->indexed_wasi = wasi;
     pthread_mutex_unlock(&job->mutex);
     return 0;
 }

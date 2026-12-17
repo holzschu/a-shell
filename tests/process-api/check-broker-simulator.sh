@@ -1,11 +1,12 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
-      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) && ( $# != 9 || ( ${7-} != --command-tty && ${7-} != --command-wasm-eof ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --umask && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null && ${7-} != --native-stock ) ) &&
+      ( $# != 9 || ( ${7-} != --command-tty && ${7-} != --command-wasm-eof && ${7-} != --indexed-spawn && ${7-} != --spawn-setup && ${7-} != --directed-signals ) ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--umask | --native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -51,10 +52,17 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
+    if [[ $mode == native-stock || $mode == native-stock-sh || $mode == scene-umask ]]; then
+        printf F > "$home/Documents/two words; \$HOME"
+    elif [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
         cp "$indexed_image" "$home/Documents/image.wasm"
     elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
+    elif [[ $mode == indexed-spawn || $mode == spawn-setup || $mode == directed-signals ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+        mkdir "$home/grant-cwd"
+        printf C > "$home/grant-cwd/cwd-marker"
+        printf bad > "$home/bad.asw"
     elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
@@ -86,6 +94,45 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --native-stock ]]; then
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/text.framework"
+        mkdir "$proof/$row/bin"
+        touch "$proof/$row/bin/cat" "$proof/$row/bin/sh" "$proof/$row/bin/broker-admission-fixture"
+        chmod 755 "$proof/$row/bin/cat" "$proof/$row/bin/sh" "$proof/$row/bin/broker-admission-fixture"
+        plutil -insert cat -json '["text.framework/text","cat_main","benstuv","file"]' "$proof/$row/commandDictionary.plist"
+        plutil -insert sh -json '["SELF","sh_main","c:h:","file"]' "$proof/$row/commandDictionary.plist"
+        run_row "$proof/$row" tracked 0 process-broker-admission-ok
+    done
+    run_row "$proof/red" native-stock 87 'native stock sender unavailable' native-stock
+    run_row "$proof/green" native-stock 0 process-native-stock-ok native-stock
+    run_row "$proof/green" native-stock-sh 0 process-native-stock-sh-ok native-stock-sh
+    run_row "$proof/green" native-stock-renamed-cwd 0 process-native-stock-renamed-cwd-ok native-stock-renamed-cwd
+    run_row "$proof/green" scene-umask 0 process-scene-umask-ok scene-umask
+    exit 0
+fi
+if [[ ${7-} == --indexed-spawn || ${7-} == --spawn-setup || ${7-} == --directed-signals ]]; then
+    indexed_image=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+        run_row "$proof/$row" tracked 0 process-broker-admission-ok
+    done
+    if [[ ${7-} == --directed-signals ]]; then
+        run_row "$proof/red" directed-signals 88 'directed signal poll unavailable: -22' directed-signals
+        run_row "$proof/green" directed-signals 0 process-directed-signals-ok directed-signals
+        grep -Fx process-directed-signals-pre-subscription-enotsup "$proof/green/directed-signals.log"
+        run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
+        exit 0
+    fi
+    if [[ ${7-} == --spawn-setup ]]; then
+        run_row "$proof/red" spawn-setup 87 'spawn setup sender unavailable' spawn-setup
+        run_row "$proof/green" spawn-setup 0 process-indexed-spawn-setup-ok spawn-setup
+        exit 0
+    fi
+    run_row "$proof/red" indexed-spawn 87 'indexed spawn sender unavailable' indexed-spawn
+    run_row "$proof/green" indexed-spawn 0 process-indexed-spawn-ok indexed-spawn
+    exit 0
+fi
 if [[ ${7-} == --pane-hangup ]]; then
     run_row "$proof/red" pane-hangup 87 'pane cancel did not hang up the logical terminal' pane-hangup
     run_row "$proof/green" pane-hangup 0 process-pane-close-hangup-ok pane-hangup
@@ -258,6 +305,13 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-rece
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --umask ]]; then
+    run_row "$proof/red" tracked 0 process-broker-admission-ok
+    run_row "$proof/red" umask 87 'logical umask unavailable' umask
+    run_row "$proof/green" umask 0 process-broker-umask-ok umask
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
 if [[ ${7-} == --command-tty ]]; then

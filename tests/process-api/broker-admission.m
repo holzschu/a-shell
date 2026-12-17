@@ -7,6 +7,7 @@
 #include <fcntl.h>
 #include <signal.h>
 #include <poll.h>
+#include <limits.h>
 #include <termios.h>
 #include <stdatomic.h>
 #include <sys/socket.h>
@@ -18,6 +19,22 @@
 #error This fixture requires active assertions.
 #endif
 
+static dispatch_semaphore_t setupReady, setupContinue, setupTerminated;
+static dispatch_semaphore_t directedSignalSubscribe;
+static atomic_int directedSignalPoll;
+typedef int (*SpawnWithSetup)(const char *const *, const char *, const char *const *,
+                             const ashell_process_grant_slot *, size_t, int, int,
+                             const uint32_t *, void **, int *);
+
+static const uint32_t setupSignalWords[] = {0x40008201, 0x80012345, 0x0080ff02, 0xabcd0123};
+static void verify_spawn_setup(int (*control)(int, int, int)) {
+    assert(control && control(11, -1, 0) == -EINVAL);
+    assert(control(11, 8, 0) == -EINVAL && control(11, 0, 1) == -EINVAL);
+    for (int i = 0; i < 8; i++) {
+        int expected = (setupSignalWords[i / 2] >> (16 * (i % 2))) & 0xffff;
+        assert(control(11, i, 0) == expected);
+    }
+}
 static dispatch_semaphore_t indexedEntry, indexedStart;
 static BOOL stopTwice;
 
@@ -27,6 +44,41 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
     assert(worker);
     int (*entry)(int, char **) = dlsym(worker, "ashell_run_indexed_wasmkit");
     assert(entry);
+    if (argc == 4 && !strcmp(argv[2], "directed-signals")) {
+        int (*control)(int, int, int) = dlsym(worker, "ashell_worker_process_control");
+        assert(control);
+        assert(dispatch_semaphore_wait(directedSignalSubscribe, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        int subscription = control(12, 0, 3);
+        atomic_store(&directedSignalPoll, subscription);
+        dispatch_semaphore_signal(setupReady);
+        assert(dispatch_semaphore_wait(setupContinue, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        if (subscription) return 88;
+        int row = atoi(argv[3]);
+        assert(control(12, 1, 0) == -EINVAL && control(12, 0, 4) == -EINVAL);
+        if (row == 0) assert(control(12, 0, 0) == 3); // The exec reset drains both pending bits.
+        else assert(control(12, 0, 3) == (row == 3 ? 2 : row));
+        assert(control(12, 0, 0) == 0);
+        dispatch_semaphore_signal(setupReady);
+        assert(dispatch_semaphore_wait(setupContinue, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        return 80 + row;
+    }
+    if (setupReady) {
+        int (*control)(int, int, int) = dlsym(worker, "ashell_worker_process_control");
+        verify_spawn_setup(control);
+        if (control(AShellProcessGetPID, 0, 0) == control(AShellProcessGetSID, 0, 0)) {
+            // Enter the new broker selector over the worker's reverse XPC connection.
+            SpawnWithSetup submit = dlsym(worker, "ashell_worker_submit_indexed_spawn_with_setup");
+            const char *args[] = {"wasmkit", "missing-name.wasm", NULL};
+            const uint32_t invalidSetup[6] = {2, 1};
+            int image = open(".", O_RDONLY | O_DIRECTORY);
+            void *job = NULL;
+            int pid = -1;
+            assert(image >= 0 && submit && submit(args, "/", NULL, NULL, 0, -1, image, invalidSetup, &job, &pid) == EINVAL);
+            assert(!job && pid == 0 && close(image) == 0);
+        }
+        dispatch_semaphore_signal(setupReady);
+        assert(dispatch_semaphore_wait(setupContinue, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+    }
     if (indexedEntry) {
         dispatch_semaphore_signal(indexedEntry);
         dispatch_semaphore_wait(indexedStart, DISPATCH_TIME_FOREVER);
@@ -65,8 +117,12 @@ static NSXPCConnection *workerConnection;
 static atomic_uint workerDisconnects;
 static atomic_uint workerObservations;
 static void (^executorExit)(int);
+static void (^beforeWorkerConnect)(void);
 void ashell_extension_connect(const char *group, void (^reply)(NSXPCConnection *, NSError *)) {
     (void)group;
+    void (^beforeConnect)(void) = beforeWorkerConnect;
+    beforeWorkerConnect = nil;
+    if (beforeConnect) beforeConnect();
     workerConnection = [[NSXPCConnection alloc] initWithListenerEndpoint:workerEndpoint];
     workerConnection.exportedInterface = fixture_interface(@protocol(AShellSpawnBrokerWire));
     workerConnection.exportedObject = ashell_spawn_broker();
@@ -199,6 +255,398 @@ static int check_indexed_sender(BOOL losePID, BOOL pollReceipt) {
     assert(reap(job, &status) == -ECHILD);
     release(job);
     assert(poll(&readEnd, 1, 2000) == 1 && read(pipeFD[0], &byte, 1) == 0 && close(pipeFD[0]) == 0);
+    return 0;
+}
+
+static int check_directed_signals(NSString *cwd) {
+    typedef int (*Spawn)(const char *const *, const char *, const char *const *,
+                         const ashell_process_grant_slot *, size_t, int, int, void **, int *);
+    Spawn submit = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_spawn");
+    int (*sendSignal)(void *, int) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_signal_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_release_indexed_fork");
+    assert(submit && sendSignal && reap && release);
+    NSString *imagePath = [cwd.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"image.wasm"];
+    int image = open(imagePath.fileSystemRepresentation, O_RDONLY);
+    int directory = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(image >= 0 && directory >= 0);
+    setupReady = dispatch_semaphore_create(0);
+    setupContinue = dispatch_semaphore_create(0);
+    directedSignalSubscribe = dispatch_semaphore_create(0);
+    const char *rows[] = {"1", "2", "0", "3"};
+    for (unsigned i = 0; i < sizeof(rows) / sizeof(*rows); i++) {
+        const char *args[] = {"wasmkit", "image.wasm", "directed-signals", rows[i], NULL};
+        void *job = NULL;
+        int pid = -1;
+        assert(submit(args, cwd.fileSystemRepresentation, NULL, NULL, 0, directory, image, &job, &pid) == 0);
+        assert(job && pid > 0);
+        // Spawn is already committed. The sender never waits for guest readiness.
+        int earlyInterrupt = sendSignal(job, SIGINT);
+        assert(sendSignal(job, 0) == 0);
+        dispatch_semaphore_signal(directedSignalSubscribe);
+        assert(dispatch_semaphore_wait(setupReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        int subscription = atomic_load(&directedSignalPoll);
+        assert(earlyInterrupt == ENOTSUP);
+        if (i == 0) puts("process-directed-signals-pre-subscription-enotsup");
+        if (!subscription) {
+            assert(sendSignal(job, 0) == 0);
+            if (i == 0 || i == 2) assert(sendSignal(job, SIGINT) == 0 && sendSignal(job, SIGINT) == 0);
+            if (i != 0) assert(sendSignal(job, SIGTERM) == 0);
+        }
+        dispatch_semaphore_signal(setupContinue);
+        int status = -1, result = 0;
+        if (!subscription) {
+            assert(dispatch_semaphore_wait(setupReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+            assert(sendSignal(job, 0) == 0 && sendSignal(job, SIGINT) == ENOTSUP);
+            if (i == 3) {
+                // A queued TERM does not explain an executor death without raw status.
+                assert(executorExit);
+                executorExit(AShellExecutorDeathWithoutStatus);
+                assert(reap(job, &status) == 1 && WIFSIGNALED(status) && WTERMSIG(status) == SIGKILL);
+            }
+            dispatch_semaphore_signal(setupContinue);
+        }
+        if (i != 3) {
+            for (unsigned attempt = 0; attempt < 200 && result == 0; attempt++) {
+                result = reap(job, &status);
+                if (!result) usleep(10000);
+            }
+            assert(result == 1 && WIFEXITED(status));
+        }
+        if (!subscription) assert(sendSignal(job, 0) == ESRCH && sendSignal(job, SIGINT) == ESRCH);
+        release(job);
+        if (subscription) {
+            fprintf(stderr, "directed signal poll unavailable: %d\n", subscription);
+            return 88;
+        }
+        if (i != 3) assert(WEXITSTATUS(status) == 80 + atoi(rows[i]));
+    }
+    assert(close(image) == 0 && close(directory) == 0);
+    return 0;
+}
+
+static int check_spawn_setup(NSString *cwd) {
+    SpawnWithSetup submit = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_spawn_with_setup");
+    if (!submit) return 87;
+    int (*control)(int, int, int) = dlsym(RTLD_MAIN_ONLY, "ashell_host_process_control");
+    int (*sendSignal)(void *, int) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_signal_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_release_indexed_fork");
+    assert(control && sendSignal && reap && release);
+    int parent = control(AShellProcessGetPID, 0, 0);
+    int session = control(AShellProcessGetSID, 0, 0);
+    int group = control(AShellProcessGetPGID, 0, 0);
+    assert(parent > 0 && session > 0 && group > 0);
+    for (int i = 0; i < 8; i++) assert(control(11, i, 0) == 0);
+
+    NSString *home = cwd.stringByDeletingLastPathComponent;
+    NSString *imagePath = [home stringByAppendingPathComponent:@"image.wasm"];
+    NSString *workingPath = [home stringByAppendingPathComponent:@"grant-cwd"];
+    int image = open(imagePath.fileSystemRepresentation, O_RDONLY);
+    int directory = open(workingPath.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(image >= 0 && directory >= 0 && unlink(imagePath.fileSystemRepresentation) == 0);
+    NSString *homeEnv = [@"HOME=" stringByAppendingString:home];
+    const char *env[] = {homeEnv.UTF8String, NULL};
+    const char *args[] = {"wasmkit", "missing-name.wasm", "", "two words", NULL};
+    uint32_t setup[6] = {0};
+    memcpy(setup + 2, setupSignalWords, sizeof(setupSignalWords));
+    setupReady = dispatch_semaphore_create(0);
+    setupContinue = dispatch_semaphore_create(0);
+    setupTerminated = dispatch_semaphore_create(0);
+
+    int channel[2];
+    assert(pipe(channel) == 0);
+    ashell_process_grant_slot slot = {{channel[1], 60, 0}, NULL};
+    void *job = &slot;
+    int pid = -1;
+    const char *path = cwd.fileSystemRepresentation;
+    assert(submit(args, path, env, &slot, 1, directory, image, NULL, &job, &pid) == EINVAL);
+    assert(!job && pid == 0);
+    const uint32_t invalid[][2] = {{3, 0}, {0, 1}, {2, 1}, {1, UINT32_MAX}, {1, INT_MAX}};
+    for (unsigned i = 0; i < sizeof(invalid) / sizeof(*invalid); i++) {
+        setup[0] = invalid[i][0];
+        setup[1] = invalid[i][1];
+        assert(submit(args, path, env, &slot, 1, directory, image, setup, &job, &pid) ==
+               (setup[1] == INT_MAX ? EPERM : EINVAL));
+        assert(!job && pid == 0);
+    }
+    assert(close(channel[1]) == 0);
+    char byte;
+    assert(read(channel[0], &byte, 1) == 0 && close(channel[0]) == 0);
+
+    const uint32_t valid[][2] = {{0, 0}, {1, 0}, {1, (uint32_t)group}, {2, 0}};
+    for (unsigned i = 0; i < sizeof(valid) / sizeof(*valid); i++) {
+        setup[0] = valid[i][0];
+        setup[1] = valid[i][1];
+        assert(pipe(channel) == 0);
+        slot.descriptor.fd = channel[1];
+        int error = submit(args, path, env, &slot, 1, directory, image, setup, &job, &pid);
+        if (error) fprintf(stderr, "spawn setup %u: %s (%d)\n", i, strerror(error), error);
+        assert(!error && job && pid > 0 && close(channel[1]) == 0);
+        assert(dispatch_semaphore_wait(setupReady, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+        assert(control(AShellProcessGetPGID, pid, 0) == (i == 1 || i == 3 ? pid : group));
+        assert(control(AShellProcessGetSID, pid, 0) == (i == 3 ? pid : session));
+        if (i == 3) {
+            void *rejected = NULL;
+            int rejectedPID = -1;
+            setup[0] = 1;
+            setup[1] = (uint32_t)pid;
+            assert(submit(args, path, env, NULL, 0, directory, image, setup, &rejected, &rejectedPID) == EPERM);
+            assert(!rejected && rejectedPID == 0);
+            assert(sendSignal(job, 0) == 0 && sendSignal(job, SIGINT) == ENOTSUP);
+            assert(sendSignal(job, SIGTERM) == 0);
+            assert(dispatch_semaphore_wait(setupTerminated, dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC)) == 0);
+        }
+        dispatch_semaphore_signal(setupContinue);
+        struct pollfd readEnd = {channel[0], POLLIN, 0};
+        assert(poll(&readEnd, 1, 2000) == 1 && read(channel[0], &byte, 1) == 1 && byte == 'C');
+        assert(poll(&readEnd, 1, 2000) == 1 && read(channel[0], &byte, 1) == 0 && close(channel[0]) == 0);
+        int status = -1;
+        for (unsigned attempt = 0; attempt < 200; attempt++) {
+            error = reap(job, &status);
+            if (error) break;
+            usleep(10000);
+        }
+        assert(error == 1 && status == W_EXITCODE(37, 0));
+        assert(reap(job, &status) == -ECHILD);
+        release(job);
+    }
+    assert(control(AShellProcessGetSID, 0, 0) == session && control(AShellProcessGetPGID, 0, 0) == group);
+    for (int i = 0; i < 8; i++) assert(control(11, i, 0) == 0);
+    assert(close(image) == 0 && close(directory) == 0);
+    return 0;
+}
+
+static int check_indexed_spawn(id<AShellSpawnBrokerWire> broker, NSString *home, NSString *cwd) {
+    int (*submit)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *,
+                  size_t, int, int, void **, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_spawn");
+    int (*submitFork)(const char *const *, const char *, const char *const *, const ashell_process_grant_slot *,
+                      size_t, int, int, int, void **, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_submit_indexed_fork");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_reap_indexed_fork");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_worker_release_indexed_fork");
+    if (!submit) { puts("indexed spawn sender unavailable"); return 87; }
+    assert(submitFork && reap && release);
+
+    NSString *imagePath = [home stringByAppendingPathComponent:@"image.wasm"];
+    NSString *workingPath = [home stringByAppendingPathComponent:@"grant-cwd"];
+    NSString *checkpointPath = [home stringByAppendingPathComponent:@"bad.asw"];
+    int image = open(imagePath.fileSystemRepresentation, O_RDONLY);
+    int directory = open(workingPath.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    int malformed = open(checkpointPath.fileSystemRepresentation, O_RDONLY);
+    int channel[2];
+    assert(image >= 0 && directory >= 0 && malformed >= 0 && pipe(channel) == 0);
+    // The guest argv[0] cannot resolve to the held image by name.
+    assert(unlink(imagePath.fileSystemRepresentation) == 0);
+    const char *args[] = {"wasmkit", "missing-name.wasm", "", "two words", NULL};
+    NSString *homeEnv = [NSString stringWithFormat:@"HOME=%@", home];
+    const char *env[] = {homeEnv.UTF8String, NULL};
+    const ashell_process_grant_slot slot = {{channel[1], 60, 0}, NULL};
+    void *job = NULL;
+    int pid = -1;
+    assert(submitFork(args, cwd.fileSystemRepresentation, env, &slot, 1, directory, image, -1, &job, &pid) == EBADF);
+    assert(!job && pid == 0);
+    assert(submitFork(args, cwd.fileSystemRepresentation, env, &slot, 1, directory, image, malformed, &job, &pid) == ENOEXEC);
+    assert(!job && pid == 0 && close(malformed) == 0);
+
+    __block int code = -1;
+    NSData *metadata = nil;
+    NSArray<NSFileHandle *> *handles = nil;
+    assert(ashell_encode_exact_process_grant(&slot, 1, directory, &metadata, &handles) == 0);
+    NSFileHandle *held = [[NSFileHandle alloc] initWithFileDescriptor:image closeOnDealloc:NO];
+    [broker prepareIndexedChildV1:NSUUID.UUID arguments:@[@"wasmkit", @"missing-name.wasm"]
+                      descriptors:metadata handles:handles image:held continuation:nil cwd:cwd env:@[homeEnv]
+                             cols:80 rows:24 tty:NO separateStderr:NO
+                            reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+        assert(!output && !errors);
+        code = result;
+    }];
+    assert(code == EINVAL);
+    for (NSFileHandle *handle in handles) [handle closeFile];
+
+    int error = submit(args, cwd.fileSystemRepresentation, env, &slot, 1, directory, image, &job, &pid);
+    if (error) fprintf(stderr, "indexed spawn: %s (%d)\n", strerror(error), error);
+    assert(!error && job && pid > 0);
+    assert(close(channel[1]) == 0);
+    struct pollfd readEnd = {channel[0], POLLIN, 0};
+    char byte;
+    assert(poll(&readEnd, 1, 2000) == 1 && read(channel[0], &byte, 1) == 1 && byte == 'C');
+    assert(poll(&readEnd, 1, 2000) == 1 && read(channel[0], &byte, 1) == 0 && close(channel[0]) == 0);
+    int status = -1;
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        error = reap(job, &status);
+        if (error) break;
+        usleep(10000);
+    }
+    assert(error == 1 && status == W_EXITCODE(37, 0));
+    status = -1;
+    assert(reap(job, &status) == -ECHILD && status == -1);
+    release(job);
+    // Release a parked spawn and observe its writer close without running the image.
+    int parked[2];
+    assert(pipe(parked) == 0);
+    const ashell_process_grant_slot parkedSlot = {{parked[1], 60, 0}, NULL};
+    assert(ashell_encode_exact_process_grant(&parkedSlot, 1, directory, &metadata, &handles) == 0);
+    NSUUID *request = NSUUID.UUID;
+    [broker prepareIndexedSpawnChildV1:request arguments:@[@"wasmkit", @"missing-name.wasm", @"", @"two words"]
+                           descriptors:metadata handles:handles image:held cwd:cwd env:@[homeEnv]
+                                  cols:80 rows:24 tty:NO separateStderr:NO
+                                 reply:^(int result, NSFileHandle *output, NSFileHandle *errors) {
+        assert(output && !errors);
+        code = result;
+    }];
+    assert(code == 0 && close(parked[1]) == 0);
+    for (NSFileHandle *handle in handles) [handle closeFile];
+    struct pollfd parkedEnd = {parked[0], POLLIN, 0};
+    assert(poll(&parkedEnd, 1, 100) == 0);
+    [broker releaseChild:request.UUIDString];
+    [broker reapChildV1:request reply:^(int result, int status) { code = result; }];
+    assert(code == -ECHILD);
+    assert(poll(&parkedEnd, 1, 2000) == 1 && read(parked[0], &byte, 1) == 0 && close(parked[0]) == 0);
+
+    assert(close(image) == 0 && close(directory) == 0);
+    puts("process-indexed-spawn-ok");
+    return 0;
+}
+
+static int check_native_stock(NSString *cwd, BOOL shell, BOOL verifyMask) {
+    int (*spawn)(const char *, int, const char *const *, const char *const *, const int *, void **, int *) =
+        dlsym(RTLD_MAIN_ONLY, "ashell_wasi_spawn_stock");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_reap_stock");
+    int (*signal)(void *, int) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_signal_stock");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_release_stock");
+    if (!spawn || !reap || !signal || !release) { puts("native stock sender unavailable"); return 87; }
+
+    int directory = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    int input[2], output[2], errors[2];
+    assert(directory >= 0 && pipe(input) == 0 && pipe(output) == 0 && pipe(errors) == 0);
+    const int streams[] = {input[0], output[1], errors[1]};
+    const char *catArgs[] = {"cat", "-", "two words; $HOME", NULL};
+    const char *shellArgs[] = {"sh", "-c", "cat - 'two words; $HOME'", NULL};
+    const char *const *args = shell ? shellArgs : catArgs;
+    const char *env[] = {"ASHELL_NATIVE_STOCK=preserved", NULL};
+    void *receipt = NULL;
+    int pid = -1;
+    assert(spawn("absent-native-command", directory, args, env, streams, &receipt, &pid) == ENOENT);
+    assert(!receipt && pid == 0);
+    assert(spawn("/tmp/cat", directory, args, env, streams, &receipt, &pid) == ENOENT);
+    assert(!receipt && pid == 0);
+    const int badStreams[] = {input[1], output[1], errors[1]};
+    assert(spawn("cat", directory, args, env, badStreams, &receipt, &pid) == EBADF);
+    assert(!receipt && pid == 0);
+    int error = spawn(args[0], directory, args, env, streams, &receipt, &pid);
+    if (error) fprintf(stderr, "native stock spawn: %s (%d)\n", strerror(error), error);
+    assert(!error && receipt && pid > 0);
+    assert(signal(receipt, 0) == 0);
+    assert(close(directory) == 0 && close(input[0]) == 0 && close(output[1]) == 0 && close(errors[1]) == 0);
+    assert(write(input[1], "I", 1) == 1 && close(input[1]) == 0);
+    char bytes[8];
+    size_t count = 0;
+    for (;;) {
+        struct pollfd readable = {output[0], POLLIN, 0};
+        assert(poll(&readable, 1, 2000) == 1 && count < sizeof(bytes));
+        ssize_t size = read(output[0], bytes + count, sizeof(bytes) - count);
+        assert(size >= 0);
+        if (!size) break;
+        count += (size_t)size;
+    }
+    assert(count == 2 && !memcmp(bytes, "IF", 2) && close(output[0]) == 0);
+    struct pollfd stderrReady = {errors[0], POLLIN, 0};
+    assert(poll(&stderrReady, 1, 2000) == 1 && read(errors[0], bytes, sizeof(bytes)) == 0 && close(errors[0]) == 0);
+    int status = -1;
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        error = reap(receipt, &status);
+        if (error) break;
+        usleep(10000);
+    }
+    assert(error == 1 && status == W_EXITCODE(0, 0));
+    status = -1;
+    assert(reap(receipt, &status) == -ECHILD && status == -1);
+    release(receipt);
+    // A second registered child proves the first receipt retired and the
+    // exact environment and stderr reach the native entry.
+    directory = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(directory >= 0 && pipe(errors) == 0);
+    int null = open("/dev/null", O_RDWR);
+    assert(null >= 0);
+    const int fixtureStreams[] = {null, null, errors[1]};
+    const char *fixtureArgs[] = {"literal argv0", verifyMask ? "stock-mask" : "stock-env", NULL};
+    receipt = NULL;
+    assert(spawn("broker-admission-fixture", directory, fixtureArgs, env, fixtureStreams, &receipt, &pid) == 0);
+    assert(receipt && pid > 0 && close(directory) == 0 && close(null) == 0 && close(errors[1]) == 0);
+    stderrReady.fd = errors[0];
+    assert(poll(&stderrReady, 1, 2000) == 1 && read(errors[0], bytes, sizeof(bytes)) == 1 && bytes[0] == 'E');
+    assert(poll(&stderrReady, 1, 2000) == 1 && read(errors[0], bytes, sizeof(bytes)) == 0 && close(errors[0]) == 0);
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        error = reap(receipt, &status);
+        if (error) break;
+        usleep(10000);
+    }
+    assert(error == 1 && status == W_EXITCODE(23, 0));
+    release(receipt);
+    puts(shell ? "process-native-stock-sh-ok" : "process-native-stock-ok");
+    return 0;
+}
+
+static void make_cwd_marker(NSString *directory, NSString *marker) {
+    assert(mkdir(directory.fileSystemRepresentation, 0700) == 0);
+    assert([marker writeToFile:[directory stringByAppendingPathComponent:@"marker"] atomically:YES
+                      encoding:NSUTF8StringEncoding error:NULL]);
+}
+
+static int check_native_renamed_cwd(NSString *cwd, BOOL renameWhileConnecting) {
+    int (*spawn)(const char *, int, const char *const *, const char *const *, const int *, void **, int *) =
+        dlsym(RTLD_MAIN_ONLY, "ashell_wasi_spawn_stock");
+    int (*reap)(void *, int *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_reap_stock");
+    void (*release)(void *) = dlsym(RTLD_MAIN_ONLY, "ashell_wasi_release_stock");
+    if (!spawn || !reap || !release) return 87;
+
+    NSString *trial = [cwd stringByAppendingPathComponent:renameWhileConnecting ? @"rename-during" : @"rename-before"];
+    assert(mkdir(trial.fileSystemRepresentation, 0700) == 0);
+    NSString *original = [trial stringByAppendingPathComponent:@"held-original"];
+    NSString *renamed = [trial stringByAppendingPathComponent:@"held-renamed"];
+    NSString *moved = [trial stringByAppendingPathComponent:@"held-after-bookmark"];
+    make_cwd_marker(original, @"H");
+    int directory = open(original.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(directory >= 0);
+    assert(rename(original.fileSystemRepresentation, renamed.fileSystemRepresentation) == 0);
+    make_cwd_marker(original, @"A");
+    // Run after the host has made the cwd bookmark, before the worker gets it.
+    if (renameWhileConnecting) beforeWorkerConnect = ^{
+        assert(rename(renamed.fileSystemRepresentation, moved.fileSystemRepresentation) == 0);
+        make_cwd_marker(renamed, @"B");
+    };
+
+    int output[2];
+    int null = open("/dev/null", O_RDWR);
+    assert(null >= 0 && pipe(output) == 0);
+    const int streams[] = {null, output[1], null};
+    const char *args[] = {"cat", "marker", NULL};
+    void *receipt = NULL;
+    int pid = -1;
+    int error = spawn("cat", directory, args, NULL, streams, &receipt, &pid);
+    assert(!beforeWorkerConnect);
+    assert(close(directory) == 0 && close(null) == 0 && close(output[1]) == 0);
+
+    struct pollfd readEnd = {output[0], POLLIN, 0};
+    char byte;
+    if (error) {
+        assert(renameWhileConnecting && (error == ESTALE || error == ENOENT) && !receipt && pid == 0);
+        puts(error == ESTALE ? "renamed cwd rejected before admission: ESTALE" : "renamed cwd rejected before admission: ENOENT");
+    } else {
+        assert(receipt && pid > 0);
+        assert(poll(&readEnd, 1, 2000) == 1 && read(output[0], &byte, 1) == 1 && byte == 'H');
+        int status = -1;
+        for (unsigned attempt = 0; attempt < 200; attempt++) {
+            error = reap(receipt, &status);
+            if (error) break;
+            usleep(10000);
+        }
+        assert(error == 1 && status == W_EXITCODE(0, 0));
+        assert(reap(receipt, &status) == -ECHILD);
+        release(receipt);
+        puts("renamed cwd read from held directory");
+    }
+    assert(poll(&readEnd, 1, 2000) == 1 && read(output[0], &byte, 1) == 0 && close(output[0]) == 0);
     return 0;
 }
 
@@ -377,7 +825,33 @@ static BOOL expect_terminal_line(int fd, const char *expected) {
 
 static atomic_int writer = -1;
 __attribute__((used, visibility("default"))) int broker_admission_fixture(int argc, char **argv) {
-    (void)argc; (void)argv;
+    if (argc == 2 && !strcmp(argv[1], "directed-signals"))
+        return check_directed_signals(NSFileManager.defaultManager.currentDirectoryPath);
+    if (argc == 2 && !strcmp(argv[1], "spawn-setup"))
+        return check_spawn_setup(NSFileManager.defaultManager.currentDirectoryPath);
+    if (argc == 2 && !strcmp(argv[1], "scene-mask")) {
+        int (*control)(int, int, int) = dlsym(RTLD_MAIN_ONLY, "ashell_host_process_control");
+        assert(control);
+        int mask = control(AShellProcessUmask, 1, 0);
+        if (mask == -ENOTSUP) return 87;
+        assert(mask == 0022);
+        assert(control(6, 0, 0) == -ENOTSUP);
+        assert(control(AShellProcessUmask, 0, 0077) == 0022);
+        int status = check_native_stock(NSFileManager.defaultManager.currentDirectoryPath, NO, YES);
+        assert(status == 0 && control(AShellProcessUmask, 1, 0) == 0077);
+        return 0;
+    }
+    if (argc == 2 && (!strcmp(argv[1], "stock-env") || !strcmp(argv[1], "stock-mask"))) {
+        if (!strcmp(argv[1], "stock-mask")) {
+            int (*control)(int, int, int) = dlsym(RTLD_DEFAULT, "ashell_worker_process_control");
+            assert(control && control(AShellProcessUmask, 1, 0) == 0077);
+            assert(control(AShellProcessUmask, 0, 0002) == 0077);
+        }
+        const char *value = ios_getenv("ASHELL_NATIVE_STOCK");
+        if (strcmp(argv[0], "literal argv0") || !value || strcmp(value, "preserved")) return 93;
+        if (fputc('E', thread_stderr) == EOF) return 94;
+        return 23;
+    }
     if (ios_getenv("ASHELL_FIXTURE_HANGUP")) {
         struct sigaction action = {.sa_handler = record_hangup};
         sigemptyset(&action.sa_mask);
@@ -563,6 +1037,12 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
     atomic_store(&writer, inherited);
     int fd = open("worker-entered", O_WRONLY | O_CREAT | O_APPEND, 0600);
     if (fd < 0 || write(fd, "B", 1) != 1 || close(fd)) return 90;
+    if (ios_getenv("ASHELL_FIXTURE_MASK")) {
+        int (*control)(int, int, int) = dlsym(RTLD_DEFAULT, "ashell_worker_process_control");
+        assert(control && control(AShellProcessUmask, 1, 0) == 0077);
+        assert(control(AShellProcessUmask, 0, 0002) == 0077);
+        assert(control(AShellProcessUmask, 1, 0) == 0002);
+    }
     if (ios_getenv("ASHELL_FIXTURE_GROUPS")) {
         char byte;
         if (read(fileno(thread_stdin), &byte, 1) != 1) return 91;
@@ -620,6 +1100,7 @@ static void wait_for_marker(NSString *path) {
 @property(nonatomic, strong) NSObject<AShellPaneWire> *worker;
 @property(nonatomic, copy) NSString *marker;
 @property(nonatomic) BOOL passCommit;
+@property(nonatomic) BOOL simulateSpawnSetupTermination;
 @property(nonatomic) BOOL beforeClaim;
 @property(nonatomic) BOOL afterClaim;
 @property(nonatomic) BOOL invalidCompletion;
@@ -645,6 +1126,15 @@ static void wait_for_marker(NSString *path) {
     }];
 }
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
+    if (self.simulateSpawnSetupTermination && signal == SIGTERM) {
+        // The real service validates the request. The fixture shares its
+        // process with the executor, so substitute only the OS termination.
+        [self.worker signalPaneV1:request signal:0 reply:^(int status) {
+            if (!status) dispatch_semaphore_signal(setupTerminated);
+            reply(status);
+        }];
+        return;
+    }
     if (!self.signalEntered) { [self.worker signalPaneV1:request signal:signal reply:reply]; return; }
     assert(signal == SIGTERM);
     self.heldSignalReply = reply;
@@ -720,6 +1210,62 @@ static void wait_for_marker(NSString *path) {
     }];
 }
 @end
+
+static int broker_control(id<AShellSpawnBrokerWire> broker, int operation, int target, int value) {
+    __block int result = -EPIPE;
+    [broker processControlV1:operation target:target value:value reply:^(int status) { result = status; }];
+    return result;
+}
+
+static int check_umask(id<AShellSpawnBrokerWire> parent, id<AShellSpawnBrokerWire> other, NSString *home, NSString *cwd) {
+    int mask = broker_control(parent, AShellProcessUmask, 1, 0);
+    if (mask == -EINVAL) { puts("logical umask unavailable"); return 87; }
+    assert(mask == 0022 && broker_control(other, AShellProcessUmask, 1, 0) == 0022);
+    NSString *beforePath = [cwd stringByAppendingPathComponent:@"before-mask"];
+    int file = open(beforePath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    struct stat before, after;
+    assert(file >= 0 && fstat(file, &before) == 0 && close(file) == 0);
+    assert(broker_control(parent, 6, 0, 0) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, 1, 1) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, 2, 0) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, -1, 0) == -EINVAL);
+    assert(broker_control(parent, AShellProcessUmask, 1, 0) == 0022);
+    assert(broker_control(parent, AShellProcessUmask, 0, -1) == 0022);
+    assert(broker_control(parent, AShellProcessUmask, 1, 0) == 0777);
+    NSString *afterPath = [cwd stringByAppendingPathComponent:@"after-mask"];
+    file = open(afterPath.fileSystemRepresentation, O_WRONLY | O_CREAT | O_EXCL, 0666);
+    assert(file >= 0 && fstat(file, &after) == 0 && close(file) == 0);
+    assert((before.st_mode & 0777) == (after.st_mode & 0777));
+    assert(broker_control(parent, AShellProcessUmask, 0, 010077) == 0777);
+
+    NSUUID *request = NSUUID.UUID;
+    __block int result = EPIPE;
+    [parent prepareChildV1:request command:@"broker-admission-fixture" cwd:cwd
+                         env:@[[NSString stringWithFormat:@"HOME=%@", home], @"ASHELL_FIXTURE_MASK=1"]
+                        cols:80 rows:24 tty:NO separateStderr:NO reply:^(int status, NSFileHandle *stream, NSFileHandle *errors) {
+        result = status;
+        assert(stream && !errors);
+    }];
+    assert(result == 0);
+    // The parked child has already inherited 0077.
+    assert(broker_control(parent, AShellProcessUmask, 0, 0027) == 0077);
+    [parent commitChildV1:request reply:^(int status) { result = status; }];
+    assert(result == 0);
+    for (unsigned attempt = 0; attempt < 200; attempt++) {
+        [parent reapChildV1:request reply:^(int status, int waitStatus) {
+            result = status;
+            if (status == 1) assert(waitStatus == W_EXITCODE(3, 0));
+        }];
+        if (result) break;
+        usleep(10000);
+    }
+    assert(result == 1);
+    [parent releaseChild:request.UUIDString];
+    assert(broker_control(parent, AShellProcessUmask, 1, 0) == 0027);
+    assert(broker_control(other, AShellProcessUmask, 1, 0) == 0022);
+    puts("process-broker-umask-ok");
+    return 0;
+}
 
 static void check_groups(id<AShellSpawnBrokerWire> broker, id<AShellSpawnBrokerWire> foreign, NSString *home, NSString *cwd) {
     const uint64_t device = UINT64_C(0x100000003);
@@ -1024,6 +1570,12 @@ int main(int argc, char **argv) {
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
+        BOOL indexedSpawn = argc == 3 && strcmp(argv[2], "indexed-spawn") == 0;
+        BOOL sceneMask = argc == 3 && strcmp(argv[2], "scene-umask") == 0;
+        BOOL brokerMask = argc == 3 && strcmp(argv[2], "umask") == 0;
+        BOOL stockShell = argc == 3 && strcmp(argv[2], "native-stock-sh") == 0;
+        BOOL stockRenamedCwd = argc == 3 && strcmp(argv[2], "native-stock-renamed-cwd") == 0;
+        BOOL nativeStock = stockShell || stockRenamedCwd || (argc == 3 && strcmp(argv[2], "native-stock") == 0);
         BOOL pollReceipt = argc == 3 && strcmp(argv[2], "indexed-receipt-poll") == 0;
         BOOL indexedSender = nativeExec || losePID || pollReceipt || (argc == 3 && strcmp(argv[2], "indexed-sender") == 0);
         int brokerJobs = NoBrokerJobs;
@@ -1077,10 +1629,12 @@ int main(int argc, char **argv) {
         bool pendingSignal = lostSignalReply || (argc == 3 && strcmp(argv[2], "death-pending-signal") == 0);
         bool simulateExecutorDeath = pendingSignal || deathAfterSignal || lateDeathStatus || missingDeathStatus || (argc == 3 && strcmp(argv[2], "executor-death") == 0);
         bool trackedSignal = argc == 3 && strcmp(argv[2], "tracked-signal") == 0;
+        BOOL spawnSetup = argc == 3 && strcmp(argv[2], "spawn-setup") == 0;
+        BOOL directedSignals = argc == 3 && strcmp(argv[2], "directed-signals") == 0;
         bool noTerminal = argc == 3 && strcmp(argv[2], "worker-endpoints-no-tty") == 0;
         bool workerEndpoints = noTerminal || (argc == 3 && strcmp(argv[2], "worker-endpoints") == 0);
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || commandEOF || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || directedSignals || spawnSetup || indexedSpawn || nativeStock || sceneMask || brokerMask || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || commandEOF || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -1132,10 +1686,11 @@ int main(int argc, char **argv) {
         DropCommitReply *fault = nil;
         // Releasing a terminal pane terminates its extension. Here the worker
         // shares the test process, so use the same termination boundary as indexed guests.
-        BOOL passCommit = hostAOT || indexedSender || aot || indexedCommit || indexedRelease || workerEndpoints || logicalRoot || commandTTY || paneHangup;
+        BOOL passCommit = directedSignals || spawnSetup || indexedSpawn || nativeStock || sceneMask || brokerMask || hostAOT || indexedSender || aot || indexedCommit || indexedRelease || workerEndpoints || logicalRoot || commandTTY || paneHangup;
         if (passCommit || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath) {
             fault = [DropCommitReply new];
             fault.worker = service;
+            fault.simulateSpawnSetupTermination = spawnSetup;
             fault.marker = marker;
             fault.passCommit = passCommit;
             fault.beforeClaim = dropBeforeClaim;
@@ -1153,6 +1708,24 @@ int main(int argc, char **argv) {
         EndpointDelegate *worker __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
         NSXPCListener *workerListener __attribute__((objc_precise_lifetime)) = listen_for_fixture(worker, workerService, @protocol(AShellPaneWire));
         workerEndpoint = workerListener.endpoint;
+        if (sceneMask || spawnSetup || directedSignals) {
+            assert(chdir(cwd.fileSystemRepresentation) == 0);
+            assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+            initializeEnvironment();
+            extern int ios_execv_async(const char *, char *const []);
+            ios_switchSession("host-umask");
+            ios_setContext("host-umask");
+            ios_setStreams(stdin, stdout, stderr);
+            char *args[] = {"broker-admission-fixture", directedSignals ? "directed-signals" : spawnSetup ? "spawn-setup" : "scene-mask", NULL};
+            int pid = ios_fork();
+            assert(pid > 0 && ios_execv_async(args[0], args) == 0);
+            ios_waitpid(pid);
+            int status = ios_getCommandStatus();
+            ios_releaseThreadId(pid);
+            if (status == 87) puts(spawnSetup ? "spawn setup sender unavailable" : "scene umask unavailable");
+            if (!status) puts(directedSignals ? "process-directed-signals-ok" : spawnSetup ? "process-indexed-spawn-setup-ok" : "process-scene-umask-ok");
+            return status;
+        }
         if (nativeExec) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
@@ -1300,10 +1873,30 @@ int main(int argc, char **argv) {
             if (!code) puts(pollReceipt ? "process-indexed-receipt-poll-ok" : "process-indexed-sender-ok");
             return code;
         }
+        if (indexedSpawn || nativeStock) {
+            __block int status = -1;
+            dispatch_semaphore_t finished = dispatch_semaphore_create(0);
+            [NSThread detachNewThreadWithBlock:^{
+                if (nativeStock) {
+                    assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
+                    if (stockRenamedCwd) {
+                        status = check_native_renamed_cwd(cwd, NO) ?: check_native_renamed_cwd(cwd, YES);
+                        if (!status) puts("process-native-stock-renamed-cwd-ok");
+                    } else status = check_native_stock(cwd, stockShell, NO);
+                } else status = check_indexed_spawn(initial, home, cwd);
+                dispatch_semaphore_signal(finished);
+            }];
+            dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
+            return status;
+        }
         if (indexedCommit || indexedRelease || aot) {
             int refusal = aotUnavailable ? ENOTSUP : (aotRefusal ? ENOEXEC : 0);
             check_indexed(initial, home, cwd, indexedCommit || aotCommit, brokerJobs, aot, refusal);
             return 0;
+        }
+        if (brokerMask) {
+            NSXPCConnection *connection __attribute__((objc_precise_lifetime)) = connect_broker(other);
+            return check_umask(initial, broker_proxy(connection), home, cwd);
         }
         if (groups) {
             NSXPCConnection *connection __attribute__((objc_precise_lifetime)) = connect_broker(other);
