@@ -9,7 +9,9 @@
 #include <dirent.h>
 #include <dlfcn.h>
 #include <fcntl.h>
+#include <termios.h>
 #include <locale.h>
+#include <pthread.h>
 #include <signal.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
@@ -24,6 +26,62 @@ typedef struct {
     void (*release)(void *);
     ashell_indexed_run resume;
 } IndexedEngine;
+
+static pthread_mutex_t guestJobLock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t guestJobResume = PTHREAD_COND_INITIALIZER;
+static BOOL guestPauseRequested, guestParked;
+
+__attribute__((used, visibility("default"))) void herdr_worker_guest_checkpoint(void) {
+    int cancellation;
+    pthread_setcancelstate(PTHREAD_CANCEL_DISABLE, &cancellation);
+    pthread_mutex_lock(&guestJobLock);
+    while (guestPauseRequested) {
+        guestParked = YES;
+        pthread_cond_wait(&guestJobResume, &guestJobLock);
+    }
+    guestParked = NO;
+    pthread_mutex_unlock(&guestJobLock);
+    pthread_setcancelstate(cancellation, NULL);
+}
+
+__attribute__((used, visibility("default"))) void herdr_worker_guest_wait_readable(int fd) {
+    int flags = fcntl(fd, F_GETFL);
+    struct stat info;
+    if (flags < 0 || (flags & O_NONBLOCK) || fstat(fd, &info) ||
+        !(S_ISFIFO(info.st_mode) || S_ISSOCK(info.st_mode))) return;
+    struct pollfd input = {.fd = fd, .events = POLLIN};
+    do { herdr_worker_guest_checkpoint(); } while (poll(&input, 1, 50) == 0);
+    herdr_worker_guest_checkpoint();
+}
+
+static BOOL resumeGuest(void) {
+    pthread_mutex_lock(&guestJobLock);
+    BOOL wasParked = guestParked;
+    guestPauseRequested = guestParked = NO;
+    pthread_cond_broadcast(&guestJobResume);
+    pthread_mutex_unlock(&guestJobLock);
+    return wasParked;
+}
+
+int ashell_worker_promote_command_input(FILE *input);
+
+static void close_wasmkit_image(void *image) { dlclose(image); }
+
+__attribute__((used, visibility("default"))) int ashell_run_foreground_wasmkit(int argc, char **argv) {
+    void *image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+    if (!image) return 126;
+    int status = 126;
+    pthread_cleanup_push(close_wasmkit_image, image);
+    int (*run)(int, char **) = dlsym(image, "wasmkit");
+    if (run) {
+        // Promotion is optional. Before the swap the pipe remains in use;
+        // after the swap the relay keeps serving the socket.
+        (void)ashell_worker_promote_command_input(thread_stdin);
+        status = run(argc, argv);
+    }
+    pthread_cleanup_pop(1);
+    return status;
+}
 
 // ios_system dispatches the existing internal pane command. The parked pane
 // associates the preflight state with the matching resume function.
@@ -46,7 +104,7 @@ static IndexedEngine load_indexed_engine(void *framework, const char *prepare, c
     return engine.prepare && engine.release && engine.resume ? engine : (IndexedEngine){0};
 }
 
-static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
+static int bind_indexed_engine(int continuation, IndexedEngine *engine, BOOL *checkpointGuest) {
     struct stat info;
     if (fstat(continuation, &info) < 0) return errno;
     if (!S_ISREG(info.st_mode)) return ENOEXEC;
@@ -69,11 +127,12 @@ static int bind_indexed_engine(int continuation, IndexedEngine *engine) {
     });
     // The held file selects only an engine. Preflight still verifies its full
     // envelope, image digest, and rewind state before reserving the pane.
-    *engine = memcmp(magic, "ASA1", sizeof(magic)) == 0 ? aot : wasmkit;
+    *checkpointGuest = memcmp(magic, "ASA1", sizeof(magic)) != 0;
+    *engine = *checkpointGuest ? wasmkit : aot;
     return engine->resume ? 0 : ENOTSUP;
 }
 
-typedef int (^IndexedPanePreparation)(const char *, const char *const *, ashell_pane_options *, int *, void **);
+typedef int (^IndexedPanePreparation)(const char *, const char *const *, ashell_pane_options *, int *, void **, BOOL *);
 
 static atomic_bool interactive_input;
 __attribute__((used, visibility("default"))) void startInteractive(void) { atomic_store(&interactive_input, true); }
@@ -154,6 +213,45 @@ static int check_documents_write(NSURL *documents, NSString *probe) {
 static id<AShellSpawnBrokerWire> spawnBroker;
 
 __attribute__((used, visibility("default")))
+int ashell_worker_native_terminal_control(int fd, int operation, int value, struct termios *attributes) {
+    id<AShellSpawnBrokerWire> broker = spawnBroker;
+    if (!broker) return -ENOTTY;
+    struct stat info;
+    if (fstat(fd, &info)) return -errno;
+    if (!S_ISFIFO(info.st_mode) && !S_ISSOCK(info.st_mode)) return -ENOTTY;
+    if ((operation == AShellTTYGetAttributes || operation == AShellTTYSetAttributes) && !attributes) return -EFAULT;
+    int duplicate = fcntl(fd, F_DUPFD_CLOEXEC, 0);
+    if (duplicate < 0) return -errno;
+    NSFileHandle *descriptor = [[NSFileHandle alloc] initWithFileDescriptor:duplicate closeOnDealloc:YES];
+    NSData *input = operation == AShellTTYSetAttributes ? [NSData dataWithBytes:attributes length:sizeof(*attributes)] : [NSData data];
+    __block int result = -EPIPE;
+    [broker streamTerminalV1:descriptor operation:operation value:value attributes:input reply:^(int status, NSData *output) {
+        result = status;
+        if (!status && operation == AShellTTYGetAttributes) {
+            if (output.length != sizeof(*attributes)) result = -EPROTO;
+            else [output getBytes:attributes length:sizeof(*attributes)];
+        }
+    }];
+    [descriptor closeAndReturnError:NULL];
+    return result;
+}
+
+__attribute__((used, visibility("default")))
+int ashell_worker_command_terminal_control(int operation, int value, struct termios *attributes) {
+    // Command input can be a relay, pipe, or file. Send only a live terminal
+    // output to the existing broker check; never grant authority to input.
+    FILE *outputs[] = {thread_stdout, thread_stderr};
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(*outputs); i++) {
+        if (!outputs[i]) continue;
+        int fd = fileno(outputs[i]);
+        if (fd < 0) continue;
+        int result = ashell_worker_native_terminal_control(fd, operation, value, attributes);
+        if (result != -ENOTTY) return result;
+    }
+    return -ENOTTY;
+}
+
+__attribute__((used, visibility("default")))
 int herdr_worker_open_null_device(int access, int *opened) {
     if (!opened) return EINVAL;
     *opened = -1;
@@ -208,6 +306,10 @@ __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fo
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
     return submit_indexed_fork(spawnBroker, argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_poll_indexed_fork(void *job, int *status) {
+    return poll_indexed_fork(job, status);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
@@ -351,7 +453,8 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
     for (NSArray<NSString *> *path in paths) {
         NSString *prefix = [path[0] stringByAppendingString:@"="];
         NSString *stock = worker_container_path(path[1].length ? [library stringByAppendingPathComponent:path[1]] : library);
-        NSString *replacement = [prefix stringByAppendingString:[documentsURL.path stringByAppendingPathComponent:path[2]]];
+        NSString *directory = [documentsURL.path stringByAppendingPathComponent:path[2]];
+        NSString *replacement = [prefix stringByAppendingString:directory];
         BOOL inherited = NO;
         for (NSUInteger i = 0; i < environment.count; i++) {
             NSString *entry = environment[i];
@@ -361,6 +464,11 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
             if ([value isEqualToString:stock]) environment[i] = replacement;
         }
         if (!inherited) [environment addObject:replacement];
+        // nnn opens the config directory before creating its own subdirectory.
+        // Leave custom paths and commands that can run without it alone.
+        if ([path[0] isEqualToString:@"XDG_CONFIG_HOME"] && [environment containsObject:replacement] &&
+            mkdir(directory.fileSystemRepresentation, 0700) != 0 && errno != EEXIST)
+            os_log_debug(ashell_worker_log(), "Cannot create worker config directory: %d", errno);
     }
     // Neovim runs inside the app and exports its default log path under Library;
     // drop that value so a worker's Neovim logs under the remapped XDG_STATE_HOME.
@@ -374,6 +482,11 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
 
 @interface PaneService : NSObject <AShellPaneWire>
 @end
+
+static BOOL paneCommandRunning(void *pane) {
+    int status;
+    return ashell_pane_poll(pane, &status) == 0;
+}
 
 // ASHELL_WORKER_WAIT_DEBUGGER=1 holds every new worker before its pane setup,
 // any other value only a worker whose command is that name, so a debugger
@@ -413,6 +526,8 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
 @implementation PaneService {
     void *_pane;
     NSUUID *_request;
+    __weak NSXPCConnection *_requestConnection;
+    BOOL _indexedGuest, _guestCommitted, _interactivePrepared, _logicalTerminal;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
@@ -425,7 +540,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (!request || !image || !continuation || arguments.count < 2) { reply(EINVAL, nil, nil, getpid()); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil, getpid()); return; }
-    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane) {
+    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
         size_t count = 0;
         int workingDirectory = -1;
@@ -444,7 +559,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
             remaining -= length + 1;
         }
         IndexedEngine engine;
-        error = bind_indexed_engine(continuation.fileDescriptor, &engine);
+        error = bind_indexed_engine(continuation.fileDescriptor, &engine, checkpointGuest);
         if (error) return error;
         void *state = NULL;
         error = engine.prepare(image.fileDescriptor, continuation.fileDescriptor, &state);
@@ -475,15 +590,14 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     _directories = [NSMutableArray array];
     NSURL *directory = nil;
     NSURL *documentsURL = nil;
-    NSMutableArray<NSURL *> *resolved = [NSMutableArray array];
     unsigned index = 0;
     os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
-    for (NSData *bookmark in @[home, documents, cwd]) {
+    for (NSData *bookmark in @[documents, home, cwd]) {
         NSError *failure = nil;
         BOOL stale = NO;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
             options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
-            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+            relativeToURL:(index == 1 ? documentsURL : nil) bookmarkDataIsStale:&stale error:&failure];
         if (!url) {
             os_log_error(ashell_worker_log(), "Shell worker directory bookmark failed: %{public}@", failure);
             [self releasePane];
@@ -493,13 +607,15 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         BOOL scoped = [url startAccessingSecurityScopedResource];
         if (scoped) [_directories addObject:url];
         os_log_debug(ashell_worker_log(), "Shell worker directory: index=%u url=%{public}@ stale=%d scoped=%d", index, url.path, stale, scoped);
-        [resolved addObject:url];
-        if (index == 1) documentsURL = url;
+        if (index == 0) documentsURL = url;
         index++;
         directory = url;
     }
+    // A device may grant Documents without letting the worker list its
+    // parent. Rejecting that parent also blocked tmux -V and every client.
+    NSURL *homeURL = documentsURL.URLByDeletingLastPathComponent;
     int readError = 0;
-    for (NSURL *url in resolved) {
+    for (NSURL *url in @[documentsURL, directory]) {
         int code = check_directory(url);
         os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
@@ -538,9 +654,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     }
     worker_storage_environment(environment, documentsURL);
     [environment addObject:[@"TMPDIR=" stringByAppendingString:temporaryDirectory]];
-    // A home-root bookmark can resolve relative to the extension's own home.
-    // Documents retains the host path; nested spawns need that same host HOME.
-    [environment addObject:[@"HOME=" stringByAppendingString:documentsURL.URLByDeletingLastPathComponent.path]];
+    [environment addObject:[@"HOME=" stringByAppendingString:homeURL.path]];
     // Dash imports libc environ when it initializes its own variable table.
     [environment addObject:[NSString stringWithFormat:@"ASHELL_WORKER_PID=%d", getpid()]];
     // Use socket input on both SDKs; device workers cannot own a kernel PTY.
@@ -553,6 +667,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    replaceCommand(@"wasmkit", @"ashell_run_foreground_wasmkit", true);
     NSString *group = app_group_identifier();
     if (group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group]) {
         NSUserDefaults *sharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:group];
@@ -589,15 +704,38 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     int secretFd = secretInput ? secretInput.fileDescriptor : -1;
     ashell_pane_options options = {.size = sizeof(options), .tty = tty, .separate_stderr = separateStderr,
         .secret_input_fd = secretInput ? &secretFd : NULL};
-    int error = indexed ? indexed(directory.fileSystemRepresentation, values, &options, &fd, &_pane) : request
+    BOOL checkpointGuest = NO;
+    int error = indexed ? indexed(directory.fileSystemRepresentation, values, &options, &fd, &_pane, &checkpointGuest) : request
         ? ashell_worker_pane_prepare(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane)
         : ashell_pane_spawn_ex(command.UTF8String, directory.path.UTF8String, cols, rows, values, &options, &fd, &_pane);
     free(values);
     if (error) [self releasePane];
-    else if (request) @synchronized (self) { _request = request; }
+    else if (request) @synchronized (self) {
+        _request = request;
+        _requestConnection = NSXPCConnection.currentConnection;
+        _indexedGuest = checkpointGuest;
+    }
     NSFileHandle *handle = error ? nil : [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
     NSFileHandle *errorHandle = !error && options.stderr_fd >= 0 ? [[NSFileHandle alloc] initWithFileDescriptor:options.stderr_fd closeOnDealloc:YES] : nil;
     reply(error, handle, errorHandle, getpid());
+}
+- (void)prepareInteractivePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    if (!request) { reply(EINVAL, nil, nil, getpid()); return; }
+    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:YES separateStderr:NO secretInput:nil stockSSH:stockSSH indexed:nil reply:^(int status, NSFileHandle *output, NSFileHandle *errors, int pid) {
+        if (!status) @synchronized (self) { _interactivePrepared = YES; }
+        reply(status, output, errors, pid);
+    }];
+}
+- (void)commitInteractivePaneV1:(NSUUID *)request reply:(void (^)(int))reply {
+    int error = ESRCH;
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    @synchronized (self) {
+        if (connection && connection == _requestConnection && [_request isEqual:request] && _interactivePrepared) {
+            error = ashell_worker_pane_commit(_pane);
+            if (!error) _interactivePrepared = NO;
+        }
+    }
+    reply(error);
 }
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply {
     BOOL prepared;
@@ -624,6 +762,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         if (error) { close(fd); reply(error); return; }
         @synchronized (self) {
             error = ashell_worker_pane_commit_reporting([_request isEqual:request] ? _pane : NULL, fd);
+            if (!error) _guestCommitted = YES;
         }
         reply(error);
     }];
@@ -652,26 +791,73 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     if (atomic_load(&interactive_input)) { reply(ENOTSUP); return; }
     reply(_pane ? ashell_pane_interrupt(_pane) : ESRCH);
 }
+- (void)copyLogicalTerminalV1:(NSUUID *)request reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    int input = -1, output = -1;
+    int error;
+    @synchronized (self) {
+        error = connection && connection == _requestConnection && [_request isEqual:request]
+            ? ashell_worker_pane_copy_logical_terminal(_pane, &input, &output) : ESRCH;
+        if (!error) _logicalTerminal = YES;
+    }
+    reply(error, input < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:input closeOnDealloc:YES],
+        output < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:output closeOnDealloc:YES]);
+}
+- (void)guestJobControlV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int, BOOL))reply {
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    BOOL parked = NO;
+    int error = 0;
+    @synchronized (self) {
+        if (!_pane || !connection || connection != _requestConnection || ![_request isEqual:request]) error = ESRCH;
+        else if (!_guestCommitted) error = EAGAIN;
+        else if (!_indexedGuest) error = ENOTSUP;
+        else if (signal != 0 && signal != SIGSTOP && signal != SIGTSTP && signal != SIGCONT) error = EINVAL;
+        else if (signal == SIGCONT) parked = resumeGuest();
+        else {
+            pthread_mutex_lock(&guestJobLock);
+            if (signal == SIGSTOP || signal == SIGTSTP) guestPauseRequested = YES;
+            parked = guestParked;
+            pthread_mutex_unlock(&guestJobLock);
+        }
+    }
+    reply(error, parked);
+}
 - (void)releasePane {
     @synchronized (self) {
+        if (_indexedGuest) resumeGuest();
         if (_pane) ashell_pane_release(_pane);
         _pane = NULL;
         _request = nil;
+        _requestConnection = nil;
+        _indexedGuest = _guestCommitted = _interactivePrepared = _logicalTerminal = NO;
     }
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
 }
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    if (signal != 0 && signal != SIGTERM && signal != SIGHUP) { reply(ENOTSUP); return; }
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     @synchronized (self) {
         if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
         if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
-        // Queue the reply before allowing SIGTERM to stop this executor.
+        if (signal == SIGHUP) {
+            // Only the owner that received this pane's logical terminal can close it.
+            if (!connection || connection != _requestConnection) { reply(ESRCH); return; }
+            if (!_logicalTerminal) { reply(ENOTTY); return; }
+            // Once the command is gone, SIGHUP would only end the worker itself.
+            if (!paneCommandRunning(_pane)) { reply(ESRCH); return; }
+        }
+        // Queue the reply before the signal can stop this executor.
         reply(0);
-        if (signal == SIGTERM) [connection scheduleSendBarrierBlock:^{
+        if (signal) [connection scheduleSendBarrierBlock:^{
             @synchronized (self) {
-                if (self->_pane && [self->_request isEqual:request]) kill(getpid(), SIGTERM);
+                if (self->_pane && [self->_request isEqual:request] && (signal != SIGHUP || paneCommandRunning(self->_pane))) {
+                    if (signal == SIGHUP) ashell_pane_hangup(self->_pane);
+                    else {
+                        if (self->_indexedGuest) resumeGuest();
+                        kill(getpid(), signal);
+                    }
+                }
             }
         }];
     }

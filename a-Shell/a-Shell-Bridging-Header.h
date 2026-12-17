@@ -4,6 +4,7 @@
 
 #import "KBWebViewBase.h"
 #import "../ShellWorkers/PaneWire.h"
+#include "../ShellWorkers/NativePane.h"
 #include <errno.h>
 #include <sys/types.h>
 
@@ -43,3 +44,7 @@ void set_session_errno(int status);
 int codex_ios_export_default_home(void);
 #import "../ml/AShellML.h"
 #import "../ml/AShellMLInstall.h"
+
+void *ashell_scene_register_command_input(int fd);
+void ashell_scene_unregister_command_input(void *token);
+ssize_t ashell_scene_command_terminal_read(int fd, void *buffer, size_t count);

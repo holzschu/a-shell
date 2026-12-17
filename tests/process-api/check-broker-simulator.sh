@@ -1,10 +1,11 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ${7-} != --groups ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
-      ( $# != 10 || ( ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-pid && ${7-} != --aot-indexed ) ) ]]; then
-    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--groups | {--aot-host|--aot-host-null} COMMAND_FRAMEWORK | {--indexed|--indexed-sender|--indexed-pid|--aot-indexed} COMMAND_FRAMEWORK IMAGE CHECKPOINT]\n' "$0" >&2
+      ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
+      ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
+    printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
     exit 2
 fi
 sim=$1 headers=$2 product=$3 red=$4 green=$5 receipts=$6 mode_arg=${7-}
@@ -32,10 +33,17 @@ run_row() {
     shift 4
     home=$(mktemp -d "$row/home.XXXXXXXX")
     mkdir "$home/Documents"
+    if [[ $mode == command-tty ]]; then
+        cp "$command_tty_guest" "$home/Documents/tty-redirection.wasm"
+    elif [[ $mode == command-wasm-eof ]]; then
+        cp "$command_eof_guest" "$home/Documents/command-terminal-eof.wasm"
+    fi
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
+    if [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+        cp "$indexed_image" "$home/image.wasm"
+    elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
         cp "$indexed_checkpoint" "$home/valid.asw"
         if [[ $mode == aot-indexed-bad-digest ]]; then
@@ -64,6 +72,119 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --pane-hangup ]]; then
+    run_row "$proof/red" pane-hangup 87 'pane cancel did not hang up the logical terminal' pane-hangup
+    run_row "$proof/green" pane-hangup 0 process-pane-close-hangup-ok pane-hangup
+    run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    exit 0
+fi
+if [[ ${7-} == --pane-hup-mask ]]; then
+    run_row "$proof/red" pane-hup-mask 84 'native command inherited blocked SIGHUP' pane-hup-mask
+    run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
+    run_row "$proof/green" redirected-hup-mask 84 'native command inherited blocked SIGHUP' redirected-hup-mask
+if [[ ${7-} == --command-wasm-eof ]]; then
+    command_eof_guest=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" command-wasm-eof 113 'Ctrl-D also ended the next foreground read' command-wasm-eof
+    run_row "$proof/green" command-wasm-eof 0 process-worker-command-eof-ok command-wasm-eof
+    exit 0
+fi
+if [[ ${7-} == --command-line-eof ]]; then
+    run_row "$proof/red" command-line-eof 120 'VEOF did not remain queued after the complete line' command-line-eof
+    run_row "$proof/green" command-line-eof 0 process-worker-command-eof-ok command-line-eof
+    exit 0
+fi
+if [[ ${7-} == --command-after-eof ]]; then
+    run_row "$proof/red" command-after-eof 121 'Enter after VEOF was not delivered as a complete line' command-after-eof
+    run_row "$proof/green" command-after-eof 0 process-worker-command-eof-ok command-after-eof
+    exit 0
+fi
+if [[ ${7-} == --command-eof ]]; then
+    run_row "$proof/red" command-eof 113 'Ctrl-D also ended the next foreground read' command-eof
+    run_row "$proof/green" command-eof 0 process-worker-command-eof-ok command-eof
+    exit 0
+fi
+if [[ ${7-} == --command-terminal ]]; then
+    run_row "$proof/red" command-terminal 84 'worker has no command terminal attachment callback' command-terminal
+    run_row "$proof/green" command-terminal 0 process-worker-command-terminal-ok command-terminal
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    exit 0
+fi
+if [[ ${7-} == --indexed-broker-tstp ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" indexed-broker-tstp 78 'broker does not route cooperative TSTP' indexed-broker-tstp
+    run_row "$proof/green" indexed-broker-tstp 0 process-indexed-broker-job-events-ok indexed-broker-tstp
+    run_row "$proof/green" indexed-broker-jobs 0 process-indexed-broker-job-events-ok indexed-broker-jobs
+    exit 0
+fi
+if [[ ${7-} == --aot-pause ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" aot-indexed-pause-denied 79 'checkpoint-free AOT accepted cooperative STOP' aot-indexed-pause-denied
+    run_row "$proof/green" aot-indexed-pause-denied 0 process-aot-cooperative-stop-refused-ok aot-indexed-pause-denied
+    run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
+    exit 0
+fi
+if [[ ${7-} == --indexed-pause ]]; then
+    indexed_image=${10} indexed_checkpoint=${11}
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$9" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" indexed-pause 83 'indexed guest did not reach a WASI checkpoint' indexed-pause
+    run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
+    exit 0
+fi
+if [[ ${7-} == --indexed-broker-resume ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    for mode in indexed-broker-peek indexed-broker-unobserved; do
+        run_row "$proof/red" "$mode" 81 'broker reported stale STOP after CONT' "$mode"
+    done
+    for mode in indexed-broker-jobs indexed-broker-peek indexed-broker-unobserved; do
+        run_row "$proof/green" "$mode" 0 process-indexed-broker-job-events-ok "$mode"
+    done
+    run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
+    run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
+    run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
+    exit 0
+fi
+if [[ ${7-} == --indexed-broker-jobs ]]; then
+    indexed_image=$9 indexed_checkpoint=${10}
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" indexed-broker-jobs 82 'broker does not route cooperative STOP' indexed-broker-jobs
+    run_row "$proof/green" indexed-broker-jobs 0 process-indexed-broker-job-events-ok indexed-broker-jobs
+    run_row "$proof/green" indexed-pause 0 process-indexed-guest-pause-ok indexed-pause
+    run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
+    run_row "$proof/green" tracked-signal 0 process-broker-tracked-signal-ok tracked-signal
+    exit 0
+fi
+if [[ ${7-} == --native-exec ]]; then
+    indexed_image=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+        ditto "${10}" "$proof/$row/Frameworks/shell.framework"
+        mkdir "$proof/$row/bin"
+        touch "$proof/$row/bin/echo"
+        chmod 755 "$proof/$row/bin/echo"
+        plutil -insert echo -json '["@rpath/shell.framework/shell","echo_main","n","no"]' "$proof/$row/commandDictionary.plist"
+    done
+    run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
+    run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
+    run_row "$proof/green" tracked 0 process-broker-admission-ok
+    exit 0
+fi
 if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
     ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
@@ -77,7 +198,7 @@ if [[ ${7-} == --aot-host || ${7-} == --aot-host-null ]]; then
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0
 fi
-if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
+if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-receipt-poll || ${7-} == --indexed-pid || ${7-} == --aot-indexed ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     if [[ ${7-} == --aot-indexed ]]; then
         run_row "$proof/green" aot-indexed-unavailable 0 process-aot-indexed-refused-ok aot-indexed-unavailable
@@ -94,6 +215,11 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
         run_row "$proof/green" aot-indexed-commit 0 process-aot-indexed-commit-ok aot-indexed-commit
         run_row "$proof/green" aot-indexed-release 0 process-aot-indexed-release-ok aot-indexed-release
         run_row "$proof/green" aot-indexed-bad-digest 0 process-aot-indexed-refused-ok aot-indexed-refused
+        exit 0
+    fi
+    if [[ ${7-} == --indexed-receipt-poll ]]; then
+        run_row "$proof/red" indexed-receipt-poll 109 'indexed worker receipt poll unavailable' indexed-receipt-poll
+        run_row "$proof/green" indexed-receipt-poll 0 process-indexed-receipt-poll-ok indexed-receipt-poll
         exit 0
     fi
     if [[ ${7-} == --indexed-pid ]]; then
@@ -113,6 +239,27 @@ if [[ ${7-} == --indexed || ${7-} == --indexed-sender || ${7-} == --indexed-pid 
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     run_row "$proof/green" indexed-commit 0 process-indexed-commit-ok indexed-commit
     run_row "$proof/green" indexed-release 0 process-indexed-release-ok indexed-release
+    exit 0
+fi
+if [[ ${7-} == --command-tty ]]; then
+    command_tty_guest=$9
+    ditto "$8" "$proof/red/Frameworks/WasmKitCommand.framework"
+    ditto "$8" "$proof/green/Frameworks/WasmKitCommand.framework"
+    run_row "$proof/red" command-tty 1 'command tty guest exit 1: redirect /dev/tty: No such device or address' command-tty
+    run_row "$proof/green" command-tty 0 process-worker-command-tty-ok command-tty
+    exit 0
+fi
+if [[ ${7-} == --logical-root ]]; then
+    run_row "$proof/red" logical-root-terminal 80 'worker has no authenticated logical terminal callback' logical-root-terminal
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    run_row "$proof/green" legacy 0 process-broker-legacy-ok legacy
+    run_row "$proof/green" groups 0 process-broker-foreground-ok groups
+    exit 0
+fi
+if [[ ${7-} == --worker-endpoints ]]; then
+    run_row "$proof/red" worker-endpoints 85 'worker terminal and pause endpoints unavailable' worker-endpoints
+    run_row "$proof/green" worker-endpoints 0 process-worker-endpoint-scope-ok worker-endpoints
+    run_row "$proof/green" worker-endpoints-no-tty 0 process-worker-notty-ok worker-endpoints-no-tty
     exit 0
 fi
 if [[ ${7-} == --groups ]]; then
