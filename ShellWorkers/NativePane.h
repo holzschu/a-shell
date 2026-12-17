@@ -113,6 +113,8 @@ int ashell_pane_close_stdin(void *job);
 int ashell_pane_cancel(void *job);
 // Interrupt a cooked foreground command; ENOTSUP means forward ETX to the TUI/editor.
 int ashell_pane_interrupt(void *job);
+// Send SIGHUP to the logical terminal's foreground command, or its root command.
+int ashell_pane_hangup(void *job);
 
 // Release the host connection and worker process, then drop the caller reference.
 // The worker-local adapter retains live runners and their streams through cleanup.

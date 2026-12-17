@@ -1108,6 +1108,9 @@
 		59144CB4855198131ED069B3 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		5A652AAB3F21AD3EEE1DC9B1 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		601A00000000000000000001 /* ShellWorkers/HostPane.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000002 /* ShellWorkers/HostPane.m */; };
+		601A00000000000000000004 /* ShellWorkers/SceneCommandInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */; };
+		601A00000000000000000005 /* ShellWorkers/SceneCommandInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */; };
+		601A00000000000000000006 /* ShellWorkers/SceneCommandInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */; };
 		60BA73F3EE45C345CD0C593D /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		610000000000000000000002 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610000000000000000000001 /* TerminalTheme.swift */; };
 		610000000000000000000003 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610000000000000000000001 /* TerminalTheme.swift */; };
@@ -3269,6 +3272,7 @@
 		535000000000000000000001 /* Util/CommandEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Util/CommandEnvironment.swift; sourceTree = SOURCE_ROOT; };
 		5A7F8536C04A2BAC1834B3E7 /* ShellWorkerH.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = ShellWorkerH.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		601A00000000000000000002 /* ShellWorkers/HostPane.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/HostPane.m; sourceTree = SOURCE_ROOT; };
+		601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/SceneCommandInput.m; sourceTree = SOURCE_ROOT; };
 		610000000000000000000001 /* TerminalTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalTheme.swift; sourceTree = "<group>"; };
 		610000000000000000000010 /* Themes */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Themes; path = Resources/Themes; sourceTree = SOURCE_ROOT; };
 		619225000000000000000002 /* gitoxide/gitoxide.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = gitoxide/gitoxide.xcframework; sourceTree = SOURCE_ROOT; };
@@ -4635,6 +4639,7 @@
 				11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */,
 				11189940A2AF26A6542BDEB0 /* codex/home.m */,
 				601A00000000000000000002 /* ShellWorkers/HostPane.m */,
+				601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */,
 				D847238C57D48CADF264887A /* ShellWorkers/Host.swift */,
 				0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */,
 			);
@@ -5610,6 +5615,7 @@
 			files = (
 				D8F1C3A27B5E4E0C9A61B2F4 /* ExecuteLongCommandIntent.swift in Sources */,
 				224A903B2ADD0999006DB9CC /* ExtraCommands.swift in Sources */,
+				601A00000000000000000004 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000002 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000002 /* TerminalTheme.swift in Sources */,
 				620000000000000000000002 /* TerminalPrompt.swift in Sources */,
@@ -5644,6 +5650,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				22D23118231940B3005B0C12 /* ExtraCommands.swift in Sources */,
+				601A00000000000000000005 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000003 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000004 /* TerminalTheme.swift in Sources */,
 				620000000000000000000004 /* TerminalPrompt.swift in Sources */,
@@ -5683,6 +5690,7 @@
 				601A00000000000000000001 /* ShellWorkers/HostPane.m in Sources */,
 				7A025EB47CCEBDAA7E49CB3E /* ShellWorkers/Host.swift in Sources */,
 				229D2477257931E4004A78AC /* ExtraCommands.swift in Sources */,
+				601A00000000000000000006 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000004 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000003 /* TerminalTheme.swift in Sources */,
 				620000000000000000000003 /* TerminalPrompt.swift in Sources */,

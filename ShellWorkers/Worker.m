@@ -63,6 +63,26 @@ static BOOL resumeGuest(void) {
     return wasParked;
 }
 
+int ashell_worker_promote_command_input(FILE *input);
+
+static void close_wasmkit_image(void *image) { dlclose(image); }
+
+__attribute__((used, visibility("default"))) int ashell_run_foreground_wasmkit(int argc, char **argv) {
+    void *image = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+    if (!image) return 126;
+    int status = 126;
+    pthread_cleanup_push(close_wasmkit_image, image);
+    int (*run)(int, char **) = dlsym(image, "wasmkit");
+    if (run) {
+        // Promotion is optional. Before the swap the pipe remains in use;
+        // after the swap the relay keeps serving the socket.
+        (void)ashell_worker_promote_command_input(thread_stdin);
+        status = run(argc, argv);
+    }
+    pthread_cleanup_pop(1);
+    return status;
+}
+
 // ios_system dispatches the existing internal pane command. The parked pane
 // associates the preflight state with the matching resume function.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
@@ -214,6 +234,21 @@ int ashell_worker_native_terminal_control(int fd, int operation, int value, stru
     }];
     [descriptor closeAndReturnError:NULL];
     return result;
+}
+
+__attribute__((used, visibility("default")))
+int ashell_worker_command_terminal_control(int operation, int value, struct termios *attributes) {
+    // Command input can be a relay, pipe, or file. Send only a live terminal
+    // output to the existing broker check; never grant authority to input.
+    FILE *outputs[] = {thread_stdout, thread_stderr};
+    for (size_t i = 0; i < sizeof(outputs) / sizeof(*outputs); i++) {
+        if (!outputs[i]) continue;
+        int fd = fileno(outputs[i]);
+        if (fd < 0) continue;
+        int result = ashell_worker_native_terminal_control(fd, operation, value, attributes);
+        if (result != -ENOTTY) return result;
+    }
+    return -ENOTTY;
 }
 
 __attribute__((used, visibility("default")))
@@ -448,6 +483,11 @@ static void worker_storage_environment(NSMutableArray<NSString *> *environment, 
 @interface PaneService : NSObject <AShellPaneWire>
 @end
 
+static BOOL paneCommandRunning(void *pane) {
+    int status;
+    return ashell_pane_poll(pane, &status) == 0;
+}
+
 // ASHELL_WORKER_WAIT_DEBUGGER=1 holds every new worker before its pane setup,
 // any other value only a worker whose command is that name, so a debugger
 // can attach by the logged PID before spawn: sets the pane up and run_pane
@@ -487,7 +527,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     void *_pane;
     NSUUID *_request;
     __weak NSXPCConnection *_requestConnection;
-    BOOL _indexedGuest, _guestCommitted, _interactivePrepared;
+    BOOL _indexedGuest, _guestCommitted, _interactivePrepared, _logicalTerminal;
     NSMutableArray<NSURL *> *_directories;
 }
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
@@ -627,6 +667,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    replaceCommand(@"wasmkit", @"ashell_run_foreground_wasmkit", true);
     NSString *group = app_group_identifier();
     if (group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group]) {
         NSUserDefaults *sharedDefaults = [[NSUserDefaults alloc] initWithSuiteName:group];
@@ -757,6 +798,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     @synchronized (self) {
         error = connection && connection == _requestConnection && [_request isEqual:request]
             ? ashell_worker_pane_copy_logical_terminal(_pane, &input, &output) : ESRCH;
+        if (!error) _logicalTerminal = YES;
     }
     reply(error, input < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:input closeOnDealloc:YES],
         output < 0 ? nil : [[NSFileHandle alloc] initWithFileDescriptor:output closeOnDealloc:YES]);
@@ -787,24 +829,34 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         _pane = NULL;
         _request = nil;
         _requestConnection = nil;
-        _indexedGuest = _guestCommitted = _interactivePrepared = NO;
+        _indexedGuest = _guestCommitted = _interactivePrepared = _logicalTerminal = NO;
     }
     for (NSURL *directory in _directories) [directory stopAccessingSecurityScopedResource];
     _directories = nil;
 }
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    if (signal != 0 && signal != SIGTERM && signal != SIGHUP) { reply(ENOTSUP); return; }
     NSXPCConnection *connection = NSXPCConnection.currentConnection;
     @synchronized (self) {
         if (!_pane || ![_request isEqual:request]) { reply(ESRCH); return; }
         if (signal == SIGTERM && !connection) { reply(EPIPE); return; }
-        // Queue the reply before allowing SIGTERM to stop this executor.
+        if (signal == SIGHUP) {
+            // Only the owner that received this pane's logical terminal can close it.
+            if (!connection || connection != _requestConnection) { reply(ESRCH); return; }
+            if (!_logicalTerminal) { reply(ENOTTY); return; }
+            // Once the command is gone, SIGHUP would only end the worker itself.
+            if (!paneCommandRunning(_pane)) { reply(ESRCH); return; }
+        }
+        // Queue the reply before the signal can stop this executor.
         reply(0);
-        if (signal == SIGTERM) [connection scheduleSendBarrierBlock:^{
+        if (signal) [connection scheduleSendBarrierBlock:^{
             @synchronized (self) {
-                if (self->_pane && [self->_request isEqual:request]) {
-                    if (self->_indexedGuest) resumeGuest();
-                    kill(getpid(), SIGTERM);
+                if (self->_pane && [self->_request isEqual:request] && (signal != SIGHUP || paneCommandRunning(self->_pane))) {
+                    if (signal == SIGHUP) ashell_pane_hangup(self->_pane);
+                    else {
+                        if (self->_indexedGuest) resumeGuest();
+                        kill(getpid(), signal);
+                    }
                 }
             }
         }];

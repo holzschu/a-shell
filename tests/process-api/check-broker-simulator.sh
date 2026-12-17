@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root ) ) &&
-      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) && ( $# != 9 || ( ${7-} != --command-tty && ${7-} != --command-wasm-eof ) ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
     printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
@@ -35,6 +35,8 @@ run_row() {
     mkdir "$home/Documents"
     if [[ $mode == command-tty ]]; then
         cp "$command_tty_guest" "$home/Documents/tty-redirection.wasm"
+    elif [[ $mode == command-wasm-eof ]]; then
+        cp "$command_eof_guest" "$home/Documents/command-terminal-eof.wasm"
     fi
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
@@ -70,6 +72,49 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --pane-hangup ]]; then
+    run_row "$proof/red" pane-hangup 87 'pane cancel did not hang up the logical terminal' pane-hangup
+    run_row "$proof/green" pane-hangup 0 process-pane-close-hangup-ok pane-hangup
+    run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    exit 0
+fi
+if [[ ${7-} == --pane-hup-mask ]]; then
+    run_row "$proof/red" pane-hup-mask 84 'native command inherited blocked SIGHUP' pane-hup-mask
+    run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
+    run_row "$proof/green" redirected-hup-mask 84 'native command inherited blocked SIGHUP' redirected-hup-mask
+    exit 0
+fi
+if [[ ${7-} == --command-wasm-eof ]]; then
+    command_eof_guest=$9
+    for row in red green; do
+        ditto "$8" "$proof/$row/Frameworks/WasmKitCommand.framework"
+    done
+    run_row "$proof/red" command-wasm-eof 113 'Ctrl-D also ended the next foreground read' command-wasm-eof
+    run_row "$proof/green" command-wasm-eof 0 process-worker-command-eof-ok command-wasm-eof
+    exit 0
+fi
+if [[ ${7-} == --command-line-eof ]]; then
+    run_row "$proof/red" command-line-eof 120 'VEOF did not remain queued after the complete line' command-line-eof
+    run_row "$proof/green" command-line-eof 0 process-worker-command-eof-ok command-line-eof
+    exit 0
+fi
+if [[ ${7-} == --command-after-eof ]]; then
+    run_row "$proof/red" command-after-eof 121 'Enter after VEOF was not delivered as a complete line' command-after-eof
+    run_row "$proof/green" command-after-eof 0 process-worker-command-eof-ok command-after-eof
+    exit 0
+fi
+if [[ ${7-} == --command-eof ]]; then
+    run_row "$proof/red" command-eof 113 'Ctrl-D also ended the next foreground read' command-eof
+    run_row "$proof/green" command-eof 0 process-worker-command-eof-ok command-eof
+    exit 0
+fi
+if [[ ${7-} == --command-terminal ]]; then
+    run_row "$proof/red" command-terminal 84 'worker has no command terminal attachment callback' command-terminal
+    run_row "$proof/green" command-terminal 0 process-worker-command-terminal-ok command-terminal
+    run_row "$proof/green" logical-root-terminal 0 process-worker-logical-root-terminal-ok logical-root-terminal
+    exit 0
+fi
 if [[ ${7-} == --indexed-broker-tstp ]]; then
     indexed_image=$9 indexed_checkpoint=${10}
     for row in red green; do
