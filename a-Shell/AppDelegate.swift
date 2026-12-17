@@ -232,7 +232,25 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 addCommandList(Bundle.main.path(forResource: "commandDictionary", ofType: "plist"))
             }
             // commands that need to access ~/Library:
-            setenv("ASHELL_HOST_COMMANDS", "wasm wasm3 wasmkit man python node npm jsc jsi", 1)
+            var ashell_host_commands = "wasm wasm3 wasmkit man python python3 python3.13 node npm jsc jsi"
+            // local commands (defined in AppDelegate) are added to ASHELL_HOST_COMMANDS:
+            // pickFolder does not work in Workers
+            // history does not work in dash
+            ashell_host_commands += " help credits config call text play view z repeatCommand downloadFile downloadFolder photos ocr hideKeyboard hideToolbar showToolbar deactivate openurl"
+            for browser in __known_browsers {
+                ashell_host_commands += " " + browser
+            }
+            // Add these two as commands so they appear on the command list, even though we treat them internally:
+            if (UIDevice.current.model.hasPrefix("iPad")) {
+                ashell_host_commands += " newWindow"
+            }
+            ashell_host_commands += " exit"
+            // Called when installing/uninstalling LLVM or texlive distribution:
+            if (appVersion != "a-Shell-mini") {
+                ashell_host_commands += " updateCommands"
+            }
+            // not adding herdr to the host commands
+            setenv("ASHELL_HOST_COMMANDS", ashell_host_commands, 1)
             // for a-Shell (main): add clang-llvm and TeX commands
         }
         #endif
@@ -412,7 +430,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         let currentiCloudToken = FileManager().ubiquityIdentityToken
         if let iCloudDocumentsURL = FileManager().url(forUbiquityContainerIdentifier: nil) {
             // Create a document in the iCloud folder to make it visible.
-            NSLog("iCloudContainer = \(iCloudDocumentsURL)")
+            NSLog("iCloudContainer =  %@", String(describing: iCloudDocumentsURL))
             let iCloudDirectory = iCloudDocumentsURL.appendingPathComponent("Documents")
             let iCloudDirectoryWelcome = iCloudDirectory.appendingPathComponent(".Trash")
             if (!FileManager().fileExists(atPath: iCloudDirectoryWelcome.path)) {

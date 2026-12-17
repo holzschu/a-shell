@@ -6,6 +6,13 @@
 - (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
+// Copy the logical input/output identities before the owning lease is committed.
+- (void)copyLogicalTerminalV1:(NSUUID *)request reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
+- (void)prepareInteractivePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)commitInteractivePaneV1:(NSUUID *)request reply:(void (^)(int))reply;
+// Observe or request a cooperative pause on the owning committed guest lease.
+// SIGCONT returns whether the guest was parked when the pause was cleared.
+- (void)guestJobControlV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int, BOOL))reply;
 - (void)signalPaneV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)poll:(void (^)(int, int))reply;
 - (void)pollUsage:(void (^)(int, int, NSData *))reply;
@@ -44,7 +51,9 @@ enum { ASHELL_BROKER_REQUEST_LIMIT = 128 };
 enum {
     AShellProcessGetPID, AShellProcessGetParentPID, AShellProcessGetPGID,
     AShellProcessSetPGID, AShellProcessGetSID, AShellProcessSetSID,
+    AShellProcessWaitJobEvent = 15,
 };
+enum { AShellJobPeek = 2, AShellJobStopped = 4, AShellJobContinued = 8 };
 enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 
 // A worker asks its owning host to allocate another isolated process.
@@ -68,7 +77,10 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)childProcessIDV1:(NSUUID *)request reply:(void (^)(int))reply;
 - (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
 - (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;
-// 0 probes the tracked lease; SIGTERM asks its executor to terminate.
+// Pass the actual descriptor; callers cannot self-assert a stream identity.
+- (void)streamTerminalV1:(NSFileHandle *)descriptor operation:(int)operation value:(int)value attributes:(NSData *)attributes reply:(void (^)(int, NSData *))reply;
+// 0 probes the tracked lease; SIGTERM asks its executor to terminate. Indexed
+// guests support cooperative SIGSTOP and SIGCONT without stopping the worker.
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply;
 - (void)bookmarkedDirectory:(NSString * _Nonnull)path reply:(void (^ _Nonnull)(NSString * _Nonnull))reply;
 - (void)spawnChild:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate secretInput:(NSFileHandle *)secretInput reply:(void (^)(int, NSString *, NSFileHandle *, NSFileHandle *))reply;

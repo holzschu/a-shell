@@ -723,28 +723,31 @@ extension SceneDelegate {
         case endOfTransmission: // also control-D: delete character after cursor
             // Stop standard input for the command:
             if (currentCommand != "") {
-                guard stdin_file_input != nil else {
-                    // no command running, maybe it ended without us knowing:
-                    printPrompt()
-                    return
-                }
-                if (javascriptRunning) {
-                    // send the current input to WebAssembly, then terminate the command:
-                    // Anything after the cursor is ignored
-                    webView?.evaluateJavaScript("inputString += '\(commandBeforeCursor + string)'; commandIsRunning;") { (result, error) in
-                        // if let error = error { print(error) }
-                        if let result = result as? Bool {
-                            if (!result) {
+                if javascriptRunning {
+                    // Queue one EOF event on the keyboard mailbox without closing
+                    // stdin or completing the command from the input callback.
+                    let commandTimer = webAssemblyTimer
+                    webView?.callAsyncJavaScript(
+                        "if (commandIsRunning) inputString += input; return commandIsRunning;",
+                        arguments: ["input": commandBeforeCursor + string],
+                        in: nil, in: .page, completionHandler: { result in
+                            if case .success(let value) = result, (value as? Bool) == false,
+                               self.javascriptRunning, self.webAssemblyTimer === commandTimer {
                                 self.endWebAssemblyCommand(error: 0, message: "")
                             }
                         }
-                    }
+                    )
                     commandBeforeCursor = ""
                     commandAfterCursor = ""
                     return
                 } else {
-                    if sftpEscapeControl()?(shellContext?.bytes, nil) == true {
-                        // SFTP uses cooked input. Queue the unfinished line and EOF
+                    guard stdin_file_input != nil else {
+                        printPrompt()
+                        return
+                    }
+                    if (commandTerminalInput != nil && commandTerminalInput === stdin_file_input) ||
+                        sftpEscapeControl()?(shellContext?.bytes, nil) == true {
+                        // Keep the live input open. Queue the unfinished line and EOF
                         // together so neither the app nor the worker can reorder them.
                         let input = Data((commandBeforeCursor + commandAfterCursor + string).utf8)
                         do {

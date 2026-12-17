@@ -902,6 +902,10 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     private var webAssemblyPipeHandles: [Int32: Int32] = [:]
     private var webAssemblyNextPipeHandle: Int32 = 3
     private var webAssemblyPipeReply: ((String?) -> Void)?
+    #if HERDR_EMBEDDED
+    private var webAssemblyTerminalBroker: (any NSObjectProtocol & AShellSpawnBrokerWire)?
+    private var webAssemblyTerminalDraining = false
+    #endif
     private static let webAssemblyPipeLimit = 128
     private static let webAssemblyPipeIOSize = 4096
     private var webAssemblyProcessDirectory: String?
@@ -938,6 +942,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     var shellContext: NSData? = nil
     var stdin_file: UnsafeMutablePointer<FILE>? = nil
     var stdin_file_input: FileHandle? = nil
+    var commandTerminalInput: FileHandle? = nil
     var stdout_file: UnsafeMutablePointer<FILE>? = nil
     var tty_file: UnsafeMutablePointer<FILE>? = nil
     var tty_file_input: FileHandle? = nil
@@ -4438,6 +4443,30 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             ios_switchSession(self.shellContext?.bytes)
             let terminalContext = self.shellContext?.bytes
             ios_setContext(terminalContext)
+            let legacyInput = self.stdin_file
+            var terminalRegistration: UnsafeMutableRawPointer?
+            // Compound commands may share stdin with a reader that expects pipe EOF.
+            if actualCommand == "wasmkit", command.rangeOfCharacter(from: CharacterSet(charactersIn: "\n;|&")) == nil {
+                var fds: [Int32] = [-1, -1]
+                if socketpair(AF_UNIX, SOCK_STREAM, 0, &fds) == 0 {
+                    if fds.allSatisfy({ fcntl($0, F_SETFD, FD_CLOEXEC) == 0 }),
+                       fcntl(fds[1], F_SETNOSIGPIPE, 1) == 0,
+                       let input = fdopen(fds[0], "r") {
+                        if let token = ashell_scene_register_command_input(fds[0]) {
+                            terminalRegistration = token
+                            self.stdin_file = input
+                            let writer = FileHandle(fileDescriptor: fds[1], closeOnDealloc: true)
+                            self.stdin_file_input = writer
+                            self.commandTerminalInput = writer
+                        } else {
+                            fclose(input)
+                            close(fds[1])
+                        }
+                    } else {
+                        fds.forEach { _ = close($0) }
+                    }
+                }
+            }
             // Intents running in the app (Execute Long Command) move the process directory, and ios_switchSession
             // restores this session's directory only when this thread switches sessions:
             let intentsBefore = intentSessionsState()
@@ -4549,8 +4578,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
                 // NSLog("Done executing command: \(command)")
                 // NSLog("Current directory: \(FileManager().currentDirectoryPath)")
             }
-            do {
+            if let terminalRegistration {
+                ashell_scene_unregister_command_input(terminalRegistration)
                 fclose(self.stdin_file)
+                try? self.commandTerminalInput?.close()
+                self.commandTerminalInput = nil
+            }
+            do {
+                fclose(legacyInput)
                 try stdin_pipe.fileHandleForReading.close()
                 try stdin_pipe.fileHandleForWriting.close()
             }
@@ -6621,6 +6656,8 @@ extension SceneDelegate: WKUIDelegate {
         let fd: Int32?
         let length: Int?
         let data: String?
+        let operation: Int32?
+        let value: Int32?
     }
 
     private func webAssemblyProcessError(_ error: Int32) -> String {
@@ -6632,6 +6669,7 @@ extension SceneDelegate: WKUIDelegate {
         case EBADF: wasi = 8
         case ECHILD: wasi = 12
         case EEXIST: wasi = 20
+        case EFAULT: wasi = 21
         case EINTR: wasi = 27
         case EINVAL: wasi = 28
         case EISDIR: wasi = 31
@@ -6646,6 +6684,7 @@ extension SceneDelegate: WKUIDelegate {
         case ENOSYS: wasi = 52
         case ENOTDIR: wasi = 54
         case ENOTSUP: wasi = 58
+        case ENOTTY: wasi = 59
         case EPERM: wasi = 63
         case EPIPE: wasi = 64
         case ESRCH: wasi = 71
@@ -6658,6 +6697,9 @@ extension SceneDelegate: WKUIDelegate {
     private func discardWebAssemblyChildren() {
         webAssemblyProcessGeneration &+= 1
         webAssemblyProcessDirectory = nil
+        #if HERDR_EMBEDDED
+        webAssemblyTerminalBroker = nil
+        #endif
         for fd in webAssemblyPipeHandles.values { _ = close(fd) }
         webAssemblyPipeHandles.removeAll()
         let pipeReply = webAssemblyPipeReply
@@ -6689,6 +6731,78 @@ extension SceneDelegate: WKUIDelegate {
         webAssemblyPipeHandles[handle] = fd
         return handle
     }
+
+    #if HERDR_EMBEDDED
+    private func webAssemblyTerminal(_ request: WebAssemblyProcessRequest, reply: @escaping (String?) -> Void) {
+        guard let operation = request.operation, (0...3).contains(operation), let value = request.value else {
+            return reply(webAssemblyProcessError(EINVAL))
+        }
+        // Do not let the message name an arbitrary host descriptor.
+        guard let handle = request.fd,
+              let fd = (0...2).contains(handle) ? fileDescriptor(input: String(handle)) : webAssemblyPipeHandles[handle] else {
+            return reply(webAssemblyProcessError(EBADF))
+        }
+        if operation == AShellTTYGetAttributes {
+            var data = Data(count: Int(ASHELL_TERMIOS_SIZE))
+            let result = data.withUnsafeMutableBytes { ashell_terminal_attributes(fd, operation, value, $0.baseAddress, nil) }
+            return reply(result == 0 ? "0 0 \(data.base64EncodedString())" : webAssemblyProcessError(-result))
+        }
+        if operation == AShellTTYSetAttributes {
+            guard let encoded = request.data, encoded.utf8.count <= 60,
+                  let data = Data(base64Encoded: encoded), data.count == ASHELL_TERMIOS_SIZE else {
+                return reply(webAssemblyProcessError(EINVAL))
+            }
+            if value == TCSANOW {
+                var attributes = data
+                let result = attributes.withUnsafeMutableBytes {
+                    ashell_terminal_attributes(fd, operation, value, $0.baseAddress, nil)
+                }
+                return reply(result == 0 ? "0 0" : webAssemblyProcessError(-result))
+            }
+            guard value == TCSADRAIN || value == TCSAFLUSH else { return reply(webAssemblyProcessError(EINVAL)) }
+            // A retired drain can still wait for output, but cannot mutate the
+            // terminal. Reject later drains until it releases its descriptor.
+            guard !webAssemblyTerminalDraining, webAssemblyPipeReply == nil else {
+                return reply(webAssemblyProcessError(EAGAIN))
+            }
+            var current = Data(count: Int(ASHELL_TERMIOS_SIZE))
+            let validation = current.withUnsafeMutableBytes {
+                ashell_terminal_attributes(fd, Int32(AShellTTYGetAttributes), 0, $0.baseAddress, nil)
+            }
+            guard validation == 0 else { return reply(webAssemblyProcessError(-validation)) }
+            let copy = fcntl(fd, F_DUPFD_CLOEXEC, 0)
+            guard copy >= 0 else { return reply(webAssemblyProcessError(errno)) }
+            let generation = webAssemblyProcessGeneration
+            webAssemblyPipeReply = reply
+            webAssemblyTerminalDraining = true
+            DispatchQueue.global(qos: .userInitiated).async {
+                let error = tcdrain(copy) == 0 ? 0 : errno
+                DispatchQueue.main.async {
+                    defer { close(copy) }
+                    self.webAssemblyTerminalDraining = false
+                    guard generation == self.webAssemblyProcessGeneration, let reply = self.webAssemblyPipeReply else { return }
+                    self.webAssemblyPipeReply = nil
+                    guard error == 0 else { return reply(self.webAssemblyProcessError(error)) }
+                    // Teardown and terminal mutation are serialized on main.
+                    var attributes = data
+                    let result = attributes.withUnsafeMutableBytes {
+                        ashell_terminal_set_drained(copy, value, $0.baseAddress)
+                    }
+                    reply(result == 0 ? "0 0" : self.webAssemblyProcessError(-result))
+                }
+            }
+            return
+        }
+        var device: UInt64 = 0
+        let result = ashell_terminal_attributes(fd, operation, value, nil, &device)
+        guard result == 0 else { return reply(webAssemblyProcessError(-result)) }
+        let broker = webAssemblyTerminalBroker ?? ashell_spawn_broker()
+        webAssemblyTerminalBroker = broker
+        broker.foregroundGroupV1(operation, device: device, group: value) { result in
+            reply(result >= 0 ? "0 \(result)" : self.webAssemblyProcessError(-result))
+        }
+    }
+    #endif
 
     private func webAssemblyPipeIO(_ request: WebAssemblyProcessRequest, reply: @escaping (String?) -> Void) {
         guard webAssemblyPipeReply == nil else { return reply(webAssemblyProcessError(EAGAIN)) }
@@ -6750,6 +6864,12 @@ extension SceneDelegate: WKUIDelegate {
             return reply(webAssemblyProcessError(EINVAL))
         }
         switch request.op {
+        case "tty":
+            #if HERDR_EMBEDDED
+            return webAssemblyTerminal(request, reply: reply)
+            #else
+            return reply(webAssemblyProcessError(ENOTSUP))
+            #endif
         case "pipe":
             guard webAssemblyPipeHandles.count <= Self.webAssemblyPipeLimit - 2,
                   webAssemblyNextPipeHandle <= Int32.max - 2 else { return reply(webAssemblyProcessError(EMFILE)) }
