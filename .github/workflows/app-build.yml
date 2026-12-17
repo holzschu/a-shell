@@ -73,6 +73,11 @@ jobs:
           entitlements="$RUNNER_TEMP/simulator-app-entitlements.plist"
           /usr/libexec/PlistBuddy -c 'Add :com.apple.security.application-groups array' \
             -c "Add :com.apple.security.application-groups:0 string $group" "$entitlements"
+          # tmux needs the same shared container in its worker as in the app.
+          for worker in "$app"/Extensions/{ShellWorker,FullShellWorker}[A-Z].appex; do
+            [[ -d "$worker" ]] || continue
+            codesign --force --sign - --entitlements "$entitlements" "$worker"
+          done
           codesign --force --sign - --entitlements "$entitlements" "$app"
           codesign --verify --deep "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/$SCHEME-simulator.zip"

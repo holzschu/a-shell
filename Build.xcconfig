@@ -1,1 +1,5 @@
+// Full and its embedded extensions must share both bundle versions.
+ASHELL_FULL_BUILD = 614
+ASHELL_FULL_VERSION = 2.4.1
+
 #include? "Configuration.xcconfig"

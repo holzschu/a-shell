@@ -231,27 +231,39 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 // The Stock entries require worker dispatch. Restore the base catalog if opt-in failed.
                 addCommandList(Bundle.main.path(forResource: "commandDictionary", ofType: "plist"))
             }
+        }
+        // Pane workers cannot read ~/Library. Full needs host routing even with legacy SSH.
+        if #available(iOS 26.0, *), !ProcessInfo.processInfo.isiOSAppOnMac,
+           ((Bundle.main.object(forInfoDictionaryKey: "ShellWorkerCount") as? NSNumber)?.intValue ?? 0) > 0 {
             // commands that need to access ~/Library:
-            var ashell_host_commands = "wasm wasm3 wasmkit man python python3 python3.13 node npm jsc jsi"
+            var commands = "wasm wasm3 wasmkit man python python3 python3.13 node npm jsc jsi"
             // local commands (defined in AppDelegate) are added to ASHELL_HOST_COMMANDS:
             // pickFolder does not work in Workers
             // history does not work in dash
-            ashell_host_commands += " help credits config call text play view z repeatCommand downloadFile downloadFolder photos ocr hideKeyboard hideToolbar showToolbar deactivate openurl"
+            commands += " help credits config call text play view z repeatCommand downloadFile downloadFolder photos ocr hideKeyboard hideToolbar showToolbar deactivate openurl"
             for browser in __known_browsers {
-                ashell_host_commands += " " + browser
+                commands += " " + browser
             }
             // Add these two as commands so they appear on the command list, even though we treat them internally:
             if (UIDevice.current.model.hasPrefix("iPad")) {
-                ashell_host_commands += " newWindow"
+                commands += " newWindow"
             }
-            ashell_host_commands += " exit"
+            commands += " exit"
             // Called when installing/uninstalling LLVM or texlive distribution:
             if (appVersion != "a-Shell-mini") {
-                ashell_host_commands += " updateCommands"
+                commands += " updateCommands"
             }
-            // not adding herdr to the host commands
-            setenv("ASHELL_HOST_COMMANDS", ashell_host_commands, 1)
-            // for a-Shell (main): add clang-llvm and TeX commands
+            if appVersion == "a-Shell" {
+                commands += " npx"
+                for name in ["llvmDictionary", "texCommandsDictionary", "luatexCommandsDictionary"] {
+                    if let path = Bundle.main.path(forResource: name, ofType: "plist"),
+                       let catalog = NSDictionary(contentsOfFile: path) as? [String: Any] {
+                        commands += " " + catalog.keys.sorted().joined(separator: " ")
+                    }
+                }
+            }
+            // Keep herdr in the worker.
+            setenv("ASHELL_HOST_COMMANDS", commands, 1)
         }
         #endif
         _ = TerminalPrompts.synchronizeSelection()
@@ -346,14 +358,11 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 }
             }
         }
-        // ShellWorkers are only available on a-Shell mini, for iOS 26 and above:
-        if appVersion == "a-Shell-mini" {
-            if #unavailable(iOS 26) {
-                replaceCommand("tmux", "commandUnavailable", true)
-                replaceCommand("tmux-acceptance", "commandUnavailable", true)
-                replaceCommand("tmux-native", "commandUnavailable", true)
-                replaceCommand("nvim", "commandUnavailable", true)
-            }
+        if #unavailable(iOS 26), appVersion == "a-Shell-mini" || appVersion == "a-Shell" {
+            replaceCommand("tmux", "commandUnavailable", true)
+            replaceCommand("tmux-acceptance", "commandUnavailable", true)
+            replaceCommand("tmux-native", "commandUnavailable", true)
+            replaceCommand("nvim", "commandUnavailable", true)
         }
         // for debugging TeX issues / installing a new distribution
         // addCommandList(Bundle.main.path(forResource: "texCommandsDictionary", ofType: "plist"))

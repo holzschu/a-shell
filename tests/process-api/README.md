@@ -62,6 +62,10 @@ Compile `webview-keyboard-eof.c` with the WASI SDK, then run `node tests/process
 
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
+## Native exec from a scene command
+
+Unpack the Perl and XS packages from [a-Shell-commands#108](https://github.com/holzschu/a-Shell-commands/pull/108) together in a fresh directory in Documents. Copy `perl-native-exec.sh` there and run `dash perl-native-exec.sh "$PWD/results"` from that directory in Full or Mini. Use a fresh output directory for each run. The two example scripts exercise XS across fork and a child replacing itself with native echo. The parent also checks the PID and exit status after a child runs native grep for a match, no match and a missing file (0, 1 and 2). The remaining probes run without fork. They check literal arguments, a nonzero exit from grep and refusal of a path outside the packaged command directory.
+
 ## Native exec in an indexed child
 
 Build the guest with the process overlay from a-Shell-commands. Set `WASI_SDK_PATH` as described in its fork profile instructions. Use the Simulator builds of ios_system, WasmKitCommand and shell.framework.
@@ -72,6 +76,10 @@ bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_
     "$IOS_SYSTEM_PRODUCT_DIR" "$BASE" "$CANDIDATE" "$RECEIPTS" \
     --native-exec "$COMMAND_FRAMEWORK" "$GUEST_WASM" "$SHELL_FRAMEWORK"
 ```
+
+The direct case uses a separate host executable so it can export the app's native exec entry point without shadowing the worker's. The guest checks that an unbundled path fails, then runs the bundled echo command with an empty argument and literal shell characters.
+
+The process group case starts the Wasm command through `ios_execv_async`, as the app does. Bash calls `getpgrp()` during startup. The guest checks its initial group and session, forks, then checks the parent PID, group and session from the child. The parent collects its status through `waitpid`.
 
 The pipe case reads the child output through EOF before calling `waitpid`. A retained writer makes this case time out. The interpreter forks through the broker. The child calls `execvp("echo", args)` and the parent waits for that child. The base reports a missing image. The candidate must return zero and write an empty argument followed by the literal text `two words; $HOME` to an inherited pipe. The fixture uses Foundation XPC and loads the worker in the same Simulator process as the host.
 

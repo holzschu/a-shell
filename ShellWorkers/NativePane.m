@@ -146,17 +146,24 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ash
     *run = job->run_indexed;
     return job->indexed_state;
 }
+#endif
 
-// An indexed child can exchange the guest for a command packaged with this
-// worker. Never derive an image name from an arbitrary path or guest APPDIR.
+// Both a scene command and an indexed child can replace the guest with a
+// bundled command. Never trust arbitrary paths or the guest's APPDIR.
 __attribute__((used, visibility("default")))
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory) {
+#ifdef ASHELL_HOST_PANE
+    if (!ios_getContext()) return ESRCH;
+    const char *symbol = "ios_stage_command_exec";
+#else
     const ashell_owned_process_grant *grant;
     ashell_indexed_run run;
     if (!ashell_worker_borrow_indexed(&grant, &run)) return ESRCH;
+    const char *symbol = "ios_stage_registered_worker_exec";
+#endif
     int (*stage)(const char *, char *const [], char *const [], const int *, int) =
-        dlsym(RTLD_DEFAULT, "ios_stage_registered_worker_exec");
+        dlsym(RTLD_DEFAULT, symbol);
     if (!stage) return ENOTSUP;
     if (!path || !*path) return ENOENT;
     NSString *input = [NSString stringWithUTF8String:path];
@@ -174,7 +181,6 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return ENOENT;
     return stage(name.UTF8String, argv, envp, streams, directory);
 }
-#endif
 
 // ios_system owns the Dash entry point and calls this pane-local mirror.
 __attribute__((used, visibility("default"))) int herdr_pane_exchange_foreground_pid(int pid) {

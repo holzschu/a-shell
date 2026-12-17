@@ -9,8 +9,8 @@
       "sha256": "329e8317cf9bee8e138da5d032330a7a1bd2473cf44c9c083cb2f0636abb8b80"
     },
     "ios_system": {
-      "url": "https://github.com/demrom/ios_system/releases/download/ios-system-preview-2c560334ecca/ios_system.xcframework.zip",
-      "sha256": "bac0689c792901cbf410899162c06ab22a950b032adfb5f94b5c3ab6a661e883"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/ios_system-c9599f0.xcframework.zip",
+      "sha256": "c733481f6fed43d2159b82f7ea10bb217afda803ec434d6a5f0b97104e2cb5f3"
     },
     "awk": {
       "url": "https://github.com/demrom/ios_system/releases/download/ios-system-preview-2c560334ecca/awk.xcframework.zip",
@@ -93,8 +93,8 @@
       "sha256": "55168af03e80532df1e555467743add2bf2ebf431d3f32e4273e6570a4954875"
     },
     "TmuxHost": {
-      "url": "https://github.com/demrom/a-shell/releases/download/tmux-3.8-ios/TmuxHost.xcframework.zip",
-      "sha256": "29b1a83a51021085cd6df8654f780b4f0403f2ae62dc0de6abd8cec2f647c087"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/TmuxHost.xcframework.zip",
+      "sha256": "d7d70eacf6facb307b0561f3490734d24f3fa2b1cdc31eca6867d6115bd1f4b7"
     },
     "TmuxNative": {
       "url": "https://github.com/user-attachments/files/36082826/TmuxNative.xcframework.zip",
@@ -237,28 +237,28 @@
       "sha256": "6f9dca82bfdee1be8ad0ec1e52870bee6b3e309ac29f0995a6d5a41003c26d4f"
     },
     "dash": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/dash.xcframework.zip",
-      "sha256": "9a30ac6b3780dd68d2268d10467902214e32333e980c59090faa6099f0d250fc"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash.xcframework.zip",
+      "sha256": "219c1e8a38956c33337cef2d098a8d5c3d3190b65f8f276138e540354ea43d9d"
     },
     "dashA": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/dashA.xcframework.zip",
-      "sha256": "a45eb647bf81caf0fd80dba704326842ce03668c60499488d387dce26cf30ee6"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA.xcframework.zip",
+      "sha256": "1fce2f0e7da9ec4402c804b5d93197e8fcb50efe25d8e60e0e35afb6101aa24a"
     },
     "dashB": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/dashB.xcframework.zip",
-      "sha256": "c0de9fdc7c9cc2386012a1dccdbb112cf4b15243699ffcf49c9dbc6d17163bce"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashB.xcframework.zip",
+      "sha256": "25533d4f7752a420509b3cb4ab01c66e453a25c3dbfc0c07b92d754ae47b3774"
     },
     "dashC": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/dashC.xcframework.zip",
-      "sha256": "553d98fa8c5705754a9cdd2f4d2f5d3cd5d1dc5f765921f5fb0f3422848e09bf"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashC.xcframework.zip",
+      "sha256": "353d346ec2ee737db72649f8ed4d224d2a8aa73f52ddea61fdc75798d7423c1d"
     },
     "dashD": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/dashD.xcframework.zip",
-      "sha256": "7aa457e359b3bb215fdd56df5b689b826863f2e96d72a87a3046a3116f2dd30c"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashD.xcframework.zip",
+      "sha256": "7fc0065bb0c6e830ac40ff021c4b09034376abe02a30caa839d49e6717649ada"
     },
     "dashE": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/dashE.xcframework.zip",
-      "sha256": "9f79675fa3c797257931853ca746337a66f8218157d44736d1c14425030aff3e"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashE.xcframework.zip",
+      "sha256": "a557b33fd88faf0cc1d831619872242b13022b5defe95e50171ff2e8bb34c083"
     },
     "unrar": {
       "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/unrar.xcframework.zip",
@@ -389,20 +389,6 @@
         "harfbuzz": "harfbuzz.xcframework.zip",
         "libpng": "libpng.xcframework.zip",
         "libzmq": "libzmq.xcframework.zip"
-      }
-    },
-    "dash_iOS-xcframeworks": {
-      "url": "https://nightly.link/demrom/dash_iOS/actions/artifacts/12512731116.zip",
-      "sha256": "0254d6362af64379411e9ec6a8d43cf4b5645b5f465a864640e9486cb993098c",
-      "run": "https://github.com/demrom/dash_iOS/actions/runs/39978088018/attempts/1",
-      "revision": "7e2f2618154eaef97b7fa929b46dd289b1a4b3d9",
-      "frameworks": {
-        "dash": "products/dash.xcframework.zip",
-        "dashA": "products/dashA.xcframework.zip",
-        "dashB": "products/dashB.xcframework.zip",
-        "dashC": "products/dashC.xcframework.zip",
-        "dashD": "products/dashD.xcframework.zip",
-        "dashE": "products/dashE.xcframework.zip"
       }
     },
     "a-shell-pico": {
@@ -889,12 +875,12 @@
       }
     },
     "a-shell-WasmKitCommand": {
-      "url": "https://nightly.link/demrom/a-shell/actions/artifacts/15154097308.zip",
-      "sha256": "857e300df9969ddba8524837591643dd8011eb6dca738012578a65843730d3b7",
-      "run": "https://github.com/demrom/a-shell/actions/runs/45895579926/attempts/1",
-      "revision": "5b24ba54955cc2cdcd3360c9dede75c3ba87ad52",
+      "url": "https://nightly.link/holzschu/WasmKitCommand/actions/artifacts/16867591419.zip",
+      "sha256": "f1d42cda3f7b8a618af25cbb3fb58ab7e92c12afe5a04631afeee32d3b60e0c6",
+      "run": "https://github.com/holzschu/WasmKitCommand/actions/runs/49507284514/attempts/1",
+      "revision": "563d99078bfc7d536ca3c70e2edd8a66e2ef6d24",
       "frameworks": {
-        "WasmKitCommand": "WasmKitCommand.xcframework.zip"
+        "WasmKitCommand": null
       }
     },
     "a-shell-cbc-framework": {
@@ -960,6 +946,12 @@
       ]
     },
     "a-Shell": {
+      "Neovim/nvim": [
+        {
+          "artifact": "neovim-runtime",
+          "source": "nvim"
+        }
+      ],
       "Resources/Library/lib": [
         {
           "artifact": "cpython-python-ios",

@@ -241,6 +241,8 @@ static void retire_fixture_pane(void) {
     // A reply on the same connection orders it after releasePane.
     [worker signalPaneV1:NSUUID.UUID signal:0 reply:^(int result) { assert(result == ESRCH); }];
     [service invalidate];
+}
+
 static int command_eof_fixture(void) {
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
     int (*begin)(FILE **, void **) = worker ? dlsym(worker, "ashell_pane_begin_foreground_input") : NULL;
@@ -1016,7 +1018,9 @@ static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
         BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
-        BOOL nativeExec = readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
+        BOOL sceneGroups = argc == 3 && strcmp(argv[2], "indexed-scene-groups") == 0;
+        BOOL direct = argc == 3 && strcmp(argv[2], "scene-direct") == 0;
+        BOOL nativeExec = direct || sceneGroups || readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
@@ -1076,7 +1080,7 @@ int main(int argc, char **argv) {
         bool noTerminal = argc == 3 && strcmp(argv[2], "worker-endpoints-no-tty") == 0;
         bool workerEndpoints = noTerminal || (argc == 3 && strcmp(argv[2], "worker-endpoints") == 0);
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || commandEOF || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -1090,7 +1094,7 @@ int main(int argc, char **argv) {
         NSString *cwd = [home stringByAppendingPathComponent:@"Documents"];
         NSString *marker = [cwd stringByAppendingPathComponent:@"worker-entered"];
         // Do not expose worker entry points to the host's RTLD_DEFAULT lookup.
-        void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
+        void *workerImage = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOW | (hostAOT || direct ? RTLD_LOCAL : RTLD_GLOBAL) | RTLD_FIRST);
         assert(workerImage);
         if (hupMaskTTY || hupMaskRedirected) {
             __typeof__(&ashell_worker_pane_prepare) prepare = dlsym(workerImage, "ashell_worker_pane_prepare");
@@ -1153,6 +1157,21 @@ int main(int argc, char **argv) {
             assert(chdir(cwd.fileSystemRepresentation) == 0);
             assert(setenv("HOME", home.fileSystemRepresentation, 1) == 0);
             initializeEnvironment();
+            if (direct || sceneGroups) {
+                extern int ios_execv_async(const char *, char *const []);
+                ios_switchSession("host-command");
+                ios_setContext("host-command");
+                ios_setStreams(stdin, stdout, stderr);
+                char *args[] = {"wasmkit", "image.wasm", direct ? "direct" : "groups", NULL};
+                int pid = ios_fork();
+                if (pid < 0 || ios_execv_async(args[0], args)) return 46;
+                ios_waitpid(pid);
+                int status = ios_getCommandStatus();
+                if (direct) return status;
+                if (status) { fprintf(stderr, "scene group status=%d\n", status); return 47; }
+                puts("scene process group: PASS");
+                return 0;
+            }
             void *kit = dlopen("@rpath/WasmKitCommand.framework/WasmKitCommand", RTLD_NOW | RTLD_LOCAL);
             if (!kit) { fprintf(stderr, "%s\n", dlerror()); return 23; }
             int (*run)(int, char **, int, const int *, const char *const *, ptrdiff_t, int) =
@@ -1396,6 +1415,7 @@ int main(int argc, char **argv) {
             [initial releaseChild:terminalChild.UUIDString];
             puts("process-pane-close-hangup-ok");
             return 0;
+        }
         if (commandEOF) {
             __block NSString *child;
             __block NSFileHandle *terminal;

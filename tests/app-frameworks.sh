@@ -95,7 +95,7 @@ fork=$(shasum -a 256 "$fixture/fork.zip" | cut -d ' ' -f 1)
 cp "$fixture/fork.zip" "$cache/$fork.zip"
 # A release asset that is itself the resource ZIP, like neovim-runtime.zip.
 mkdir -p "$fixture/runtime-data/nvim/doc"
-printf 'runtime help\n' > "$fixture/runtime-data/nvim/doc/help.txt"
+printf 'runtime help\n*fixture-help* sample topic\n' > "$fixture/runtime-data/nvim/doc/help.txt"
 ditto -c -k --keepParent "$fixture/runtime-data/nvim" "$fixture/neovim-runtime.zip"
 runtime=$(shasum -a 256 "$fixture/neovim-runtime.zip" | cut -d ' ' -f 1)
 cp "$fixture/neovim-runtime.zip" "$cache/$runtime.zip"
@@ -170,7 +170,34 @@ test ! -e "$fixture/Resources_mini/Library/lib/python3.13/.lock"
 test -f "$fixture/Resources_mini/Library/lib/python3.13/keep.pyc"
 test -f "$fixture/Resources/node-fetch/.lock"
 grep -Fqx 'runtime help' "$fixture/Neovim/nvim/doc/help.txt"
+grep -q '^fixture-help[[:space:]]*help.txt' "$fixture/Neovim/nvim/doc/tags"
 prepare
+
+# A linked help directory or output file must not be used to write the index.
+cp "$fixture/manifest.json" "$fixture/regular-runtime.json"
+for link in doc tags; do
+  runtime_root="$fixture/$link/nvim"
+  mkdir -p "$runtime_root/text"
+  cp "$fixture/runtime-data/nvim/doc/help.txt" "$runtime_root/text/"
+  if [[ $link == doc ]]; then
+    ln -s text "$runtime_root/doc"
+  else
+    mkdir "$runtime_root/doc"
+    cp "$runtime_root/text/help.txt" "$runtime_root/doc/"
+    ln -s ../text/help.txt "$runtime_root/doc/tags"
+  fi
+  ditto -c -k --keepParent "$runtime_root" "$fixture/$link.zip"
+  digest=$(shasum -a 256 "$fixture/$link.zip" | cut -d ' ' -f 1)
+  cp "$fixture/$link.zip" "$cache/$digest.zip"
+  jq --arg digest "$digest" '.artifacts.runtime.sha256 = $digest' \
+    "$fixture/regular-runtime.json" > "$fixture/manifest.json"
+  status=0
+  prepare > "$fixture/$link.log" 2>&1 || status=$?
+  [[ $status == 1 ]]
+  grep -Fq 'linked Neovim help path' "$fixture/$link.log"
+  grep -q '^fixture-help[[:space:]]*help.txt' "$fixture/Neovim/nvim/doc/tags"
+done
+cp "$fixture/regular-runtime.json" "$fixture/manifest.json"
 
 test -d "$fixture/Vendor/Second.xcframework"
 printf 'corrupted cache\n' > "$cache/$fork.zip"

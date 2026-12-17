@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
-      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) && ( $# != 9 || ( ${7-} != --command-tty && ${7-} != --command-wasm-eof ) ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
     printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
@@ -19,8 +19,18 @@ build_row() {
     mkdir -p "$out/Frameworks"
     ditto "$product/ios_system.framework" "$out/Frameworks/ios_system.framework"
     local flags=(-target arm64-apple-ios15.0-simulator -fobjc-arc -Wall -Wextra -Werror -Wno-nullability-completeness -Wno-unused-parameter -Wno-error=arc-retain-cycles -I "$headers" -I "$headers/ios_system" -F "$out/Frameworks" -framework ios_system -framework Foundation -framework UIKit)
+    # In the app, the child looks up this entry in its own extension process.
+    # Here the host executable would shadow the worker dylib during child exec.
+    if [[ $mode_arg == --native-exec ]]; then
+        set -- "$@" -Wl,-unexported_symbol,_ashell_worker_stage_native_exec
+    fi
     env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-install_name,@rpath/libPreparedWorker.dylib -Wl,-undefined,dynamic_lookup -dynamiclib -I "$source/ShellWorkers" "$source/ShellWorkers/Worker.m" "$source/ShellWorkers/NativePane.m" -o "$out/Frameworks/libPreparedWorker.dylib"
-    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks "$@" -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m" -o "$out/check"
+    local host=(xcrun --sdk iphonesimulator clang "${flags[@]}" -Wl,-export_dynamic -Wl,-rpath,@executable_path/Frameworks -I "$green/ShellWorkers" "$fixture" "$source/ShellWorkers/HostPane.m" "$source/ShellWorkers/RemotePane.m")
+    env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp "${host[@]}" "$@" -o "$out/check"
+    if [[ $mode_arg == --native-exec && $out == */green ]]; then
+        # The scene must export its own exec entry point, as the real app does.
+        env -i HOME="$HOME" PATH=/usr/bin:/bin:/usr/sbin:/sbin TMPDIR=/private/tmp "${host[@]}" -o "$out/scene"
+    fi
     plutil -create xml1 "$out/commandDictionary.plist"
     plutil -insert broker-admission-fixture -json '["MAIN","broker_admission_fixture","","no"]' "$out/commandDictionary.plist"
     if [[ $mode_arg == --aot-host || $mode_arg == --aot-host-null ]]; then
@@ -41,7 +51,9 @@ run_row() {
     if [[ $mode == null-device && -n ${NULL_GUEST:-} ]]; then
         cp "$NULL_GUEST" "$home/Documents/null-guest.wasm"
     fi
-    if [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+    if [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
+        cp "$indexed_image" "$home/Documents/image.wasm"
+    elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
         cp "$indexed_image" "$home/image.wasm"
     elif [[ $mode == indexed-* || $mode == aot-indexed-* ]]; then
         cp "$indexed_image" "$home/image.wasm"
@@ -56,7 +68,9 @@ run_row() {
             ! cmp -s "$indexed_checkpoint" "$home/valid.asw" || return 1
         fi
     fi
-    xcrun simctl spawn "$sim" "$row/check" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
+    local executable=check
+    if [[ $mode == scene-direct ]]; then executable=scene; fi
+    xcrun simctl spawn "$sim" "$row/$executable" "$home" "$@" > "$row/$mode.log" 2>&1 || status=$?
     printf '%s\n' "$status" > "$row/$mode.status"
     printf '%s/%s=%s\n' "${row##*/}" "$mode" "$status"
     local oracle="$row/$mode.log"
@@ -83,6 +97,8 @@ if [[ ${7-} == --pane-hup-mask ]]; then
     run_row "$proof/red" pane-hup-mask 84 'native command inherited blocked SIGHUP' pane-hup-mask
     run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
     run_row "$proof/green" redirected-hup-mask 84 'native command inherited blocked SIGHUP' redirected-hup-mask
+    exit 0
+fi
 if [[ ${7-} == --command-wasm-eof ]]; then
     command_eof_guest=$9
     for row in red green; do
@@ -179,8 +195,11 @@ if [[ ${7-} == --native-exec ]]; then
         chmod 755 "$proof/$row/bin/echo"
         plutil -insert echo -json '["@rpath/shell.framework/shell","echo_main","n","no"]' "$proof/$row/commandDictionary.plist"
     done
+    plutil -insert wasmkit -json '["@rpath/WasmKitCommand.framework/WasmKitCommand","wasmkit","","file"]' "$proof/green/commandDictionary.plist"
     run_row "$proof/red" indexed-native-exec 24 'guest status=144' indexed-native-exec
     run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
+    run_row "$proof/green" scene-direct 0 ' two words; $HOME' scene-direct
+    run_row "$proof/green" indexed-scene-groups 0 'scene process group: PASS' indexed-scene-groups
     run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0

@@ -1,9 +1,39 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
+#include <string.h>
 int main(int argc, char **argv) {
-    (void)argv;
+    if (argc == 2 && !strcmp(argv[1], "groups")) {
+        pid_t parent = getpid();
+        if (parent <= 0 || getpgrp() != parent || getsid(0) != parent) return 70;
+        int release[2];
+        if (pipe(release)) return 76;
+        pid_t child = fork();
+        if (child < 0) return 71;
+        if (!child) {
+            if (getpid() == parent || getppid() != parent) _exit(72);
+            if (getpgrp() != parent || getsid(0) != parent) _exit(73);
+            close(release[1]);
+            char byte;
+            _exit(read(release[0], &byte, 1) == 1 ? 0 : 77);
+        }
+        // The parent must still see the child in its own process domain.
+        close(release[0]);
+        int shared = getpgid(child) == parent;
+        if (write(release[1], "x", 1) != 1) return 78;
+        close(release[1]);
+        int status;
+        if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return 74;
+        return shared ? WEXITSTATUS(status) : 79;
+    }
     char *args[] = {"alias", "", "two words; $HOME", NULL};
+    if (argc == 2 && !strcmp(argv[1], "direct")) {
+        char *denied[] = {"echo", "unexpected", NULL};
+        execv("/tmp/echo", denied);
+        if (errno != ENOENT) return 75;
+        execvp("echo", args);
+        return 100 + errno;
+    }
     int channel[2];
     if (argc > 1 && pipe(channel) < 0) return 50;
     pid_t pid = fork();
