@@ -4,6 +4,13 @@ test "$#" -eq 1 || exit 64
 directory=$1
 case "$directory" in /*) ;; *) exit 64 ;; esac
 mkdir -p "$directory"
+# A second SSH invocation once left the host unable to start a tmux worker.
+for i in 1 2; do
+    ssh -V 2> "$directory/ssh-$i"
+    grep -q 'OpenSSH_' "$directory/ssh-$i"
+    tmux -V > "$directory/tmux-$i"
+    grep -qx 'tmux 3.8' "$directory/tmux-$i"
+done
 # A short-lived detached client may finish during the initial terminal resize.
 label="short-client-${directory##*/}"
 tmux -L "$label" new-session -d -s short-client 'cat'

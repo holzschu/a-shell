@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+cd "$HOME/Documents"
+mkdir -p bin .pkg
+curl --fail --silent --show-error "${PKG_SERVER}posix-fds.wasm" -o bin/posix-fds.wasm
+chmod 700 bin/posix-fds.wasm
+cat > .pkg/posix-fds <<'REMOVE'
+#!/bin/sh
+rm -f "$HOME/Documents/bin/posix-fds.wasm" "$HOME/Documents/.pkg/posix-fds"
+REMOVE

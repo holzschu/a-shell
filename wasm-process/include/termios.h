@@ -61,6 +61,7 @@ typedef unsigned char cc_t;
 #define TOSTOP 0x00400000u
 #define NOFLSH 0x80000000u
 
+/* Baud rates are the numeric values carried by the wire fields. */
 #define B0 0u
 #define B50 50u
 #define B75 75u
@@ -89,14 +90,30 @@ typedef unsigned char cc_t;
 #define TCSADRAIN 1
 #define TCSAFLUSH 2
 
+#define TCIFLUSH 1
+#define TCOFLUSH 2
+#define TCIOFLUSH 3
+#define TCOOFF 1
+#define TCOON 2
+#define TCIOFF 3
+#define TCION 4
+
 struct termios {
     tcflag_t c_iflag, c_oflag, c_cflag, c_lflag;
     cc_t c_cc[NCCS];
     speed_t c_ispeed, c_ospeed;
 };
 
+speed_t cfgetispeed(const struct termios *);
+speed_t cfgetospeed(const struct termios *);
+int cfsetispeed(struct termios *, speed_t);
+int cfsetospeed(struct termios *, speed_t);
 int tcgetattr(int, struct termios *);
 int tcsetattr(int, int, const struct termios *);
+int tcflush(int, int);
+int tcdrain(int);
+int tcflow(int, int);
+int tcsendbreak(int, int);
 pid_t tcgetpgrp(int);
 int tcsetpgrp(int, pid_t);
 

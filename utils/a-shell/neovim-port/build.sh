@@ -166,6 +166,8 @@ PLIST
   # Existing build caches may still contain backups from an older patch invocation.
   rsync -a --delete --delete-excluded --exclude='*.orig' --exclude='*.rej' \
     "$cache/neovim-0.12.6/runtime/" "$output/nvim/"
+  mkdir -p "$output/nvim/ftplugin"
+  install -m644 "$here/help_ashell.vim" "$output/nvim/ftplugin/"
   # The app bundle is read-only. Build the help index from the shipped docs.
   (cd "$output/nvim" && /usr/bin/vim -Nu NONE -i NONE -n -es -c "helptags ++t doc" -c "qa!")
   install -m644 "$cache/neovim-0.12.6/LICENSE.txt" "$resources/LICENSE.txt"

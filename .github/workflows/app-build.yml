@@ -73,6 +73,11 @@ jobs:
           entitlements="$RUNNER_TEMP/simulator-app-entitlements.plist"
           /usr/libexec/PlistBuddy -c 'Add :com.apple.security.application-groups array' \
             -c "Add :com.apple.security.application-groups:0 string $group" "$entitlements"
+          # tmux needs the same shared container in its worker as in the app.
+          for worker in "$app"/Extensions/{ShellWorker,FullShellWorker}[A-Z].appex; do
+            [[ -d "$worker" ]] || continue
+            codesign --force --sign - --entitlements "$entitlements" "$worker"
+          done
           codesign --force --sign - --entitlements "$entitlements" "$app"
           codesign --verify --deep "$app"
           ditto -c -k --sequesterRsrc --keepParent "$app" "$RUNNER_TEMP/$SCHEME-simulator.zip"
@@ -83,4 +88,90 @@ jobs:
           path: ${{ runner.temp }}/${{ matrix.scheme }}-simulator.zip
           archive: false
           retention-days: 3
+          if-no-files-found: error
+
+  posix-simulator:
+    name: POSIX in Full and Mini
+    needs: build
+    if: always() && !cancelled() && github.event_name == 'pull_request'
+    runs-on: macos-26
+    timeout-minutes: 20
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: a-Shell-simulator.zip
+          skip-decompress: true
+          path: ${{ runner.temp }}/posix-apps
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: a-Shell-mini-simulator.zip
+          skip-decompress: true
+          path: ${{ runner.temp }}/posix-apps
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: demrom/a-Shell-commands
+          ref: e1533a49bbe2d412a7d73e3f8bfa3efb287b1567
+          path: .build/posix-commands
+          sparse-checkout: rust-pkg
+          persist-credentials: false
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          repository: demrom/a-shell
+          ref: 3d2e0c61653966bf7210168dc082f278368f915b
+          path: .build/posix-overlay
+          sparse-checkout: wasm-process
+          persist-credentials: false
+      - name: Build a single local WASI package
+        shell: bash
+        run: |
+          sdk_archive="$RUNNER_TEMP/wasi-sdk.tar.gz"
+          curl --fail --silent --show-error --location --retry 3 --max-time 120 \
+            https://github.com/WebAssembly/wasi-sdk/releases/download/wasi-sdk-34/wasi-sdk-34.0-arm64-macos.tar.gz \
+            -o "$sdk_archive"
+          printf '%s  %s\n' 9c59398106b417f8f14913380fdf0097a8cc0ff4af9eb3ce0065a859e88d49e9 "$sdk_archive" \
+            | shasum -a 256 -c
+          tar -xzf "$sdk_archive" -C "$RUNNER_TEMP"
+          export WASI_SDK_PATH="$RUNNER_TEMP/wasi-sdk-34.0-arm64-macos"
+          export ASHELL_SOURCE="$GITHUB_WORKSPACE/.build/posix-overlay"
+          commands="$GITHUB_WORKSPACE/.build/posix-commands"
+          test "$(git -C "$ASHELL_SOURCE" rev-parse HEAD)" = "$(cat "$commands/rust-pkg/process-overlay-version")"
+          catalog="$RUNNER_TEMP/posix-catalog"
+          fixture=tests/process-api/posix
+          mkdir -p "$catalog/packages" "$RUNNER_TEMP/posix-receipts"
+          bash "$commands/rust-pkg/build-fork.sh" --spawn "$catalog/posix-fds.wasm" "$fixture/fd-launches.c"
+          cp "$fixture/posix-fds.pkg" "$catalog/packages/posix-fds"
+          printf 'posix-fds\n' > "$catalog/list"
+          (cd "$catalog" && shasum -a 256 list packages/posix-fds posix-fds.wasm) \
+            > "$RUNNER_TEMP/posix-receipts/package.sha256"
+          {
+            git -C "$commands" rev-parse HEAD
+            git -C "$ASHELL_SOURCE" rev-parse HEAD
+            cat "$WASI_SDK_PATH/VERSION"
+          } > "$RUNNER_TEMP/posix-receipts/package-inputs"
+      - name: Run stock pkg and wasmkit inside each app
+        timeout-minutes: 15
+        shell: bash
+        run: |
+          apps="$RUNNER_TEMP/posix-apps"
+          status=0
+          for variant in a-Shell a-Shell-mini; do
+            if ! ditto -x -k "$apps/$variant-simulator.zip" "$apps"; then
+              status=1
+              continue
+            fi
+            shasum -a 256 < "$apps/$variant-simulator.zip" > "$RUNNER_TEMP/posix-receipts/$variant.zip.sha256"
+            bash tests/process-api/posix/simulator.sh "$apps/$variant.app" \
+              "$RUNNER_TEMP/posix-catalog" "$RUNNER_TEMP/posix-receipts/$variant" || status=1
+          done
+          exit "$status"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        if: always()
+        with:
+          name: posix-simulator-receipts
+          path: ${{ runner.temp }}/posix-receipts
           if-no-files-found: error

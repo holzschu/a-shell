@@ -362,6 +362,34 @@ def install(root, path, product, owned, owned_file):
         save_ownership(owned_file, sorted(owned))
 
 
+def stage_python_commands(library, directory):
+    # The CPython archives contain the standard library and native modules.
+    # A clean Full install has no user site-packages or command launchers.
+    python = library / "lib/python3.13"
+    site = python / "site-packages"
+    packages = directory / "ipython"
+    subprocess.run(
+        [
+            "uv", "pip", "install", "--no-config", "--python-version", "3.13",
+            "--only-binary", ":all:", "--require-hashes", "--link-mode", "copy",
+            "--target", packages, "-r", ROOT / "ci/ipython.txt",
+        ],
+        check=True,
+    )
+    for wheel in packages.glob("*.dist-info/WHEEL"):
+        if "Root-Is-Purelib: true" not in wheel.read_text().splitlines():
+            raise InputError(f"expected a pure Python wheel: {wheel.parent.name}")
+    # Generated entry points refer to the build machine's interpreter.
+    for item in packages.iterdir():
+        if item.name not in {"bin", "share", ".lock"}:
+            item.rename(site / item.name)
+    unpack_zip(python / "ensurepip/_bundled/pip-24.3.1-py3-none-any.whl", site)
+    commands = library / "bin"
+    commands.mkdir()
+    for name in ("pip", "pip3", "ipython", "ipython3"):
+        shutil.copy2(ROOT / "Resources_mini/Library/bin" / name, commands / name)
+
+
 def stage_resources(
     root, plan, artifacts, get_archive, directory, platform, owned, owned_file
 ):
@@ -399,6 +427,26 @@ def stage_resources(
             if not subtree.is_dir() or not subtree.resolve().is_relative_to(payload):
                 raise InputError(f"resource directory missing from {member}: {subtree}")
             shutil.copytree(subtree, result, dirs_exist_ok=True, symlinks=True)
+        # Older pinned runtime ZIPs predate the help index. The app bundle is read-only.
+        if path == Path("Neovim/nvim"):
+            docs = result / "doc"
+            if docs.is_symlink() or any(p.is_symlink() for p in docs.glob("tags*")):
+                raise InputError("linked Neovim help path")
+            plugin = result / "ftplugin/help_ashell.vim"
+            if plugin.parent.is_symlink() or plugin.is_symlink():
+                raise InputError("linked Neovim plugin path")
+            plugin.parent.mkdir(exist_ok=True)
+            shutil.copyfile(ROOT / "utils/a-shell/neovim-port/help_ashell.vim", plugin)
+            if not (docs / "tags").is_file():
+                subprocess.run(
+                    ["/usr/bin/vim", "-Nu", "NONE", "-i", "NONE", "-n", "-es",
+                     "-c", "helptags ++t doc", "-c", "qa!"],
+                    cwd=result,
+                    check=True,
+                )
+        if path == Path("Resources/Library/lib"):
+            stage_python_commands(library, group)
+            install(root, path.parent / "bin", library / "bin", owned, owned_file)
         if library is not None:
             subprocess.run(
                 ["sh", ROOT / "scripts/clean-python-library.sh", library], check=True

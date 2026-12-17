@@ -8,12 +8,32 @@
 
 /* Begin PBXBuildFile section */
 		01254C24560A350B59662101 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		105B226C1C85E923B7F95BA0 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		E2B09BDA79F6CE802EDDA1A1 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		8972F8B1EFA375E3876A4683 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		D36483A595B22A1AA2252A81 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		3B652BC6B11C3D7B95B0194C /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		819D69CB0C8A66F71DD6D3F3 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		EF892B5B84BE06E9622863E2 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		4B3308216D389577837A456F /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		5403DD1864AA5C12E733045D /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
+		13E7F464187377EA6B6237E4 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		059C086B6EEAB7CA8D2590E6 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		0673335401F0E6294B1D6A65 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
 		084FF2541A50122906582CAC /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		09D5DF2DB0BAEEB73DCFED25 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
 		0E6CB28F2E390FA7BDD5A0AD /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		1277856148B9DF5BCFB73A45 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		893161CC12148809005D565E /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		8FABC0940DFA54D61AE38D8A /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		D3F0F33206153EF88574C6E1 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		133CC423F05A000F8935712D /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		47AD0C366942AB5B98BAE95D /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		4C508F3E2D173544F6280D2F /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		E508F243E85C0C96B6DD1D7D /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		7ECA2EB9549F286FC597AA18 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		8E9AABFE5AEB337B547FDA76 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
+		3EED4A2D20C6FCC97165C2DE /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
 		188B14A9B070A4E709C1A447 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		1C7B8B3BAEF7289AACBD231D /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		210223C3B93B2D495C96B792 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
@@ -1107,6 +1127,10 @@
 		59144CB4855198131ED069B3 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		5A652AAB3F21AD3EEE1DC9B1 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		601A00000000000000000001 /* ShellWorkers/HostPane.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000002 /* ShellWorkers/HostPane.m */; };
+		CD70C920B3DA3D81E3B7D1AA /* ShellWorkers/HostPane.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000002 /* ShellWorkers/HostPane.m */; };
+		601A00000000000000000004 /* ShellWorkers/SceneCommandInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */; };
+		601A00000000000000000005 /* ShellWorkers/SceneCommandInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */; };
+		601A00000000000000000006 /* ShellWorkers/SceneCommandInput.m in Sources */ = {isa = PBXBuildFile; fileRef = 601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */; };
 		60BA73F3EE45C345CD0C593D /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		610000000000000000000002 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610000000000000000000001 /* TerminalTheme.swift */; };
 		610000000000000000000003 /* TerminalTheme.swift in Sources */ = {isa = PBXBuildFile; fileRef = 610000000000000000000001 /* TerminalTheme.swift */; };
@@ -1147,6 +1171,7 @@
 		7407B0C9B5E07D5492D98053 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		755E22C57BB293CDAD64CB41 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		7A025EB47CCEBDAA7E49CB3E /* ShellWorkers/Host.swift in Sources */ = {isa = PBXBuildFile; fileRef = D847238C57D48CADF264887A /* ShellWorkers/Host.swift */; };
+		97D0A580F5BD1EA388796D52 /* ShellWorkers/Host.swift in Sources */ = {isa = PBXBuildFile; fileRef = D847238C57D48CADF264887A /* ShellWorkers/Host.swift */; };
 		8299DBD0E93022AAEACE5F54 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		830BC06085C3439AB6B9CF38 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		87806CB937978E72E1E59179 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
@@ -1155,8 +1180,28 @@
 		92340F9058C04FF08197BBD0 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		92590DF487A4D5B48CEE3C36 /* ios_system.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = 228E13F225C95F2D0065D825 /* ios_system.xcframework */; };
 		948BA9E69DBEE6BFD829414C /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		DE9B61F57E760DB3254AE3D3 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		3DDE14D0A376FF955050D739 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		E790324240D6CEAE787BCA61 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		55B7D2CDB1A80B986C87CD4E /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		E9263E3D00B94A182D13A2B5 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		D74EA5C62A97C09DF35C5E27 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		D1D340692FEE9D01F736A52C /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		273A3C54D17E772E17F1D7A0 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		DBF47ADD74BC67A1CB7547A1 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
+		B5F760546A1E9814EE90B9D3 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		96976D843556F3E024DE3B2F /* ShellWorkerJ.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 93314A863CABFBA3A5626312 /* ShellWorkerJ.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1C0F473B5B02A405758E45F /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		80A0B896C08CA6221A077E3E /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		60408197043207887F122148 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		816EBE19DE8B2B7FB6F55242 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		FBACE6B636DCDAFB4092625B /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		B2EF7CFCBD582AD7145AEC60 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		04C8C248B5CEEE0D65138319 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		42ADC9E2A7DE0D8BFB06FC25 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		7C7B201F9DFD2B646F493FBD /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		FB17DB847A8AC65D8D7992B3 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
+		6554A05B719173BD1602714D /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		A22000000000000000000001 /* rg/rg.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A22000000000000000000002 /* rg/rg.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A22600000000000000000001 /* codex/codex.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = A22600000000000000000002 /* codex/codex.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		A22600000000000000000003 /* Herdr/Herdr.xcframework in Frameworks */ = {isa = PBXBuildFile; fileRef = A22600000000000000000004 /* Herdr/Herdr.xcframework */; };
@@ -1171,30 +1216,62 @@
 		BD336245D81BD967822E8805 /* ShellWorkerF.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = A8EA5B4748F0CC00F65BA1A1 /* ShellWorkerF.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		BD38832A31B54982B7A1DF41 /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		C02100000000000000000001 /* Neovim/Nvim.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C02100000000000000000003 /* Neovim/Nvim.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		34C3C2465F33C9755D0382AE /* Neovim/Nvim.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C02100000000000000000003 /* Neovim/Nvim.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C02100000000000000000002 /* Neovim/NvimCommand.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C02100000000000000000004 /* Neovim/NvimCommand.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		3944F7C094A50FBA62EFFD8F /* Neovim/NvimCommand.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = C02100000000000000000004 /* Neovim/NvimCommand.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		C02100000000000000000006 /* nvim in Resources */ = {isa = PBXBuildFile; fileRef = C02100000000000000000005 /* nvim */; };
+		3F889E71706674C2A02D2EAD /* nvim in Resources */ = {isa = PBXBuildFile; fileRef = C02100000000000000000005 /* nvim */; };
 		C14B2CCCCE38CFD39751A8F3 /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C27C502276A1F0301FBC2CBA /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C3EEB3DED5B57200DA36F34E /* ShellWorkers/NativePane.m in Sources */ = {isa = PBXBuildFile; fileRef = CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */; };
 		C608987E0D35D7D8C92CF091 /* ShellWorkers/RemotePane.m in Sources */ = {isa = PBXBuildFile; fileRef = 11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */; };
+		FBA49EAFB8E97193407D352E /* ShellWorkers/RemotePane.m in Sources */ = {isa = PBXBuildFile; fileRef = 11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */; };
 		C608987E0D35D7D8C92CF092 /* codex/home.m in Sources */ = {isa = PBXBuildFile; fileRef = 11189940A2AF26A6542BDEB0 /* codex/home.m */; };
 		C641E445E2774E1083C01C0A /* Localizable.xcstrings in Resources */ = {isa = PBXBuildFile; fileRef = 6340626F325A4F91A38BF63C /* Localizable.xcstrings */; };
 		CDECC5E5A6CB9CC531134296 /* ShellWorkerE.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 366758A2DEC0386D139D2234 /* ShellWorkerE.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D2F30C91685F9DC284616312 /* ShellWorkerA.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 3BA328FE78F02ED540EFB7DA /* ShellWorkerA.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		95174B924CEF1FEA62B69714 /* FullShellWorkerA.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 594DBE5F58C899771954CBC5 /* FullShellWorkerA.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		2F3C84D2C6217C897C777158 /* FullShellWorkerB.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 66BD911E11563D587352D3BD /* FullShellWorkerB.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F6EBB7465687F738CCA8813C /* FullShellWorkerC.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = E97182A19559804429290906 /* FullShellWorkerC.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		E7D1137BB00617D3D8122FBF /* FullShellWorkerD.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = C94D7175ECD59BC93628C55D /* FullShellWorkerD.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		BC1CB566CD64E95B9557000B /* FullShellWorkerE.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = F2D11856FD7F42871CDCCFB2 /* FullShellWorkerE.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		6B4D45E05F5DD937F04125F2 /* FullShellWorkerF.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 18BFBFAE9DCA7C21F6C2F3D8 /* FullShellWorkerF.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		FB795E02B02270F0CC0D9344 /* FullShellWorkerG.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 7352871DAC48B38D31CACA1C /* FullShellWorkerG.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		9F5FDA367BC4AC4FA44DA3A2 /* FullShellWorkerH.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 5DBBFFADD3FDC5ACAAB8043B /* FullShellWorkerH.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		42EC24317E028B4F91A6E71C /* FullShellWorkerI.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = D748EFC84F12464B0194E4EA /* FullShellWorkerI.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		50277DF0DF9F556AF0BB0161 /* FullShellWorkerJ.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 683DECBA61462E2F1DB7D383 /* FullShellWorkerJ.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		D8F1C3A27B5E4E0C9A61B2F4 /* ExecuteLongCommandIntent.swift in Sources */ = {isa = PBXBuildFile; fileRef = 0D42108A37D6DADFD0F492BE /* ExecuteLongCommandIntent.swift */; };
 		DB9A503B8C8690B9298B35E3 /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		E2CFAA905BF589905A69D32F /* ShellWorkers/Worker.m in Sources */ = {isa = PBXBuildFile; fileRef = BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */; };
 		E357BFCCA00A4DD6EF1D0235 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		E6EE7A32A41968AF7EFAAF71 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 		E70200000000000000000003 /* tmux/build/TmuxNative.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000001 /* tmux/build/TmuxNative.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		DF93CC7F1F516CB9CA25713B /* tmux/build/TmuxNative.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000001 /* tmux/build/TmuxNative.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		E70200000000000000000006 /* tmux/build/TmuxHost.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000004 /* tmux/build/TmuxHost.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		20805A644D85A05CA37877AB /* tmux/build/TmuxHost.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000004 /* tmux/build/TmuxHost.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		E70200000000000000000009 /* tmux/build/TmuxAcceptance.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000007 /* tmux/build/TmuxAcceptance.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		C79893709B2F9C74D27E6663 /* tmux/build/TmuxAcceptance.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = E70200000000000000000007 /* tmux/build/TmuxAcceptance.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		F1632FC1E103CFB4010F7006 /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		F2D20BDE70DB7C92C03509DE /* Worker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 070AE9F6D58955EE5B3B2FB9 /* Worker.swift */; };
 		F4276B2BA7C245A48B6E2821 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		F4276B2BA7C245A48B6E2822 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		F4276B2BA7C245A48B6E2823 /* InteractiveCommandRestoration.swift in Sources */ = {isa = PBXBuildFile; fileRef = F4276B2BA7C245A48B6E2820 /* InteractiveCommandRestoration.swift */; };
 		FD33E045D3FF5D175364CB7C /* ShellWorkerC.appex in Embed Shell Workers */ = {isa = PBXBuildFile; fileRef = 1D81B2E2F18AE7821D05A7AD /* ShellWorkerC.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		731431420000000000000001 /* SSHStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000000 /* SSHStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000101 /* SCPStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000001 /* SCPStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000201 /* SFTPStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000002 /* SFTPStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000301 /* SSHKeygenStock.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 731431400000000000000003 /* SSHKeygenStock.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		731431420000000000000004 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		731431420000000000000005 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		7AEEFABBC30F85BF15B77CC2 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		2369E5D2511474F22A90588B /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		D6E7F2AD88BFD9D5CAC920D8 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		B38F72A6AF305859C4C99296 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		70DDD370DF7449FE58B66D69 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		126EA6AE1CBC3B95BDB25470 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		9D1AEA20F61404E3BDC6E5FD /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		3421B969D523C5501AFA5A0F /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
+		4EF1141903DB185D89412B93 /* sshStockCommands.plist in Resources */ = {isa = PBXBuildFile; fileRef = 731431400000000000000004 /* sshStockCommands.plist */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -1246,6 +1323,76 @@
 			proxyType = 1;
 			remoteGlobalIDString = B80CAEC73DAE28A7664A2FE7;
 			remoteInfo = ShellWorkerA;
+		};
+		7BA93994513AED40E69B08FC /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 913B74736BAD71C385C16281;
+			remoteInfo = FullShellWorkerA;
+		};
+		0BEC77372EBC3A9AE33F1191 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 6C5E4EF40CD6513D2E3E3FD0;
+			remoteInfo = FullShellWorkerB;
+		};
+		AADE1C3FC2574CCDF082A2F4 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = BC7CDF18B89E2DC9FFA18602;
+			remoteInfo = FullShellWorkerC;
+		};
+		D00089298B9FE2AF852109A6 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A16D968578473928260C2465;
+			remoteInfo = FullShellWorkerD;
+		};
+		1FC2A6BAFC173C9932AB96BD /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = D370634779605D4AF4DB93AC;
+			remoteInfo = FullShellWorkerE;
+		};
+		AE9D23C141DBFC82C1C94141 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 9DE0673EFF6FDB597D25E858;
+			remoteInfo = FullShellWorkerF;
+		};
+		52A404F1C4C23DAAF4B0A96A /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 7BA2650B962AF81535061A69;
+			remoteInfo = FullShellWorkerG;
+		};
+		C0DA7C4C15938FD67F40E434 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 20B9E80A289EABE08C7F5374;
+			remoteInfo = FullShellWorkerH;
+		};
+		124BFD52417912E83B88B1BF /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = DE22D9753AE353DC07DF1114;
+			remoteInfo = FullShellWorkerI;
+		};
+		4D658BBCA811B93C4D8DF8A7 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 22984EE222C93DBC00069497 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 725BE90F219740400230E5B0;
+			remoteInfo = FullShellWorkerJ;
 		};
 		22DD73D030B5D6330080E04D /* PBXContainerItemProxy */ = {
 			isa = PBXContainerItemProxy;
@@ -1664,6 +1811,15 @@
 			dstPath = "";
 			dstSubfolderSpec = 10;
 			files = (
+				731431420000000000000301 /* SSHKeygenStock.xcframework in Embed Frameworks */,
+				731431420000000000000201 /* SFTPStock.xcframework in Embed Frameworks */,
+				731431420000000000000101 /* SCPStock.xcframework in Embed Frameworks */,
+				731431420000000000000001 /* SSHStock.xcframework in Embed Frameworks */,
+				20805A644D85A05CA37877AB /* tmux/build/TmuxHost.xcframework in Embed Frameworks */,
+				C79893709B2F9C74D27E6663 /* tmux/build/TmuxAcceptance.xcframework in Embed Frameworks */,
+				DF93CC7F1F516CB9CA25713B /* tmux/build/TmuxNative.xcframework in Embed Frameworks */,
+				34C3C2465F33C9755D0382AE /* Neovim/Nvim.xcframework in Embed Frameworks */,
+				3944F7C094A50FBA62EFFD8F /* Neovim/NvimCommand.xcframework in Embed Frameworks */,
 				AE1100000000000000000001 /* helix/helix.xcframework in Embed Frameworks */,
 				227A540A308519F1007EA879 /* fd.xcframework in Embed Frameworks */,
 				227A540830850D0E007EA879 /* fzf.xcframework in Embed Frameworks */,
@@ -2307,6 +2463,26 @@
 				B20620C6A9ADEC432BF25194 /* ShellWorkerH.appex in Embed Shell Workers */,
 				4E381ABD8DEE9DA436598879 /* ShellWorkerI.appex in Embed Shell Workers */,
 				96976D843556F3E024DE3B2F /* ShellWorkerJ.appex in Embed Shell Workers */,
+			);
+			name = "Embed Shell Workers";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		73D799C6F7AB65ECECF35275 /* Embed Shell Workers */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(EXTENSIONS_FOLDER_PATH)";
+			dstSubfolderSpec = 16;
+			files = (
+				95174B924CEF1FEA62B69714 /* FullShellWorkerA.appex in Embed Shell Workers */,
+				"2F3C84D2C6217C897C777158",
+				"F6EBB7465687F738CCA8813C",
+				"E7D1137BB00617D3D8122FBF",
+				"BC1CB566CD64E95B9557000B",
+				"6B4D45E05F5DD937F04125F2",
+				"FB795E02B02270F0CC0D9344",
+				"9F5FDA367BC4AC4FA44DA3A2",
+				"42EC24317E028B4F91A6E71C",
+				"50277DF0DF9F556AF0BB0161",
 			);
 			name = "Embed Shell Workers";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -3263,9 +3439,20 @@
 		295B641B253C35B85CBD0100 /* ShellWorkerB.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = ShellWorkerB.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		366758A2DEC0386D139D2234 /* ShellWorkerE.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = ShellWorkerE.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		3BA328FE78F02ED540EFB7DA /* ShellWorkerA.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = ShellWorkerA.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		594DBE5F58C899771954CBC5 /* FullShellWorkerA.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerA.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		66BD911E11563D587352D3BD /* FullShellWorkerB.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerB.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		E97182A19559804429290906 /* FullShellWorkerC.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerC.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		C94D7175ECD59BC93628C55D /* FullShellWorkerD.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerD.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F2D11856FD7F42871CDCCFB2 /* FullShellWorkerE.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerE.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		18BFBFAE9DCA7C21F6C2F3D8 /* FullShellWorkerF.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerF.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		7352871DAC48B38D31CACA1C /* FullShellWorkerG.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerG.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		5DBBFFADD3FDC5ACAAB8043B /* FullShellWorkerH.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerH.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		D748EFC84F12464B0194E4EA /* FullShellWorkerI.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerI.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		683DECBA61462E2F1DB7D383 /* FullShellWorkerJ.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = FullShellWorkerJ.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		535000000000000000000001 /* Util/CommandEnvironment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Util/CommandEnvironment.swift; sourceTree = SOURCE_ROOT; };
 		5A7F8536C04A2BAC1834B3E7 /* ShellWorkerH.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.extensionkit-extension"; path = ShellWorkerH.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 		601A00000000000000000002 /* ShellWorkers/HostPane.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/HostPane.m; sourceTree = SOURCE_ROOT; };
+		601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.objc; path = ShellWorkers/SceneCommandInput.m; sourceTree = SOURCE_ROOT; };
 		610000000000000000000001 /* TerminalTheme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TerminalTheme.swift; sourceTree = "<group>"; };
 		610000000000000000000010 /* Themes */ = {isa = PBXFileReference; lastKnownFileType = folder; name = Themes; path = Resources/Themes; sourceTree = SOURCE_ROOT; };
 		619225000000000000000002 /* gitoxide/gitoxide.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; path = gitoxide/gitoxide.xcframework; sourceTree = SOURCE_ROOT; };
@@ -3323,6 +3510,86 @@
 			buildActionMask = 2147483647;
 			files = (
 				1277856148B9DF5BCFB73A45 /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		722E3E12804FA663126E3FF0 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				893161CC12148809005D565E /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		77E803F385D9211FD9810AAE /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8FABC0940DFA54D61AE38D8A /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F17FC3E5DC1A2DD1B5500ED7 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D3F0F33206153EF88574C6E1 /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		19483C965321D47F3EAB3A2B /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				133CC423F05A000F8935712D /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1F31A5FF76D0C8390B56C372 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				47AD0C366942AB5B98BAE95D /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7305F1DF90CDF6994625BFE6 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4C508F3E2D173544F6280D2F /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5D4781558C253D5B2245BE6D /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				E508F243E85C0C96B6DD1D7D /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		150A460F4DD0A9133FA922AA /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7ECA2EB9549F286FC597AA18 /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3EF7C1DA93194CF3E5DF51DF /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				8E9AABFE5AEB337B547FDA76 /* ios_system.xcframework in Frameworks */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		2C16FF4E22EC0D757B134BFD /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3EED4A2D20C6FCC97165C2DE /* ios_system.xcframework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -4619,6 +4886,16 @@
 				BA7967007CF5D5AF7BEE03CE /* ShellWorkers/Worker.m */,
 				CBB6E958A8AF3B33B29AA4A8 /* ShellWorkers/NativePane.m */,
 				3BA328FE78F02ED540EFB7DA /* ShellWorkerA.appex */,
+				594DBE5F58C899771954CBC5 /* FullShellWorkerA.appex */,
+				"66BD911E11563D587352D3BD",
+				"E97182A19559804429290906",
+				"C94D7175ECD59BC93628C55D",
+				"F2D11856FD7F42871CDCCFB2",
+				"18BFBFAE9DCA7C21F6C2F3D8",
+				"7352871DAC48B38D31CACA1C",
+				"5DBBFFADD3FDC5ACAAB8043B",
+				"D748EFC84F12464B0194E4EA",
+				"683DECBA61462E2F1DB7D383",
 				295B641B253C35B85CBD0100 /* ShellWorkerB.appex */,
 				1D81B2E2F18AE7821D05A7AD /* ShellWorkerC.appex */,
 				671E1D67938C7F8A1BF10D84 /* ShellWorkerD.appex */,
@@ -4631,6 +4908,7 @@
 				11189940A2AF26A6542BDEAF /* ShellWorkers/RemotePane.m */,
 				11189940A2AF26A6542BDEB0 /* codex/home.m */,
 				601A00000000000000000002 /* ShellWorkers/HostPane.m */,
+				601A00000000000000000003 /* ShellWorkers/SceneCommandInput.m */,
 				D847238C57D48CADF264887A /* ShellWorkers/Host.swift */,
 				0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */,
 			);
@@ -4723,6 +5001,7 @@
 			isa = PBXNativeTarget;
 			buildConfigurationList = 22984EFE22C93DBF00069497 /* Build configuration list for PBXNativeTarget "a-Shell" */;
 			buildPhases = (
+				73D799C6F7AB65ECECF35275 /* Embed Shell Workers */,
 				22984EE622C93DBC00069497 /* Sources */,
 				22984EE722C93DBC00069497 /* Frameworks */,
 				22984EE822C93DBC00069497 /* Resources */,
@@ -4735,6 +5014,16 @@
 			buildRules = (
 			);
 			dependencies = (
+				4F9A1FC7BD33A17B51F5AD3A /* PBXTargetDependency */,
+				"277F7FF5933FBE5F13EA982C",
+				"751A9DF168D4602E1F3EFBC5",
+				"A4444A26FC0583D24CF45F78",
+				"C83C1EB804DA098C52A7170C",
+				"459254D18EBE764528D54FF3",
+				"8DEA904C79AA7E1455A424DE",
+				"C6A004A972FC15D7E8B39DC4",
+				"5ADD457C200691FD101AE309",
+				"0E9F940564C9C72289F97991",
 				22AD872C246EBFFD00F415DE /* PBXTargetDependency */,
 				22AD872F246EBFFD00F415DE /* PBXTargetDependency */,
 			);
@@ -4910,6 +5199,186 @@
 			productReference = 3BA328FE78F02ED540EFB7DA /* ShellWorkerA.appex */;
 			productType = "com.apple.product-type.extensionkit-extension";
 		};
+		913B74736BAD71C385C16281 /* FullShellWorkerA */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 7DB03A160B2E9C6BC5080CB7 /* Build configuration list for PBXNativeTarget "FullShellWorkerA" */;
+			buildPhases = (
+				722E3E12804FA663126E3FF0 /* Frameworks */,
+				D6DFECA824B1AFAB3FC03972 /* Prepare worker assets */,
+				8BB475E32BFE4D4746A10344 /* Sources */,
+				99ABAFF1982AD73BA4D3E956 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerA;
+			productName = FullShellWorkerA;
+			productReference = 594DBE5F58C899771954CBC5 /* FullShellWorkerA.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		6C5E4EF40CD6513D2E3E3FD0 /* FullShellWorkerB */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A9A15D6CA679471E87D5F727 /* Build configuration list for PBXNativeTarget "FullShellWorkerB" */;
+			buildPhases = (
+				77E803F385D9211FD9810AAE /* Frameworks */,
+				21A98E73C642CB4795EE54AA /* Prepare worker assets */,
+				3B4A8BD4AD351B204F7826DE /* Sources */,
+				98F34FE66F1D3A7547238E91 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerB;
+			productName = FullShellWorkerB;
+			productReference = 66BD911E11563D587352D3BD /* FullShellWorkerB.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		BC7CDF18B89E2DC9FFA18602 /* FullShellWorkerC */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = DCC8F906FE5FBB774AA5B42E /* Build configuration list for PBXNativeTarget "FullShellWorkerC" */;
+			buildPhases = (
+				F17FC3E5DC1A2DD1B5500ED7 /* Frameworks */,
+				9E2FA1AF0FD4167D19F26D30 /* Prepare worker assets */,
+				ECDF02B944B379F4027BDDEC /* Sources */,
+				F745E6870C4C0F70209B6D03 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerC;
+			productName = FullShellWorkerC;
+			productReference = E97182A19559804429290906 /* FullShellWorkerC.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		A16D968578473928260C2465 /* FullShellWorkerD */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 63AF3D3EA8A5D9999E9DDEFC /* Build configuration list for PBXNativeTarget "FullShellWorkerD" */;
+			buildPhases = (
+				19483C965321D47F3EAB3A2B /* Frameworks */,
+				B004E3E07756A5B44D3DD464 /* Prepare worker assets */,
+				47AC74F6CAD89F8E212D11F8 /* Sources */,
+				5339432CDAE13CB0E099F9C4 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerD;
+			productName = FullShellWorkerD;
+			productReference = C94D7175ECD59BC93628C55D /* FullShellWorkerD.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		D370634779605D4AF4DB93AC /* FullShellWorkerE */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F17AAFF4EBE42CC49A87A752 /* Build configuration list for PBXNativeTarget "FullShellWorkerE" */;
+			buildPhases = (
+				1F31A5FF76D0C8390B56C372 /* Frameworks */,
+				A5C56304DE763FF4EA951678 /* Prepare worker assets */,
+				6A4B1D8D49C7BA5A3D7FEDCC /* Sources */,
+				BD6700033BDE580475D0EB37 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerE;
+			productName = FullShellWorkerE;
+			productReference = F2D11856FD7F42871CDCCFB2 /* FullShellWorkerE.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		9DE0673EFF6FDB597D25E858 /* FullShellWorkerF */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F9F924EE9268E7FA9565A411 /* Build configuration list for PBXNativeTarget "FullShellWorkerF" */;
+			buildPhases = (
+				7305F1DF90CDF6994625BFE6 /* Frameworks */,
+				E3527A1D262DB9FB74D1D2DE /* Prepare worker assets */,
+				8595DF459B9F5215A9656F3F /* Sources */,
+				1D94E20A96457CC15427D095 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerF;
+			productName = FullShellWorkerF;
+			productReference = 18BFBFAE9DCA7C21F6C2F3D8 /* FullShellWorkerF.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		7BA2650B962AF81535061A69 /* FullShellWorkerG */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F286455BDFC258FC085EE930 /* Build configuration list for PBXNativeTarget "FullShellWorkerG" */;
+			buildPhases = (
+				5D4781558C253D5B2245BE6D /* Frameworks */,
+				646E6144AF324C3DDCFEAE66 /* Prepare worker assets */,
+				D026FC12E2E79894568FE831 /* Sources */,
+				7D97EB755295BDF596789164 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerG;
+			productName = FullShellWorkerG;
+			productReference = 7352871DAC48B38D31CACA1C /* FullShellWorkerG.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		20B9E80A289EABE08C7F5374 /* FullShellWorkerH */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 48A1165D5628CC4F934AB8AE /* Build configuration list for PBXNativeTarget "FullShellWorkerH" */;
+			buildPhases = (
+				150A460F4DD0A9133FA922AA /* Frameworks */,
+				A7929DA741E2AC5EEB449EF9 /* Prepare worker assets */,
+				9DABE815ED90B696213B743D /* Sources */,
+				338C3C9F975412BF06924617 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerH;
+			productName = FullShellWorkerH;
+			productReference = 5DBBFFADD3FDC5ACAAB8043B /* FullShellWorkerH.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		DE22D9753AE353DC07DF1114 /* FullShellWorkerI */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 5113956D6F05FF6FADA7AF8B /* Build configuration list for PBXNativeTarget "FullShellWorkerI" */;
+			buildPhases = (
+				3EF7C1DA93194CF3E5DF51DF /* Frameworks */,
+				1D4919C1F06E788994E7BD7E /* Prepare worker assets */,
+				83FC7AAC57567CF3EDC4CC03 /* Sources */,
+				25D00161182C19576711923E /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerI;
+			productName = FullShellWorkerI;
+			productReference = D748EFC84F12464B0194E4EA /* FullShellWorkerI.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
+		725BE90F219740400230E5B0 /* FullShellWorkerJ */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 69720282C36E2F41ABC411B1 /* Build configuration list for PBXNativeTarget "FullShellWorkerJ" */;
+			buildPhases = (
+				2C16FF4E22EC0D757B134BFD /* Frameworks */,
+				D69E6BB1E35C6DBE0CDB33BC /* Prepare worker assets */,
+				FA5497785F33DB6AC5D3AA23 /* Sources */,
+				12D8E90C7E21DA59B7B62444 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = FullShellWorkerJ;
+			productName = FullShellWorkerJ;
+			productReference = 683DECBA61462E2F1DB7D383 /* FullShellWorkerJ.appex */;
+			productType = "com.apple.product-type.extensionkit-extension";
+		};
 		BDF38991DBFB316DAA737CDC /* ShellWorkerH */ = {
 			isa = PBXNativeTarget;
 			buildConfigurationList = BFB21F5FBA41F45FB2CB4F2F /* Build configuration list for PBXNativeTarget "ShellWorkerH" */;
@@ -5052,6 +5521,16 @@
 			projectRoot = "";
 			targets = (
 				B80CAEC73DAE28A7664A2FE7 /* ShellWorkerA */,
+				913B74736BAD71C385C16281 /* FullShellWorkerA */,
+				"6C5E4EF40CD6513D2E3E3FD0",
+				"BC7CDF18B89E2DC9FFA18602",
+				"A16D968578473928260C2465",
+				"D370634779605D4AF4DB93AC",
+				"9DE0673EFF6FDB597D25E858",
+				"7BA2650B962AF81535061A69",
+				"20B9E80A289EABE08C7F5374",
+				"DE22D9753AE353DC07DF1114",
+				"725BE90F219740400230E5B0",
 				EE8FF11D18D32F6F9601FA0D /* ShellWorkerB */,
 				F1BC0042128131FA3BB63FE6 /* ShellWorkerC */,
 				B1BF9CA28196AF7D11ED15C1 /* ShellWorkerD */,
@@ -5141,6 +5620,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				731431420000000000000004 /* sshStockCommands.plist in Resources */,
+				3F889E71706674C2A02D2EAD /* nvim in Resources */,
 				C641E445E2774E1083C01C0A /* Localizable.xcstrings in Resources */,
 				227F0FB930868CE400FCC674 /* npm in Resources */,
 				22F0FE7B3A1C4B0D00A1B2C3 /* node-fetch in Resources */,
@@ -5301,6 +5782,86 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		99ABAFF1982AD73BA4D3E956 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				731431420000000000000005 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		98F34FE66F1D3A7547238E91 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7AEEFABBC30F85BF15B77CC2 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F745E6870C4C0F70209B6D03 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				2369E5D2511474F22A90588B /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		5339432CDAE13CB0E099F9C4 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				D6E7F2AD88BFD9D5CAC920D8 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		BD6700033BDE580475D0EB37 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B38F72A6AF305859C4C99296 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		1D94E20A96457CC15427D095 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				70DDD370DF7449FE58B66D69 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		7D97EB755295BDF596789164 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				126EA6AE1CBC3B95BDB25470 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		338C3C9F975412BF06924617 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				9D1AEA20F61404E3BDC6E5FD /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		25D00161182C19576711923E /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				3421B969D523C5501AFA5A0F /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		12D8E90C7E21DA59B7B62444 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				4EF1141903DB185D89412B93 /* sshStockCommands.plist in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 		F87943363674934C30AE6197 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
@@ -5446,6 +6007,196 @@
 			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
 		};
 		B6DFC70EFFFF8DF6433E72CB /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		D6DFECA824B1AFAB3FC03972 /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		21A98E73C642CB4795EE54AA /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		9E2FA1AF0FD4167D19F26D30 /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		B004E3E07756A5B44D3DD464 /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		A5C56304DE763FF4EA951678 /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		E3527A1D262DB9FB74D1D2DE /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		646E6144AF324C3DDCFEAE66 /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		A7929DA741E2AC5EEB449EF9 /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		1D4919C1F06E788994E7BD7E /* Prepare worker assets */ = {
+			isa = PBXShellScriptBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputPaths = (
+				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/Worker.swift",
+			);
+			name = "Prepare worker assets";
+			outputPaths = (
+				"$(TARGET_BUILD_DIR)/$(UNLOCALIZED_RESOURCES_FOLDER_PATH)/commandDictionary.plist",
+				"$(DERIVED_FILE_DIR)/Worker.swift",
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/bash;
+			shellScript = "/bin/bash \"$SRCROOT/ShellWorkers/resources.sh\"\n";
+		};
+		D69E6BB1E35C6DBE0CDB33BC /* Prepare worker assets */ = {
 			isa = PBXShellScriptBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -5614,6 +6365,7 @@
 			files = (
 				D8F1C3A27B5E4E0C9A61B2F4 /* ExecuteLongCommandIntent.swift in Sources */,
 				224A903B2ADD0999006DB9CC /* ExtraCommands.swift in Sources */,
+				601A00000000000000000004 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000002 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000002 /* TerminalTheme.swift in Sources */,
 				620000000000000000000002 /* TerminalPrompt.swift in Sources */,
@@ -5647,7 +6399,11 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				FBA49EAFB8E97193407D352E /* ShellWorkers/RemotePane.m in Sources */,
+				CD70C920B3DA3D81E3B7D1AA /* ShellWorkers/HostPane.m in Sources */,
+				97D0A580F5BD1EA388796D52 /* ShellWorkers/Host.swift in Sources */,
 				22D23118231940B3005B0C12 /* ExtraCommands.swift in Sources */,
+				601A00000000000000000005 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000003 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000004 /* TerminalTheme.swift in Sources */,
 				620000000000000000000004 /* TerminalPrompt.swift in Sources */,
@@ -5687,6 +6443,7 @@
 				601A00000000000000000001 /* ShellWorkers/HostPane.m in Sources */,
 				7A025EB47CCEBDAA7E49CB3E /* ShellWorkers/Host.swift in Sources */,
 				229D2477257931E4004A78AC /* ExtraCommands.swift in Sources */,
+				601A00000000000000000006 /* ShellWorkers/SceneCommandInput.m in Sources */,
 				535000000000000000000004 /* Util/CommandEnvironment.swift in Sources */,
 				610000000000000000000003 /* TerminalTheme.swift in Sources */,
 				620000000000000000000003 /* TerminalPrompt.swift in Sources */,
@@ -5772,6 +6529,106 @@
 				A1C0F473B5B02A405758E45F /* Worker.swift in Sources */,
 				01254C24560A350B59662101 /* ShellWorkers/Worker.m in Sources */,
 				948BA9E69DBEE6BFD829414C /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8BB475E32BFE4D4746A10344 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				80A0B896C08CA6221A077E3E /* Worker.swift in Sources */,
+				105B226C1C85E923B7F95BA0 /* ShellWorkers/Worker.m in Sources */,
+				DE9B61F57E760DB3254AE3D3 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		3B4A8BD4AD351B204F7826DE /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				60408197043207887F122148 /* Worker.swift in Sources */,
+				E2B09BDA79F6CE802EDDA1A1 /* ShellWorkers/Worker.m in Sources */,
+				3DDE14D0A376FF955050D739 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		ECDF02B944B379F4027BDDEC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				816EBE19DE8B2B7FB6F55242 /* Worker.swift in Sources */,
+				8972F8B1EFA375E3876A4683 /* ShellWorkers/Worker.m in Sources */,
+				E790324240D6CEAE787BCA61 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		47AC74F6CAD89F8E212D11F8 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FBACE6B636DCDAFB4092625B /* Worker.swift in Sources */,
+				D36483A595B22A1AA2252A81 /* ShellWorkers/Worker.m in Sources */,
+				55B7D2CDB1A80B986C87CD4E /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		6A4B1D8D49C7BA5A3D7FEDCC /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B2EF7CFCBD582AD7145AEC60 /* Worker.swift in Sources */,
+				3B652BC6B11C3D7B95B0194C /* ShellWorkers/Worker.m in Sources */,
+				E9263E3D00B94A182D13A2B5 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		8595DF459B9F5215A9656F3F /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				04C8C248B5CEEE0D65138319 /* Worker.swift in Sources */,
+				819D69CB0C8A66F71DD6D3F3 /* ShellWorkers/Worker.m in Sources */,
+				D74EA5C62A97C09DF35C5E27 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		D026FC12E2E79894568FE831 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				42ADC9E2A7DE0D8BFB06FC25 /* Worker.swift in Sources */,
+				EF892B5B84BE06E9622863E2 /* ShellWorkers/Worker.m in Sources */,
+				D1D340692FEE9D01F736A52C /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		9DABE815ED90B696213B743D /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				7C7B201F9DFD2B646F493FBD /* Worker.swift in Sources */,
+				4B3308216D389577837A456F /* ShellWorkers/Worker.m in Sources */,
+				273A3C54D17E772E17F1D7A0 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		83FC7AAC57567CF3EDC4CC03 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				FB17DB847A8AC65D8D7992B3 /* Worker.swift in Sources */,
+				5403DD1864AA5C12E733045D /* ShellWorkers/Worker.m in Sources */,
+				DBF47ADD74BC67A1CB7547A1 /* ShellWorkers/NativePane.m in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		FA5497785F33DB6AC5D3AA23 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				6554A05B719173BD1602714D /* Worker.swift in Sources */,
+				13E7F464187377EA6B6237E4 /* ShellWorkers/Worker.m in Sources */,
+				B5F760546A1E9814EE90B9D3 /* ShellWorkers/NativePane.m in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -5884,6 +6741,56 @@
 			isa = PBXTargetDependency;
 			target = B80CAEC73DAE28A7664A2FE7 /* ShellWorkerA */;
 			targetProxy = 22DD73CF30B5C06E0080E04D /* PBXContainerItemProxy */;
+		};
+		4F9A1FC7BD33A17B51F5AD3A /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 913B74736BAD71C385C16281 /* FullShellWorkerA */;
+			targetProxy = 7BA93994513AED40E69B08FC /* PBXContainerItemProxy */;
+		};
+		277F7FF5933FBE5F13EA982C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 6C5E4EF40CD6513D2E3E3FD0 /* FullShellWorkerB */;
+			targetProxy = 0BEC77372EBC3A9AE33F1191 /* PBXContainerItemProxy */;
+		};
+		751A9DF168D4602E1F3EFBC5 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = BC7CDF18B89E2DC9FFA18602 /* FullShellWorkerC */;
+			targetProxy = AADE1C3FC2574CCDF082A2F4 /* PBXContainerItemProxy */;
+		};
+		A4444A26FC0583D24CF45F78 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = A16D968578473928260C2465 /* FullShellWorkerD */;
+			targetProxy = D00089298B9FE2AF852109A6 /* PBXContainerItemProxy */;
+		};
+		C83C1EB804DA098C52A7170C /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = D370634779605D4AF4DB93AC /* FullShellWorkerE */;
+			targetProxy = 1FC2A6BAFC173C9932AB96BD /* PBXContainerItemProxy */;
+		};
+		459254D18EBE764528D54FF3 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 9DE0673EFF6FDB597D25E858 /* FullShellWorkerF */;
+			targetProxy = AE9D23C141DBFC82C1C94141 /* PBXContainerItemProxy */;
+		};
+		8DEA904C79AA7E1455A424DE /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 7BA2650B962AF81535061A69 /* FullShellWorkerG */;
+			targetProxy = 52A404F1C4C23DAAF4B0A96A /* PBXContainerItemProxy */;
+		};
+		C6A004A972FC15D7E8B39DC4 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 20B9E80A289EABE08C7F5374 /* FullShellWorkerH */;
+			targetProxy = C0DA7C4C15938FD67F40E434 /* PBXContainerItemProxy */;
+		};
+		5ADD457C200691FD101AE309 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = DE22D9753AE353DC07DF1114 /* FullShellWorkerI */;
+			targetProxy = 124BFD52417912E83B88B1BF /* PBXContainerItemProxy */;
+		};
+		0E9F940564C9C72289F97991 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 725BE90F219740400230E5B0 /* FullShellWorkerJ */;
+			targetProxy = 4D658BBCA811B93C4D8DF8A7 /* PBXContainerItemProxy */;
 		};
 		A635836C211C3AB5C85C00A7 /* PBXTargetDependency */ = {
 			isa = PBXTargetDependency;
@@ -6326,7 +7233,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = "a-Shell/a-Shell.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 614;
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				DEAD_CODE_STRIPPING = NO;
 				DEVELOPMENT_ASSET_PATHS = "a-Shell/Preview\\ Content";
 				ENABLE_ON_DEMAND_RESOURCES = NO;
@@ -6354,7 +7261,7 @@
 					"$(SDKROOT)/usr/lib/swift",
 					"$(PROJECT_DIR)/Frameworks",
 				);
-				MARKETING_VERSION = 2.4.1;
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
 				OTHER_LDFLAGS = (
 					"-L",
 					Frameworks/,
@@ -6363,6 +7270,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRIP_INSTALLED_PRODUCT = NO;
 				STRIP_STYLE = debugging;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) NVIM_EMBEDDED";
 				SWIFT_INSTALL_OBJC_HEADER = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = "a-Shell/a-Shell-Bridging-Header.h";
 				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
@@ -6379,7 +7287,7 @@
 				CLANG_ENABLE_MODULES = YES;
 				CODE_SIGN_ENTITLEMENTS = "a-Shell/a-Shell.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 614;
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				DEAD_CODE_STRIPPING = NO;
 				DEVELOPMENT_ASSET_PATHS = "a-Shell/Preview\\ Content";
 				ENABLE_ON_DEMAND_RESOURCES = NO;
@@ -6407,7 +7315,7 @@
 					"$(SDKROOT)/usr/lib/swift",
 					"$(PROJECT_DIR)/Frameworks",
 				);
-				MARKETING_VERSION = 2.4.1;
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
 				OTHER_LDFLAGS = (
 					"-L",
 					Frameworks/,
@@ -6416,6 +7324,7 @@
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				STRIP_INSTALLED_PRODUCT = NO;
 				STRIP_STYLE = debugging;
+				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) NVIM_EMBEDDED";
 				SWIFT_INSTALL_OBJC_HEADER = NO;
 				SWIFT_OBJC_BRIDGING_HEADER = "a-Shell/a-Shell-Bridging-Header.h";
 				SWIFT_VERSION = 5.0;
@@ -6560,7 +7469,7 @@
 				CODE_SIGN_ENTITLEMENTS = "a-Shell-Intents/a-Shell-Intents.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 486;
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
@@ -6571,7 +7480,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.17.0;
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.a-Shell-Intents";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6587,7 +7496,7 @@
 				CODE_SIGN_ENTITLEMENTS = "a-Shell-Intents/a-Shell-Intents.entitlements";
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 486;
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				FRAMEWORK_SEARCH_PATHS = (
 					"$(inherited)",
 					"$(PROJECT_DIR)/Frameworks",
@@ -6598,7 +7507,7 @@
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.17.0;
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.a-Shell-Intents";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				PROVISIONING_PROFILE_SPECIFIER = "";
@@ -6613,14 +7522,14 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "a-Shell-IntentsUI/a-Shell-IntentsUI.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 486;
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				INFOPLIST_FILE = "a-Shell-IntentsUI/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.17.0;
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.a-Shell-IntentsUI";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6634,14 +7543,14 @@
 			buildSettings = {
 				CODE_SIGN_ENTITLEMENTS = "a-Shell-IntentsUI/a-Shell-IntentsUI.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 486;
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				INFOPLIST_FILE = "a-Shell-IntentsUI/Info.plist";
 				IPHONEOS_DEPLOYMENT_TARGET = 15.0;
 				LD_RUNPATH_SEARCH_PATHS = (
 					"$(inherited)",
 					"@executable_path/../../Frameworks",
 				);
-				MARKETING_VERSION = 1.17.0;
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.a-Shell-IntentsUI";
 				PRODUCT_NAME = "$(TARGET_NAME)";
 				SKIP_INSTALL = YES;
@@ -6760,6 +7669,146 @@
 			};
 			name = Release;
 		};
+		B87CDD608E6835EC0038C0CC /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerA;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerA";
+				PRODUCT_NAME = FullShellWorkerA;
+			};
+			name = Release;
+		};
+		C24E1431B94D82B15F470DEA /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerB;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerB";
+				PRODUCT_NAME = FullShellWorkerB;
+			};
+			name = Release;
+		};
+		47E3A36AD4E29EC927AEDE1A /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerC;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerC";
+				PRODUCT_NAME = FullShellWorkerC;
+			};
+			name = Release;
+		};
+		54B7B3AE21B7E8200D69A6C5 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerD;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerD";
+				PRODUCT_NAME = FullShellWorkerD;
+			};
+			name = Release;
+		};
+		92EDB74BC8D610162A14A222 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerE;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerE";
+				PRODUCT_NAME = FullShellWorkerE;
+			};
+			name = Release;
+		};
+		F94A323EADB32A13AEA2275C /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerF;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerF";
+				PRODUCT_NAME = FullShellWorkerF;
+			};
+			name = Release;
+		};
+		0ECF454F6ABA22ADF36AE6ED /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerG;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerG";
+				PRODUCT_NAME = FullShellWorkerG;
+			};
+			name = Release;
+		};
+		7D862CCD287E4B7853759439 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerH;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerH";
+				PRODUCT_NAME = FullShellWorkerH;
+			};
+			name = Release;
+		};
+		18AC224712F460F250ABC580 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerI;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerI";
+				PRODUCT_NAME = FullShellWorkerI;
+			};
+			name = Release;
+		};
+		B59C7EB2A57FA6891EC45D0A /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerJ;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerJ";
+				PRODUCT_NAME = FullShellWorkerJ;
+			};
+			name = Release;
+		};
 		CB9596B242B3686F3D58FE8E /* Release */ = {
 			isa = XCBuildConfiguration;
 			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
@@ -6787,6 +7836,146 @@
 				INFOPLIST_KEY_CFBundleDisplayName = ShellWorkerA;
 				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell-mini.ShellWorkerA";
 				PRODUCT_NAME = ShellWorkerA;
+			};
+			name = Debug;
+		};
+		D3B3026F6EA012EF738DE545 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerA;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerA";
+				PRODUCT_NAME = FullShellWorkerA;
+			};
+			name = Debug;
+		};
+		99AC87802F05381BB7EC0D1F /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerB;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerB";
+				PRODUCT_NAME = FullShellWorkerB;
+			};
+			name = Debug;
+		};
+		7058D5D7AE3F2A3DF2BCEB38 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerC;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerC";
+				PRODUCT_NAME = FullShellWorkerC;
+			};
+			name = Debug;
+		};
+		DF88706F5F2683EEC3F26637 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerD;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerD";
+				PRODUCT_NAME = FullShellWorkerD;
+			};
+			name = Debug;
+		};
+		614551A7EB9B665A1F819F39 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerE;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerE";
+				PRODUCT_NAME = FullShellWorkerE;
+			};
+			name = Debug;
+		};
+		63A0BC6B3E9BB94B42BEACD9 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerF;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerF";
+				PRODUCT_NAME = FullShellWorkerF;
+			};
+			name = Debug;
+		};
+		7DA7B68A8615CA422B31C8BE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerG;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerG";
+				PRODUCT_NAME = FullShellWorkerG;
+			};
+			name = Debug;
+		};
+		85B5A762593A500CD2827B8D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerH;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerH";
+				PRODUCT_NAME = FullShellWorkerH;
+			};
+			name = Debug;
+		};
+		6444DFB18002753435FB8DEE /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerI;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerI";
+				PRODUCT_NAME = FullShellWorkerI;
+			};
+			name = Debug;
+		};
+		A7F3E989FAE8D75D50ADBBEA /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = 0893D186728BD261366E4BD1 /* ShellWorkers/Worker.xcconfig */;
+			buildSettings = {
+				ASHELL_WORKER_COMMAND_CATALOG = Resources/commandDictionary.plist;
+				ASHELL_WORKER_HOST_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell";
+				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
+				MARKETING_VERSION = "$(ASHELL_FULL_VERSION)";
+				INFOPLIST_KEY_CFBundleDisplayName = FullShellWorkerJ;
+				PRODUCT_BUNDLE_IDENTIFIER = "$(PRODUCT_BUNDLE_PREFIX:default=AsheKube.app).a-Shell.FullShellWorkerJ";
+				PRODUCT_NAME = FullShellWorkerJ;
 			};
 			name = Debug;
 		};
@@ -6963,6 +8152,96 @@
 			buildConfigurations = (
 				DC87439DFACFBC5E6720ADF1 /* Debug */,
 				BA1F3E3B5D416DFE86D9EE20 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		7DB03A160B2E9C6BC5080CB7 /* Build configuration list for PBXNativeTarget "FullShellWorkerA" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				D3B3026F6EA012EF738DE545 /* Debug */,
+				B87CDD608E6835EC0038C0CC /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A9A15D6CA679471E87D5F727 /* Build configuration list for PBXNativeTarget "FullShellWorkerB" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				99AC87802F05381BB7EC0D1F /* Debug */,
+				C24E1431B94D82B15F470DEA /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		DCC8F906FE5FBB774AA5B42E /* Build configuration list for PBXNativeTarget "FullShellWorkerC" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7058D5D7AE3F2A3DF2BCEB38 /* Debug */,
+				47E3A36AD4E29EC927AEDE1A /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		63AF3D3EA8A5D9999E9DDEFC /* Build configuration list for PBXNativeTarget "FullShellWorkerD" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				DF88706F5F2683EEC3F26637 /* Debug */,
+				54B7B3AE21B7E8200D69A6C5 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F17AAFF4EBE42CC49A87A752 /* Build configuration list for PBXNativeTarget "FullShellWorkerE" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				614551A7EB9B665A1F819F39 /* Debug */,
+				92EDB74BC8D610162A14A222 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F9F924EE9268E7FA9565A411 /* Build configuration list for PBXNativeTarget "FullShellWorkerF" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				63A0BC6B3E9BB94B42BEACD9 /* Debug */,
+				F94A323EADB32A13AEA2275C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F286455BDFC258FC085EE930 /* Build configuration list for PBXNativeTarget "FullShellWorkerG" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				7DA7B68A8615CA422B31C8BE /* Debug */,
+				0ECF454F6ABA22ADF36AE6ED /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		48A1165D5628CC4F934AB8AE /* Build configuration list for PBXNativeTarget "FullShellWorkerH" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				85B5A762593A500CD2827B8D /* Debug */,
+				7D862CCD287E4B7853759439 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		5113956D6F05FF6FADA7AF8B /* Build configuration list for PBXNativeTarget "FullShellWorkerI" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				6444DFB18002753435FB8DEE /* Debug */,
+				18AC224712F460F250ABC580 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		69720282C36E2F41ABC411B1 /* Build configuration list for PBXNativeTarget "FullShellWorkerJ" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A7F3E989FAE8D75D50ADBBEA /* Debug */,
+				B59C7EB2A57FA6891EC45D0A /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

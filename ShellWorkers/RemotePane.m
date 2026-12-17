@@ -4,6 +4,7 @@
 #include "NativePane.h"
 #include "WorkerLog.h"
 #include <errno.h>
+#include <dlfcn.h>
 #include <dirent.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -13,6 +14,8 @@
 #include <limits.h>
 #include <unistd.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <termios.h>
 #include <sys/wait.h>
 
 // The Simulator loads both the host and the worker into one process. Give
@@ -21,11 +24,78 @@
 #include "IndexedForkSender.h"
 #undef BrokerRemoteChild
 
+// A pipeline sibling can have changed ios_currentPid() since this command started.
+static pid_t hostCommandPid(void) {
+    bool (*workerRoot)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
+    if (workerRoot && workerRoot()) return -1;
+    pid_t (*current)(void) = dlsym(RTLD_DEFAULT, "ios_commandPid");
+    return current && ios_getContext() ? current() : -1;
+}
+
+static NSObject<AShellSpawnBrokerWire> *sceneBroker(void);
+
+__attribute__((used, visibility("default"))) int ashell_host_process_control(int operation, int target, int value) {
+    if (operation != AShellProcessUmask && operation != AShellProcessSpawnSignalState &&
+        (operation < AShellProcessGetPID || operation > AShellProcessSetSID)) return -ENOTSUP;
+    id<AShellSpawnBrokerWire> broker = sceneBroker();
+    if (!broker) return -ENOTSUP;
+    __block int result = -EPIPE;
+    [broker processControlV1:operation target:target value:value reply:^(int status) { result = status; }];
+    return result;
+}
+
+// Bind the guest's initial "." and "/" to the same directory, even if a
+// sibling changes cwd between opens. The interpreter owns both descriptors.
+__attribute__((used, visibility("default"))) int ashell_scene_open_indexed_preopens(int *cwd, int *root) {
+    if (!cwd || !root || cwd == root) return EINVAL;
+    if (hostCommandPid() < 0) return ENOTSUP;
+    int directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return errno;
+    int absolute = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (absolute < 0) {
+        int error = errno;
+        close(directory);
+        return error;
+    }
+    *cwd = directory;
+    *root = absolute;
+    return 0;
+}
+
 __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
         const char *const *argv, const char *cwd, const char *const *envp,
         const ashell_process_grant_slot *slots, size_t count, int directory,
         int image, int continuation, void **job, int *pid) {
-    return submit_indexed_fork(ashell_spawn_broker(), argv, cwd, envp, slots, count, directory, image, continuation, job, pid);
+    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), NO, nil, argv, cwd, envp, slots, count, directory, image, continuation, NULL, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_spawn(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, void **job, int *pid) {
+    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), YES, nil, argv, cwd, envp, slots, count, directory, image, -1, NULL, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_spawn_with_setup(
+        const char *const *argv, const char *cwd, const char *const *envp,
+        const ashell_process_grant_slot *slots, size_t count, int directory,
+        int image, const uint32_t setup[6], void **job, int *pid) {
+    if (!setup) {
+        if (job) *job = NULL;
+        if (pid) *pid = 0;
+        return EINVAL;
+    }
+    return submit_indexed_child(sceneBroker() ?: ashell_spawn_broker(), YES, nil, argv, cwd, envp, slots, count, directory, image, -1, setup, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_spawn_stock(
+        const char *path, int cwd, const char *const *argv, const char *const *envp,
+        const int streams[3], void **job, int *pid) {
+    return submit_native_stock(sceneBroker() ?: ashell_spawn_broker(), path, cwd, argv, envp, streams, job, pid);
+}
+
+__attribute__((used, visibility("default"))) int ashell_worker_poll_indexed_fork(void *job, int *status) {
+    return poll_indexed_fork(job, status);
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_reap_indexed_fork(void *job, int *status) {
@@ -63,7 +133,13 @@ static void log_host_library(const char *phase) {
 // Both signal fields are protected by @synchronized(pane).
 @property(nonatomic) NSUInteger pendingTerminations;
 @property(nonatomic) BOOL terminationAcknowledged;
+// Serialize guest RPCs and event state without blocking termination bookkeeping.
+@property(nonatomic, strong, readonly) NSObject *guestJobLock;
+@property(nonatomic) int stopRequested, stoppedPending;
+@property(nonatomic) BOOL guestStopped, continuedPending;
 @property(nonatomic, strong) NSUUID *request;
+// Set only when the host owns the pane's logical terminal; close hangs it up.
+@property(atomic, strong) NSUUID *terminalRequest;
 @property(nonatomic, strong) NSFileHandle *completionReader;
 @property(nonatomic, strong) NSFileHandle *completionWriter;
 @property(nonatomic, strong) NSData *completion;
@@ -71,6 +147,10 @@ static void log_host_library(const char *phase) {
 @property(nonatomic, copy) NSString *probeDirectory;
 @end
 @implementation RemotePane
+- (instancetype)init {
+    if ((self = [super init])) _guestJobLock = [NSObject new];
+    return self;
+}
 - (void)dealloc {
     [_output closeAndReturnError:NULL];
     [_errorOutput closeAndReturnError:NULL];
@@ -85,6 +165,36 @@ static void log_host_library(const char *phase) {
 }
 @end
 
+// Called under the guest job lock. Do not turn the STOP request into an event
+// until the worker reports that the indexed guest has actually parked.
+static int guest_job_control(RemotePane *pane, int signal) {
+    if (pane.executorExit || pane.cancelled) return ESRCH;
+    if (pane.interrupted) return EPIPE;
+    __block int result = EPIPE;
+    __block BOOL parked = NO;
+    [pane.proxy guestJobControlV1:pane.request signal:signal reply:^(int status, BOOL stopped) {
+        result = status;
+        parked = stopped;
+    }];
+    if (result) return result;
+    if (signal == SIGCONT) {
+        // The worker samples the parked state under the same lock as resume.
+        pane.continuedPending |= pane.stopRequested && parked;
+        // An unconsumed STOP is obsolete once this guest is running again.
+        pane.stoppedPending = pane.stopRequested = 0;
+        pane.guestStopped = NO;
+        return 0;
+    }
+    if ((signal == SIGSTOP || signal == SIGTSTP) && !pane.stopRequested) pane.stopRequested = signal;
+    if (pane.stopRequested && parked && !pane.guestStopped) {
+        // A new stop supersedes a continuation the parent hasn't observed.
+        pane.continuedPending = NO;
+        pane.guestStopped = YES;
+        pane.stoppedPending = W_STOPCODE(pane.stopRequested);
+    }
+    return 0;
+}
+
 // Logical IDs never alias a recycled worker PID or an unrelated scope.
 static int reserve_process_id(void) {
     static atomic_int next = 1;
@@ -96,7 +206,8 @@ static int reserve_process_id(void) {
 }
 
 @interface LogicalProcess : NSObject
-@property(nonatomic) int pid, parentPID, group, session;
+@property(nonatomic) int pid, parentPID, group, session, creationMask;
+@property(nonatomic) uint64_t spawnSignalMask, spawnSignalIgnored;
 @property(nonatomic) BOOL admitted;
 @end
 @implementation LogicalProcess
@@ -106,6 +217,8 @@ static int reserve_process_id(void) {
 @property(nonatomic, strong, readonly) NSMapTable<NSNumber *, LogicalProcess *> *processes;
 @property(nonatomic) int terminalSession, foregroundGroup;
 @property(nonatomic, strong) NSNumber *terminalDevice;
+@property(nonatomic, strong) NSSet<NSData *> *terminalStreams;
+@property(nonatomic) struct termios terminalAttributes;
 - (BOOL)hasGroup:(int)group inSession:(int)session;
 @end
 @implementation ProcessDomain
@@ -134,8 +247,10 @@ static int reserve_process_id(void) {
 @end
 
 @interface SpawnBroker : NSObject <AShellSpawnBrokerWire>
+@property(nonatomic) pid_t commandPID;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
 @property(nonatomic, weak) NSXPCConnection *leaseConnection;
+@property(nonatomic, copy) NSString *leaseHome;
 @property(nonatomic, strong) NSUUID *leaseRequest;
 @property(nonatomic, copy) int (^claimLease)(void);
 @property(nonatomic, strong) ProcessDomain *processDomain;
@@ -149,15 +264,95 @@ static int remote_pane_start(const char *, const char *, unsigned, unsigned, con
                              ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *, IndexedPrepare);
 static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
 
+static NSData *terminal_identity(int fd) {
+    struct stat info;
+    if (fd < 0 || fstat(fd, &info) || !(S_ISFIFO(info.st_mode) || S_ISSOCK(info.st_mode))) return nil;
+    uint64_t identity[] = {(uint64_t)info.st_dev, (uint64_t)info.st_ino};
+    return [NSData dataWithBytes:identity length:sizeof(identity)];
+}
+
 @implementation SpawnBroker
+- (int)registerTerminal:(int)host input:(int)input output:(int)output {
+    NSData *channel = terminal_identity(host), *reader = terminal_identity(input), *writer = terminal_identity(output);
+    if (!channel || !reader || !writer) return ENOTTY;
+    [self ensureProcessDomain];
+    ProcessDomain *domain = self.processDomain;
+    if (!domain) return EAGAIN;
+    @synchronized (domain) {
+        if (domain.terminalDevice || domain.terminalStreams) return EBUSY;
+        struct termios attrs = {
+            .c_iflag = ICRNL | IXON, .c_oflag = OPOST | ONLCR, .c_cflag = CS8 | CREAD,
+            .c_lflag = ICANON | ECHO | ISIG | IEXTEN, .c_ispeed = B38400, .c_ospeed = B38400,
+        };
+        memset(attrs.c_cc, _POSIX_VDISABLE, sizeof(attrs.c_cc));
+        attrs.c_cc[VINTR] = 3; attrs.c_cc[VQUIT] = 28; attrs.c_cc[VERASE] = 127;
+        attrs.c_cc[VKILL] = 21; attrs.c_cc[VEOF] = 4; attrs.c_cc[VSUSP] = 26;
+        attrs.c_cc[VSTART] = 17; attrs.c_cc[VSTOP] = 19; attrs.c_cc[VMIN] = 1; attrs.c_cc[VTIME] = 0;
+        domain.terminalAttributes = attrs;
+        domain.terminalStreams = [NSSet setWithArray:@[channel, reader, writer]];
+    }
+    return 0;
+}
+- (void)streamTerminalV1:(NSFileHandle *)descriptor operation:(int)operation value:(int)value attributes:(NSData *)attributes reply:(void (^)(int, NSData *))reply {
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    ProcessDomain *domain = self.processDomain;
+    NSData *identity = descriptor ? terminal_identity(descriptor.fileDescriptor) : nil;
+    NSData *output = [NSData data];
+    int status = -ENOTTY;
+    if (connection && connection == self.leaseConnection && domain && identity) @synchronized (domain) {
+        LogicalProcess *caller = self.process;
+        if (caller.admitted && caller.session == domain.terminalSession && [domain.terminalStreams containsObject:identity]) {
+            switch (operation) {
+                case AShellTTYGetAttributes: {
+                    struct termios attrs = domain.terminalAttributes;
+                    output = [NSData dataWithBytes:&attrs length:sizeof(attrs)];
+                    status = 0;
+                    break;
+                }
+                case AShellTTYSetAttributes: {
+                    struct termios attrs;
+                    if (attributes.length != sizeof(attrs) || (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH)) {
+                        status = -EINVAL;
+                        break;
+                    }
+                    [attributes getBytes:&attrs length:sizeof(attrs)];
+                    // Promoted command input also uses ICANON and VEOF. Keep
+                    // rejecting changes to keys the relay does not interpret.
+                    struct termios current = domain.terminalAttributes;
+                    current.c_cc[VEOF] = attrs.c_cc[VEOF];
+                    if (value != TCSANOW || ((current.c_lflag ^ attrs.c_lflag) & ~(ECHO | ICANON)) ||
+                        current.c_iflag != attrs.c_iflag || current.c_oflag != attrs.c_oflag ||
+                        current.c_cflag != attrs.c_cflag || current.c_ispeed != attrs.c_ispeed ||
+                        current.c_ospeed != attrs.c_ospeed || memcmp(current.c_cc, attrs.c_cc, sizeof(current.c_cc))) {
+                        status = -ENOTSUP;
+                        break;
+                    }
+                    current.c_lflag = attrs.c_lflag;
+                    domain.terminalAttributes = current;
+                    status = 0;
+                    break;
+                }
+                case AShellTTYGetGroup: status = value == 0 ? domain.foregroundGroup : -EINVAL; break;
+                case AShellTTYSetGroup:
+                    if (value <= 0) status = -EINVAL;
+                    else if (![domain hasGroup:value inSession:caller.session]) status = -EPERM;
+                    else { domain.foregroundGroup = value; status = 0; }
+                    break;
+                default: status = -EINVAL; break;
+            }
+        }
+    }
+    reply(status, output);
+}
 - (void)ensureProcessDomain {
     @synchronized (self) {
         if (self.processDomain) return;
-        int pid = reserve_process_id();
+        int pid = self.commandPID ?: reserve_process_id();
         if (!pid) return;
         ProcessDomain *domain = [ProcessDomain new];
         LogicalProcess *root = [LogicalProcess new];
         root.pid = root.group = root.session = pid;
+        root.creationMask = 0022;
         root.admitted = YES;
         domain.terminalSession = domain.foregroundGroup = pid;
         [domain.processes setObject:root forKey:@(pid)];
@@ -165,7 +360,38 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         self.processDomain = domain;
     }
 }
+- (int)waitJobEvent:(int)pid flags:(int)flags {
+    if (pid <= 0 || !(flags & (AShellJobStopped | AShellJobContinued)) ||
+        (flags & ~(AShellJobPeek | AShellJobStopped | AShellJobContinued))) return -EINVAL;
+    RemotePane *pane = nil;
+    @synchronized (self) {
+        for (BrokerChild *child in self.children.objectEnumerator) {
+            if (child.tracked && child.decision == AShellChildCommitted && !child.reaped &&
+                child.process.pid == pid && child.process.parentPID == self.process.pid) {
+                pane = (__bridge RemotePane *)child.job;
+                break;
+            }
+        }
+    }
+    if (!pane) return -ECHILD;
+    @synchronized (pane.guestJobLock) {
+        int error = pane.stopRequested && !pane.guestStopped
+            ? guest_job_control(pane, 0) : 0;
+        if ((flags & AShellJobStopped) && pane.stoppedPending) {
+            int status = pane.stoppedPending;
+            if (!(flags & AShellJobPeek)) pane.stoppedPending = 0;
+            return status;
+        }
+        if ((flags & AShellJobContinued) && pane.continuedPending) {
+            if (!(flags & AShellJobPeek)) pane.continuedPending = NO;
+            return W_STOPCODE(SIGCONT);
+        }
+        if (error && error != ESRCH) return -error;
+    }
+    return 0;
+}
 - (int)processControl:(int)operation target:(int)target value:(int)value {
+    if (operation == AShellProcessWaitJobEvent) return [self waitJobEvent:target flags:value];
     [self ensureProcessDomain];
     ProcessDomain *domain = self.processDomain;
     LogicalProcess *caller = self.process;
@@ -174,6 +400,19 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
         if (!caller.admitted) return -ESRCH;
         if (operation == AShellProcessGetPID) return caller.pid;
         if (operation == AShellProcessGetParentPID) return caller.parentPID;
+        if (operation == AShellProcessUmask) {
+            if (target == 1 && value == 0) return caller.creationMask;
+            if (target != 0) return -EINVAL;
+            int previous = caller.creationMask;
+            caller.creationMask = value & 0777;
+            return previous;
+        }
+        if (operation == AShellProcessSpawnSignalState) {
+            if (value || target < 0 || target >= 8) return -EINVAL;
+            // The guest imports four low-first 16-bit words per signal set.
+            uint64_t bits = target < 4 ? caller.spawnSignalMask : caller.spawnSignalIgnored;
+            return (int)((bits >> (16 * (target % 4))) & UINT16_MAX);
+        }
         if (operation == AShellProcessSetSID) {
             if ([domain hasGroup:caller.pid inSession:caller.session]) return -EPERM;
             caller.session = caller.group = caller.pid;
@@ -204,7 +443,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     LogicalProcess *caller = self.process;
     if (!caller) return -EAGAIN;
     @synchronized (domain) {
-        if (!caller.admitted || caller.session != domain.terminalSession) return -ENOTTY;
+        if (!caller.admitted || caller.session != domain.terminalSession || domain.terminalStreams) return -ENOTTY;
         NSNumber *identity = @(device);
         if (domain.terminalDevice && ![domain.terminalDevice isEqual:identity]) return -ENOTTY;
         if (operation == AShellTTYGetForegroundGroup) {
@@ -305,16 +544,58 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     reply(0, token, output, errors);
 }
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
-    [self prepareChild:request command:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:nil reply:reply];
+    [self prepareChild:request command:command cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:nil setup:NULL reply:reply];
 }
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (arguments.count < 2 || !descriptors || !handles || !image || !continuation) { reply(EINVAL, nil, nil); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
     [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
         [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
-    } reply:reply];
+    } setup:NULL reply:reply];
 }
-- (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+- (void)prepareIndexedSpawnChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    [self prepareIndexedSpawnChild:request arguments:arguments descriptors:descriptors handles:handles image:image
+                             setup:NULL cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate reply:reply];
+}
+- (void)prepareIndexedSpawnChildWithSetupV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image setup:(NSData *)setup cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    uint32_t words[AShellSpawnSetupWords];
+    if (setup.length != sizeof(words)) { reply(EINVAL, nil, nil); return; }
+    [setup getBytes:words length:sizeof(words)];
+    if (words[0] > AShellSpawnNewSession || words[1] > INT_MAX ||
+        (words[0] != AShellSpawnSetGroup && words[1])) { reply(EINVAL, nil, nil); return; }
+    [self prepareIndexedSpawnChild:request arguments:arguments descriptors:descriptors handles:handles image:image
+                             setup:words cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate reply:reply];
+}
+- (void)prepareIndexedSpawnChild:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image setup:(const uint32_t *)setup cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    if (arguments.count < 2 || !descriptors || !handles || !image) { reply(EINVAL, nil, nil); return; }
+    if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedSpawnPaneV1:request arguments:arguments descriptors:descriptors handles:handles image:image cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    } setup:setup reply:reply];
+}
+- (void)prepareNativeSpawnChildV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
+    if (!request || !command.length || !arguments.count || !descriptors || !handles) { reply(EINVAL, nil, nil); return; }
+    if (arguments.count > 256 || env.count > 256) { reply(E2BIG, nil, nil); return; }
+    ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
+    size_t count = 0;
+    int directory = -1;
+    int error = ashell_decode_exact_process_grant(descriptors, handles, slots, &count, &directory);
+    if (error || count != 3 || directory < 0) { reply(error ?: EINVAL, nil, nil); return; }
+    char path[PATH_MAX];
+    if (fcntl(directory, F_GETPATH, path) < 0) { reply(errno, nil, nil); return; }
+    NSString *cwd = [NSString stringWithUTF8String:path];
+    if (!cwd) { reply(EILSEQ, nil, nil); return; }
+    // Bootstrap bookmarks from the host or parent lease. The guest environment
+    // is passed separately and becomes visible only when the command starts.
+    const char *homePath = getenv("HOME");
+    NSString *hostHome = self.leaseHome ?: (homePath ? [NSString stringWithUTF8String:homePath] : nil) ?: NSHomeDirectory();
+    [self prepareChild:request command:command cwd:cwd env:@[[@"HOME=" stringByAppendingString:hostHome]]
+                  cols:80 rows:24 tty:NO separateStderr:NO indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareNativeSpawnPaneV1:request command:command arguments:arguments descriptors:descriptors handles:handles
+                                    cwd:cwdBookmark home:home documents:documents probe:probe env:env reply:adopt];
+    } setup:NULL reply:reply];
+}
+- (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed setup:(const uint32_t *)setup reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (!request || !command.length || !cwd.isAbsolutePath || !cols || !rows) { reply(EINVAL, nil, nil); return; }
     NSString *token = request.UUIDString;
     BrokerChild *child = [BrokerChild new];
@@ -331,18 +612,38 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     ProcessDomain *domain = self.processDomain;
     LogicalProcess *caller = self.process;
     LogicalProcess *process = [LogicalProcess new];
+    int processError = EAGAIN;
     @synchronized (domain) {
         if (caller.admitted) {
-            process.pid = reserve_process_id();
+            // The scene PID comes from ios_system, outside the broker allocator.
+            do { process.pid = reserve_process_id(); }
+            while (process.pid && [domain.processes objectForKey:@(process.pid)]);
             process.parentPID = caller.pid;
             process.group = caller.group;
             process.session = caller.session;
-            if (process.pid) [domain.processes setObject:process forKey:@(process.pid)];
+            process.creationMask = caller.creationMask;
+            process.spawnSignalMask = caller.spawnSignalMask;
+            process.spawnSignalIgnored = caller.spawnSignalIgnored;
+            if (process.pid) {
+                processError = 0;
+                if (setup) {
+                    if (setup[0] == AShellSpawnNewSession) {
+                        process.group = process.session = process.pid;
+                    } else if (setup[0] == AShellSpawnSetGroup) {
+                        int group = (int)setup[1] ?: process.pid;
+                        if (group != process.pid && ![domain hasGroup:group inSession:caller.session]) processError = EPERM;
+                        else process.group = group;
+                    }
+                    process.spawnSignalMask = (uint64_t)setup[2] | ((uint64_t)setup[3] << 32);
+                    process.spawnSignalIgnored = (uint64_t)setup[4] | ((uint64_t)setup[5] << 32);
+                }
+                if (!processError) [domain.processes setObject:process forKey:@(process.pid)];
+            }
         }
     }
-    if (!process.pid) {
-        @synchronized (self) { child.admissionError = EAGAIN; }
-        reply(EAGAIN, nil, nil);
+    if (processError) {
+        @synchronized (self) { child.admissionError = processError; }
+        reply(processError, nil, nil);
         return;
     }
     @synchronized (self) { child.process = process; }
@@ -468,10 +769,20 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
     [self waitChild:child token:token consume:YES reply:^(int result, int status, NSData *usage) { reply(result, status); }];
 }
 - (void)signalChildV1:(NSUUID *)request signal:(int)signal reply:(void (^)(int))reply {
-    if (signal != 0 && signal != SIGTERM) { reply(ENOTSUP); return; }
+    BOOL guestSignal = signal == SIGSTOP || signal == SIGTSTP || signal == SIGCONT;
+    if (signal != 0 && signal != SIGINT && signal != SIGTERM && !guestSignal) { reply(ENOTSUP); return; }
+    if (self.leaseRequest && self.leaseConnection != NSXPCConnection.currentConnection) { reply(ESRCH); return; }
     BrokerChild *child = request ? [self child:request.UUIDString] : nil;
     if (!child.tracked) { reply(ESRCH); return; }
     RemotePane *pane = (__bridge RemotePane *)child.job;
+    if (guestSignal) {
+        int result;
+        @synchronized (pane.guestJobLock) {
+            result = guest_job_control(pane, signal);
+        }
+        reply(result);
+        return;
+    }
     @synchronized (pane) {
         int observed = pane.executorExit;
         if (observed > 0 || observed == AShellExecutorDeathWithoutStatus) { reply(ESRCH); return; }
@@ -485,7 +796,7 @@ static int remote_pane_poll_usage(void *, int *, struct rusage *, int *, int *);
                 pane.pendingTerminations--;
             }
         }
-        reply(result);
+        reply(result == AShellPaneSignalQueued ? 0 : result);
     };
     id<AShellPaneWire> proxy = [pane.connection remoteObjectProxyWithErrorHandler:^(NSError *error) {
         finish(EPIPE);
@@ -643,17 +954,26 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             // ExtensionFoundation and Cocoa error numbers are not POSIX errno.
             // In particular, framework code 1 must not masquerade as EPERM.
             error = failure ? ([failure.domain isEqualToString:NSPOSIXErrorDomain] ? (int)failure.code : EIO) : 0;
+            // Pane callers expect ENOSPC. Indexed children need a retryable
+            // process-limit error, without masking real storage failures.
+            if (indexed && error == ENOSPC && [failure.userInfo[@"AShellWorkerCapacityExceeded"] boolValue])
+                error = EAGAIN;
             if (failure) os_log_error(ashell_worker_log(), "Shell extension launch failed: %{public}@", failure);
             dispatch_semaphore_signal(ready);
         });
         dispatch_semaphore_wait(ready, DISPATCH_TIME_FOREVER);
         if (error) return error;
         __weak RemotePane *weak = pane;
+        bool interactiveRoot = !request && options->tty && !options->separate_stderr && ashell_pane_secret_input_fd(options) < 0;
+        NSUUID *interactiveRequest = interactiveRoot ? NSUUID.UUID : nil;
         NSXPCConnection *connection = pane.connection;
+        __weak SpawnBroker *terminalOwner = interactiveRoot ? (SpawnBroker *)connection.exportedObject : nil;
         __weak NSXPCConnection *peer = connection;
         void (^controlLost)(void) = ^{
             RemotePane *lost = weak;
             lost.interrupted = YES;
+            ProcessDomain *terminalDomain = terminalOwner.processDomain;
+            if (terminalDomain) @synchronized (terminalDomain) { terminalDomain.terminalStreams = nil; }
             // Start retirement so the observer resolves even if the peer stays alive.
             if (lost.request) ashell_extension_disconnect(lost.connection);
         };
@@ -666,6 +986,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         if (request) {
             SpawnBroker *lease = (SpawnBroker *)connection.exportedObject;
             lease.leaseConnection = connection;
+            lease.leaseHome = home;
             lease.leaseRequest = request;
             lease.claimLease = claim;
             lease.processDomain = domain;
@@ -700,6 +1021,26 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, pane.probeDirectory, env, adopt);
         } else if (request) {
             [pane.proxy preparePaneV1:request command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:adopt];
+        } else if (interactiveRoot) {
+            [pane.proxy prepareInteractivePaneV1:interactiveRequest command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows stockSSH:ashell_stock_ssh_enabled() reply:adopt];
+            if (!error && (workerPID <= 0 || connection.processIdentifier != workerPID || ![terminalOwner isKindOfClass:SpawnBroker.class])) error = EPROTO;
+            if (!error) {
+                terminalOwner.leaseConnection = connection;
+                terminalOwner.leaseRequest = interactiveRequest;
+                error = EPIPE;
+                __block BOOL logicalTerminal = NO;
+                [pane.proxy copyLogicalTerminalV1:interactiveRequest reply:^(int status, NSFileHandle *input, NSFileHandle *output) {
+                    if (status == ENOTTY) error = 0; // Preserve kernel tty fallback.
+                    else if (status) error = status;
+                    else if (input && output) logicalTerminal = !(error = [terminalOwner registerTerminal:fd input:input.fileDescriptor output:output.fileDescriptor]);
+                    else error = EPROTO;
+                }];
+                if (!error) {
+                    error = EPIPE;
+                    [pane.proxy commitInteractivePaneV1:interactiveRequest reply:^(int status) { error = status; }];
+                }
+                if (!error && logicalTerminal) pane.terminalRequest = interactiveRequest;
+            }
         } else {
             [pane.proxy spawn:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate secretInput:secretInput stockSSH:ashell_stock_ssh_enabled() reply:adopt];
         }
@@ -858,11 +1199,32 @@ int ashell_pane_interrupt(void *job) {
     [pane.proxy interrupt:^(int error) { result = error; }];
     return result;
 }
+// A logical terminal has no kernel tty to raise SIGHUP when its pane closes.
+// Deliver it before the worker is retired and give the command a short window
+// to clean up; the wait ends early when the pane's output hangs up.
+static void hangup_logical_terminal(RemotePane *pane) {
+    NSUUID *request = pane.terminalRequest;
+    if (!request || pane.executorExit) return;
+    __block int result = EPIPE;
+    [pane.proxy signalPaneV1:request signal:SIGHUP reply:^(int status) { result = status; }];
+    if (result || !pane.output) return;
+    struct pollfd stream = {.fd = pane.output.fileDescriptor, .events = 0};
+    struct timespec now, deadline;
+    clock_gettime(CLOCK_MONOTONIC, &deadline);
+    deadline.tv_nsec += 250 * 1000 * 1000;
+    if (deadline.tv_nsec >= 1000000000) { deadline.tv_sec++; deadline.tv_nsec -= 1000000000; }
+    for (;;) {
+        clock_gettime(CLOCK_MONOTONIC, &now);
+        long remaining = (deadline.tv_sec - now.tv_sec) * 1000 + (deadline.tv_nsec - now.tv_nsec) / 1000000;
+        if (remaining <= 0 || poll(&stream, 1, (int)remaining) != -1 || errno != EINTR) break;
+    }
+}
 int ashell_pane_cancel(void *job) {
     RemotePane *pane = (__bridge RemotePane *)job;
     if (!pane) return EINVAL;
     pane.cancelled = YES;
     pane.interrupted = YES;
+    hangup_logical_terminal(pane);
     [pane.proxy terminate:^{}];
     ashell_extension_disconnect(pane.connection);
     return 0;
@@ -870,9 +1232,25 @@ int ashell_pane_cancel(void *job) {
 void ashell_pane_release(void *job) {
     if (!job) return;
     RemotePane *pane = (__bridge_transfer RemotePane *)job;
+    if (!pane.cancelled) hangup_logical_terminal(pane);
     [pane.proxy releasePane];
     [pane.proxy terminate:^{}];
     ashell_extension_disconnect(pane.connection);
 }
 
 NSObject<AShellSpawnBrokerWire> *ashell_spawn_broker(void) { return [SpawnBroker new]; }
+
+// ios_system runs a command on its own thread. Its queries and forks must use
+// one process domain so the child inherits the group Bash saw at startup.
+static NSObject<AShellSpawnBrokerWire> *sceneBroker(void) {
+    pid_t pid = hostCommandPid();
+    if (pid <= 0) return nil;
+    NSMutableDictionary *thread = NSThread.currentThread.threadDictionary;
+    SpawnBroker *broker = thread[@"AShellSceneBroker"];
+    if (broker.commandPID != pid) {
+        broker = [SpawnBroker new];
+        broker.commandPID = pid;
+        thread[@"AShellSceneBroker"] = broker;
+    }
+    return broker;
+}

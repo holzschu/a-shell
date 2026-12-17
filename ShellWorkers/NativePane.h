@@ -1,6 +1,7 @@
 #ifndef ASHELL_NATIVE_PANE_H
 #define ASHELL_NATIVE_PANE_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <sys/resource.h>
@@ -18,6 +19,7 @@ enum { AShellTTYGetAttributes, AShellTTYSetAttributes, AShellTTYGetGroup, AShell
 // Takes a resolved native descriptor. Group operations return a device identity,
 // not a Darwin process group. Errors are negative Darwin errno values.
 int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device);
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output);
 // Set attributes without waiting for output. The caller must have completed
 // tcdrain for a delayed action and checked that its guest is still current.
 int ashell_terminal_set_drained(int fd, int action, void *attributes);
@@ -78,8 +80,13 @@ typedef int (*ashell_indexed_run)(int, char **, void *, const ashell_process_des
 int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd, unsigned cols,
     unsigned rows, const char *const *envp, const ashell_process_grant_slot *slots, size_t count,
     int working_directory, void *state, void (*release_state)(void *), ashell_indexed_run run,
-    ashell_pane_options *options, int *fd_out, void **job_out);
+    bool wasi, ashell_pane_options *options, int *fd_out, void **job_out);
+int ashell_worker_poll_guest_signals(int target, int interest);
+bool ashell_worker_queue_guest_signal(void *job, int signal);
 void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run);
+int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
+                                    const int streams[3], int directory);
+
 
 // Commit is idempotent for a prepared job, including after it exits.
 int ashell_worker_pane_commit(void *job);
@@ -112,6 +119,8 @@ int ashell_pane_close_stdin(void *job);
 int ashell_pane_cancel(void *job);
 // Interrupt a cooked foreground command; ENOTSUP means forward ETX to the TUI/editor.
 int ashell_pane_interrupt(void *job);
+// Send SIGHUP to the logical terminal's foreground command, or its root command.
+int ashell_pane_hangup(void *job);
 
 // Release the host connection and worker process, then drop the caller reference.
 // The worker-local adapter retains live runners and their streams through cleanup.

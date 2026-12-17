@@ -224,6 +224,8 @@
 		<string>UIInterfaceOrientationLandscapeLeft</string>
 		<string>UIInterfaceOrientationLandscapeRight</string>
 	</array>
+	<key>ShellWorkerCount</key>
+	<integer>10</integer>
 	<key>UISupportsDocumentBrowser</key>
 	<true/>
 	<key>iOS_system_log_subsystem</key>

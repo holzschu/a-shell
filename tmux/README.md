@@ -1,4 +1,4 @@
-# tmux for a-Shell mini
+# tmux for a-Shell and a-Shell mini
 
 The native port keeps tmux 3.8's server, command parser, layouts, renderer and session state. Server and client engines run in isolated shell worker extensions. Pane commands use the nested worker broker and ios_system logical terminals. Resize messages carry logical terminal dimensions, so the bundled client and server use an iOS protocol variant. No kernel PTY or forked child is simulated.
 
@@ -30,11 +30,24 @@ done
 
 The host framework carries its compiled terminal description. The default pane terminal is `screen.xterm-256color`, which the bundled Vim recognizes without additional flags. Socket pane output translates bare LF to CRLF before tmux parses it, retaining existing CRLF across read chunks and preserving redirected data.
 
+## Testing Full with rebuilt frameworks
+
+Full and Mini use the same framework versions in [xcfs/frameworks.json](../xcfs/frameworks.json). To build from a clean checkout, follow the [app build instructions](../ci/app-build.md). For example, to test both apps on the Simulator, run these commands from the repository root.
+
+```sh
+uv run ci/build-app.py build a-Shell simulator
+uv run ci/build-app.py build a-Shell-mini simulator
+```
+
+The [framework kit](https://github.com/demrom/a-shell/releases/tag/full-workers-bff0687c7fe8) lists all nine checksums. The manifest uses builds from [Dash #17](https://github.com/holzschu/dash_iOS/pull/17), [ios_system #238](https://github.com/holzschu/ios_system/pull/238), [TmuxHost #1287](https://github.com/holzschu/a-shell/pull/1287) and [WasmKitCommand #19](https://github.com/holzschu/WasmKitCommand/pull/19). The WasmKitCommand archive comes from upstream CI and expires on March 15, 2027. Dash passes pane commands to ios_system, which forwards Python launchers to the app. TmuxHost and ios_system keep the environment of each pipeline stage separate. WasmKitCommand includes the directory lookup that the packaged `nnn` uses to open the current directory and read terminfo.
+
+On iOS 26 or later, start `tmux`, open `nvim`, run `:help vim.api`, quit with `:qa` and run `pip --version` in the same pane. The help buffer should open from the bundled runtime and pip should print its version. For a signed Full build, provision `FullShellWorkerA` through `FullShellWorkerJ` with the app's shared group.
+
 ## Use and verification
 
 Run `tmux new -s t`. Split with `C-b %` and `C-b "`, detach with `C-b d`, and return with `tmux attach -t t`. The app retains the server independently of each client invocation. Start new servers from an app terminal; a command running inside a worker can attach to an existing server.
 
-`phone-check.sh` invokes the public `tmux` command through ios_system sessions. The mini app embeds and registers the acceptance command, which checks three panes, exact command/pipeline output, ordinary Vim with arrow keys and indexed colors, resize, detach/reattach, interruption and shutdown. It then repeats file/pipe/substitution/error cases 20 times. The `/dev/fd` glob is a diagnostic and is not an independent OS descriptor count.
+`phone-check.sh` invokes the public `tmux` command through ios_system sessions. Both apps embed and register the acceptance command, which checks three panes, exact command/pipeline output, ordinary Vim with arrow keys and indexed colors, resize, detach/reattach, interruption and shutdown. It then repeats file/pipe/substitution/error cases 20 times. The `/dev/fd` glob is a diagnostic and is not an independent OS descriptor count.
 
 ```sh
 dash /absolute/path/to/phone-check.sh "$HOME/Documents/tmux-qualification-UNIQUE"
@@ -58,7 +71,7 @@ With `set -g mouse on`, a one-finger vertical swipe sends wheel input, also when
 
 Each active server, client and pane consumes a worker slot. Other commands share that capacity. App or iOS termination loses sessions. Background jobs (`run-shell`, `if-shell`, `#(...)`), `pipe-pane`, popups, copy piping, daemonization, `-D`, `-CC`, kernel process introspection and arbitrary POSIX process/signals are unsupported. Some report errors; popup and copy-pipe operations can return without starting a job. Pane shells must already be registered in the app; this does not execute downloaded native binaries.
 
-Keep `wasm`, `wasm3` and `wasmkit` in `ASHELL_HOST_COMMANDS` to run modules and their shell wrappers in the app. This also routes small modules to the app. The worker catalogue maps `wasm` to WasmKit, so the host must preserve that interpreter for pane input and output.
+With `wasm`, `wasm3` and `wasmkit` in `ASHELL_HOST_COMMANDS`, ios_system keeps regular module files smaller than 10 MiB in the worker. It forwards larger files, files of exactly 10 MiB and commands whose module size it cannot determine to the app. The worker catalogue maps `wasm` to WasmKit, so the host preserves that interpreter for pane input and output.
 
 With the matching ios_system, a registered native command listed in `ASHELL_WORKER_COMMANDS` runs in a separate worker when Dash launches it in a tmux pane. Host routing takes precedence for commands on both lists. A separate worker consumes another slot and has the same memory limit. If admission fails or the connection is lost, the shell reports the command name and status 125. The connection error alone cannot identify the cause of termination.
 
