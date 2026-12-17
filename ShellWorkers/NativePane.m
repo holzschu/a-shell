@@ -155,6 +155,15 @@ void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ash
     return job->indexed_state;
 }
 
+// Only the registered root that borrowed this grant can finish the handoff.
+// Older runtimes keep borrowing until exit, when the normal cleanup runs.
+__attribute__((used, visibility("default")))
+void ashell_worker_finish_indexed_grant(void *state) {
+    pane_job *job = registered_indexed_pane();
+    if (!job || !job->indexed_wasi || job->indexed_state != state) return;
+    ashell_close_process_grant(&job->indexed_grant);
+}
+
 int ashell_worker_poll_guest_signals(int target, int interest) {
     if (target || interest < 0 || interest > 3) return -EINVAL;
     pane_job *job = registered_indexed_pane();

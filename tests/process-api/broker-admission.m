@@ -1563,10 +1563,11 @@ static BOOL check_terminal_echo(int fd) {
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        BOOL pipeEOF = argc == 3 && strcmp(argv[2], "indexed-pipe-eof") == 0;
         BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
         BOOL sceneGroups = argc == 3 && strcmp(argv[2], "indexed-scene-groups") == 0;
         BOOL direct = argc == 3 && strcmp(argv[2], "scene-direct") == 0;
-        BOOL nativeExec = direct || sceneGroups || readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
+        BOOL nativeExec = direct || sceneGroups || pipeEOF || readToEOF || (argc == 3 && strcmp(argv[2], "indexed-native-exec") == 0);
         BOOL hostNull = argc == 3 && strcmp(argv[2], "aot-host-null") == 0;
         BOOL hostAOT = hostNull || (argc == 3 && strcmp(argv[2], "aot-host") == 0);
         BOOL losePID = argc == 3 && strcmp(argv[2], "indexed-sender-pid") == 0;
@@ -1755,7 +1756,8 @@ int main(int argc, char **argv) {
             assert(image >= 0 && directory >= 0 && input >= 0 && pipe(output) == 0);
             const int records[] = {input, 0, 0, output[1], 1, 0, STDERR_FILENO, 2, 0};
             const char *labels[] = {NULL, NULL, NULL};
-            char *guest[] = {"wasmkit", "image.wasm", readToEOF ? "pipe" : NULL, NULL};
+            char *mode = pipeEOF ? "pipe-eof" : (readToEOF ? "pipe" : NULL);
+            char *guest[] = {"wasmkit", "image.wasm", mode, NULL};
             char **args = guest;
             const int *entries = records;
             const char *const *names = labels;
@@ -1767,7 +1769,7 @@ int main(int argc, char **argv) {
                 thread_stdin = stdin;
                 thread_stdout = stdout;
                 thread_stderr = stderr;
-                status = run(readToEOF ? 3 : 2, args, image, entries, names, 3, directory);
+                status = run(mode ? 3 : 2, args, image, entries, names, 3, directory);
                 dispatch_semaphore_signal(finished);
             }];
             dispatch_semaphore_wait(finished, DISPATCH_TIME_FOREVER);
@@ -1776,6 +1778,11 @@ int main(int argc, char **argv) {
             close(directory);
             close(image);
             if (status) { fprintf(stderr, "guest status=%d\n", status); return 24; }
+            if (pipeEOF) {
+                close(output[0]);
+                puts("indexed pipe EOF: PASS");
+                return 0;
+            }
             char bytes[40] = {0};
             assert(fcntl(output[0], F_SETFL, O_NONBLOCK) == 0);
             int n = (int)read(output[0], bytes, sizeof(bytes));

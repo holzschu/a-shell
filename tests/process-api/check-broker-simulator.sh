@@ -56,7 +56,7 @@ run_row() {
         printf F > "$home/Documents/two words; \$HOME"
     elif [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
         cp "$indexed_image" "$home/Documents/image.wasm"
-    elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+    elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe || $mode == indexed-pipe-eof ]]; then
         cp "$indexed_image" "$home/image.wasm"
     elif [[ $mode == indexed-spawn || $mode == spawn-setup || $mode == directed-signals ]]; then
         cp "$indexed_image" "$home/image.wasm"
@@ -247,6 +247,7 @@ if [[ ${7-} == --native-exec ]]; then
     run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
     run_row "$proof/green" scene-direct 0 ' two words; $HOME' scene-direct
     run_row "$proof/green" indexed-scene-groups 0 'scene process group: PASS' indexed-scene-groups
+    run_row "$proof/green" indexed-pipe-eof 0 'indexed pipe EOF: PASS' indexed-pipe-eof
     run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0

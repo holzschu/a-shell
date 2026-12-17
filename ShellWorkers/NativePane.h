@@ -72,7 +72,8 @@ int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned co
                                unsigned rows, const char *const *envp, ashell_pane_options *options,
                                int *fd_out, void **job_out);
 // Indexed admission adopts the decoded state only on success. The worker
-// borrows it and the grant from the parked pane until the typed root exits.
+// borrows the state until exit. A guest that installs its own descriptor
+// copies can release the original grant before executing guest code.
 typedef struct ashell_process_grant_slot ashell_process_grant_slot;
 typedef struct ashell_owned_process_grant ashell_owned_process_grant;
 typedef int (*ashell_indexed_run)(int, char **, void *, const ashell_process_descriptor *,
