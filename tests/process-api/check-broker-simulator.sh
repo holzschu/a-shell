@@ -1,8 +1,8 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
-      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
+      ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null ) ) && ( $# != 9 || ( ${7-} != --command-tty && ${7-} != --command-wasm-eof ) ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
       ( $# != 11 || ${7-} != --indexed-pause ) ]]; then
     printf 'Usage: %s SIMULATOR_UUID IOS_SYSTEM_HEADERS PRODUCT_DIR RED_SOURCE GREEN_SOURCE RECEIPT_DIR [--native-exec COMMAND_FRAMEWORK GUEST_WASM SHELL_FRAMEWORK | MODE [FRAMEWORK [FRAMEWORK] IMAGE CHECKPOINT]]\n' "$0" >&2
@@ -83,6 +83,8 @@ if [[ ${7-} == --pane-hup-mask ]]; then
     run_row "$proof/red" pane-hup-mask 84 'native command inherited blocked SIGHUP' pane-hup-mask
     run_row "$proof/green" pane-hup-mask 0 'logical pane command can receive SIGHUP' pane-hup-mask
     run_row "$proof/green" redirected-hup-mask 84 'native command inherited blocked SIGHUP' redirected-hup-mask
+    exit 0
+fi
 if [[ ${7-} == --command-wasm-eof ]]; then
     command_eof_guest=$9
     for row in red green; do

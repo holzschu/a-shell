@@ -241,6 +241,8 @@ static void retire_fixture_pane(void) {
     // A reply on the same connection orders it after releasePane.
     [worker signalPaneV1:NSUUID.UUID signal:0 reply:^(int result) { assert(result == ESRCH); }];
     [service invalidate];
+}
+
 static int command_eof_fixture(void) {
     void *worker = dlopen("@rpath/libPreparedWorker.dylib", RTLD_NOLOAD | RTLD_FIRST);
     int (*begin)(FILE **, void **) = worker ? dlsym(worker, "ashell_pane_begin_foreground_input") : NULL;
@@ -1076,7 +1078,7 @@ int main(int argc, char **argv) {
         bool noTerminal = argc == 3 && strcmp(argv[2], "worker-endpoints-no-tty") == 0;
         bool workerEndpoints = noTerminal || (argc == 3 && strcmp(argv[2], "worker-endpoints") == 0);
         bool needsSignal = trackedSignal || deathAfterSignal || pendingSignal;
-        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
+        assert(argc == 2 || hostAOT || indexedSender || nullDevice || aot || indexedCommit || indexedRelease || groups || legacy || logicalRoot || commandTTY || commandEOF || hupMaskTTY || hupMaskRedirected || paneHangup || dropWorkerReply || dropBeforeClaim || dropAfterClaim || invalidCompletion || wrongPeerPID || simulateExecutorDeath || trackedSignal || workerEndpoints);
         if (needsSignal) {
             assert(pipe(signalPipe) == 0);
             struct sigaction handler = { .sa_handler = record_termination };
@@ -1396,6 +1398,7 @@ int main(int argc, char **argv) {
             [initial releaseChild:terminalChild.UUIDString];
             puts("process-pane-close-hangup-ok");
             return 0;
+        }
         if (commandEOF) {
             __block NSString *child;
             __block NSFileHandle *terminal;
