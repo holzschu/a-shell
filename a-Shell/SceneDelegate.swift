@@ -5867,7 +5867,8 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
             } else {
                 // NSLog("Un-recognized command: \(currentCommand)")
                 // send sigquit to the command:
-                if (self.pid != 0) {
+                _ = asml_interrupt_session(self.persistentIdentifier?.toCString())
+                if self.pid != 0 {
                     ios_killpid(self.pid, SIGQUIT)
                 }
             }

@@ -688,6 +688,7 @@ extension SceneDelegate {
     private func interruptNativeCommand() {
         ios_switchSession(self.shellContext?.bytes)
         ios_setContext(self.shellContext?.bytes)
+        _ = asml_interrupt_session(self.persistentIdentifier?.toCString())
         ios_kill()
     }
 
