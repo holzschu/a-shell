@@ -18,6 +18,7 @@ enum { AShellTTYGetAttributes, AShellTTYSetAttributes, AShellTTYGetGroup, AShell
 // Takes a resolved native descriptor. Group operations return a device identity,
 // not a Darwin process group. Errors are negative Darwin errno values.
 int ashell_terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device);
+int ashell_worker_pane_copy_logical_terminal(void *handle, int *input, int *output);
 // Set attributes without waiting for output. The caller must have completed
 // tcdrain for a delayed action and checked that its guest is still current.
 int ashell_terminal_set_drained(int fd, int action, void *attributes);
@@ -112,6 +113,8 @@ int ashell_pane_close_stdin(void *job);
 int ashell_pane_cancel(void *job);
 // Interrupt a cooked foreground command; ENOTSUP means forward ETX to the TUI/editor.
 int ashell_pane_interrupt(void *job);
+// Send SIGHUP to the logical terminal's foreground command, or its root command.
+int ashell_pane_hangup(void *job);
 
 // Release the host connection and worker process, then drop the caller reference.
 // The worker-local adapter retains live runners and their streams through cleanup.
