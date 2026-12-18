@@ -1,0 +1,28 @@
+(module
+  (import "ashell_v1" "process_has_root" (func $hasRoot (result i32)))
+  (import "ashell_v1" "process_chdir_at" (func $chdir (param i32 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "path_open"
+    (func $open (param i32 i32 i32 i32 i32 i64 i64 i32 i32) (result i32)))
+  (import "wasi_snapshot_preview1" "proc_exit" (func $exit (param i32)))
+  (memory (export "memory") 1)
+  (data (i32.const 16) "sub")
+  (data (i32.const 32) "cwd-marker")
+  (data (i32.const 48) "../outside")
+  (data (i32.const 64) "sub/cwd-marker")
+  (func $openFile (param $base i32) (param $path i32) (param $size i32) (result i32)
+    (call $open (local.get $base) (i32.const 1) (local.get $path) (local.get $size)
+      (i32.const 0) (i64.const 2) (i64.const 0) (i32.const 0) (i32.const 0)))
+  (func (export "_start")
+    (if (i32.ne (call $hasRoot) (i32.const 1)) (then (call $exit (i32.const 81))))
+    (if (call $chdir (i32.const 2147483647) (i32.const 16) (i32.const 3))
+      (then (call $exit (i32.const 82))))
+    ;; Relative lookup starts in sub, where the fixture created marker.
+    (if (call $openFile (i32.const 2147483647) (i32.const 32) (i32.const 10))
+      (then (call $exit (i32.const 83))))
+    ;; The virtual root stays anchored to the command's starting cwd.
+    (if (call $openFile (i32.const 2147483646) (i32.const 64) (i32.const 14))
+      (then (call $exit (i32.const 86))))
+    (if (i32.eqz (call $openFile (i32.const 2147483646) (i32.const 32) (i32.const 10)))
+      (then (call $exit (i32.const 84))))
+    (if (i32.eqz (call $openFile (i32.const 2147483646) (i32.const 48) (i32.const 10)))
+      (then (call $exit (i32.const 85))))))

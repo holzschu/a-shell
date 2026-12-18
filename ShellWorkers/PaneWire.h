@@ -93,6 +93,8 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)claimPaneCommitV1:(NSUUID *)request reply:(void (^)(int))reply;
 // Fixed device; no path or open flags are accepted.
 - (void)openNullDeviceV1:(int)access reply:(void (^)(int, NSFileHandle * _Nullable))reply;
+// Full compiler only. The reply returns an errno followed by the plain exit status.
+- (void)runHostCompilerV1:(NSString * _Nonnull)command arguments:(NSArray<NSString *> * _Nonnull)arguments descriptors:(NSData * _Nonnull)descriptors handles:(NSArray<NSFileHandle *> * _Nonnull)handles env:(NSArray<NSString *> * _Nonnull)env reply:(void (^ _Nonnull)(int, int))reply;
 // A request identifies one admission within this scope. Release retires its receipt.
 - (void)prepareChildV1:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
@@ -151,6 +153,12 @@ static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void)
         [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:selector argumentIndex:3 ofReply:NO];
         [wire setClasses:file forSelector:selector argumentIndex:4 ofReply:NO];
     }
+    SEL compiler = @selector(runHostCompilerV1:arguments:descriptors:handles:env:reply:);
+    if (protocol_getMethodDescription(@protocol(AShellSpawnBrokerWire), compiler, YES, YES).name) {
+        [wire setClasses:strings forSelector:compiler argumentIndex:1 ofReply:NO];
+        [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:compiler argumentIndex:3 ofReply:NO];
+        [wire setClasses:strings forSelector:compiler argumentIndex:4 ofReply:NO];
+    }
     SEL native = @selector(prepareNativeSpawnChildV1:command:arguments:descriptors:handles:env:reply:);
     if (protocol_getMethodDescription(@protocol(AShellSpawnBrokerWire), native, YES, YES).name) {
         [wire setClasses:strings forSelector:native argumentIndex:2 ofReply:NO];
@@ -161,3 +169,4 @@ static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void)
 }
 
 NSObject<AShellSpawnBrokerWire> * _Nonnull ashell_spawn_broker(void);
+NSObject<AShellSpawnBrokerWire> * _Nonnull ashell_worker_spawn_broker(NSXPCConnection * _Nonnull connection);

@@ -103,8 +103,8 @@
 		2232245F289695B2001BAE04 /* pico.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2232245E289695A9001BAE04 /* pico.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		2234FB15266F767200702AD1 /* lg2.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2234FB14266F765A00702AD1 /* lg2.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		22365231249A39AC00221868 /* man in Resources */ = {isa = PBXBuildFile; fileRef = 22365230249A39AA00221868 /* man */; };
-		2236B29E30640BD2002B6F9E /* WasmKitCommand.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2236B29D30640BC4002B6F9E /* WasmKitCommand.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
-		2236B29F30640BDC002B6F9E /* WasmKitCommand.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2236B29D30640BC4002B6F9E /* WasmKitCommand.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		2236B29E30640BD2002B6F9E /* WasmKitCommand.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2236B29D30640BC4002B6F9E /* WasmKitCommand.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
+		2236B29F30640BDC002B6F9E /* WasmKitCommand.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2236B29D30640BC4002B6F9E /* WasmKitCommand.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		22372B722448E85D0033FE07 /* usr in Resources */ = {isa = PBXBuildFile; fileRef = 22372B712448E85C0033FE07 /* usr */; };
 		2237DC3128549CC6003E4738 /* jq.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2237DC3028549CB8003E4738 /* jq.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		2237DC3228549CCF003E4738 /* jq.xcframework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = 2237DC3028549CB8003E4738 /* jq.xcframework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
@@ -1775,7 +1775,7 @@
 				220F18882C7C81ED007090F8 /* blink.xcframework in Embed Frameworks */,
 				226B0BF92E9FD5F200B14A3F /* openrsync.framework in Embed Frameworks */,
 				223E91E62EC1251900A81615 /* openrsyncA.framework in Embed Frameworks */,
-				2236B29F30640BDC002B6F9E /* WasmKitCommand.framework in Embed Frameworks */,
+				2236B29F30640BDC002B6F9E /* WasmKitCommand.xcframework in Embed Frameworks */,
 				226045B130B8951100697491 /* codex/codex.xcframework in Embed Frameworks */,
 				C02100000000000000000001 /* Neovim/Nvim.xcframework in Embed Frameworks */,
 				C02100000000000000000002 /* Neovim/NvimCommand.xcframework in Embed Frameworks */,
@@ -2442,7 +2442,7 @@
 				224C24FA2C94238900DE430E /* blink.xcframework in Embed Frameworks */,
 				2242DBC12E646FDD000AC08A /* cbc.framework in Embed Frameworks */,
 				223E91E72EC1252800A81615 /* openrsyncA.framework in Embed Frameworks */,
-				2236B29E30640BD2002B6F9E /* WasmKitCommand.framework in Embed Frameworks */,
+				2236B29E30640BD2002B6F9E /* WasmKitCommand.xcframework in Embed Frameworks */,
 			);
 			name = "Embed Frameworks";
 			runOnlyForDeploymentPostprocessing = 0;
@@ -2543,7 +2543,7 @@
 		2232245E289695A9001BAE04 /* pico.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = pico.framework; path = xcfs/.build/artifacts/xcfs/pico.framework; sourceTree = "<group>"; };
 		2234FB14266F765A00702AD1 /* lg2.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = lg2.xcframework; path = xcfs/.build/artifacts/xcfs/lg2/lg2.xcframework; sourceTree = "<group>"; };
 		22365230249A39AA00221868 /* man */ = {isa = PBXFileReference; lastKnownFileType = folder; path = man; sourceTree = "<group>"; };
-		2236B29D30640BC4002B6F9E /* WasmKitCommand.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = WasmKitCommand.framework; path = xcfs/.build/artifacts/xcfs/WasmKitCommand.framework; sourceTree = "<group>"; };
+		2236B29D30640BC4002B6F9E /* WasmKitCommand.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = WasmKitCommand.xcframework; path = xcfs/.build/artifacts/xcfs/WasmKitCommand/WasmKitCommand.xcframework; sourceTree = "<group>"; };
 		22372B712448E85C0033FE07 /* usr */ = {isa = PBXFileReference; lastKnownFileType = folder; name = usr; path = Resources/usr; sourceTree = "<group>"; };
 		2237DC3028549CB8003E4738 /* jq.xcframework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.xcframework; name = jq.xcframework; path = xcfs/.build/artifacts/xcfs/jq/jq.xcframework; sourceTree = "<group>"; };
 		223A1C1B2A5EDCA700B1B9AD /* Tips.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Tips.swift; sourceTree = "<group>"; };
@@ -3986,7 +3986,7 @@
 				226B0BF72E9FD5C300B14A3F /* openrsync.framework */,
 				223E91E52EC11C7500A81615 /* openrsyncA.framework */,
 				2269076D2F97BBB40071F551 /* curl-impersonate.framework */,
-				2236B29D30640BC4002B6F9E /* WasmKitCommand.framework */,
+				2236B29D30640BC4002B6F9E /* WasmKitCommand.xcframework */,
 			);
 			name = Frameworks;
 			sourceTree = SOURCE_ROOT;
@@ -6032,6 +6032,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6051,6 +6052,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6070,6 +6072,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6089,6 +6092,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6108,6 +6112,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6127,6 +6132,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6146,6 +6152,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6165,6 +6172,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6184,6 +6192,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6203,6 +6212,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -7236,6 +7246,7 @@
 				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				DEAD_CODE_STRIPPING = NO;
 				DEVELOPMENT_ASSET_PATHS = "a-Shell/Preview\\ Content";
+				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_ON_DEMAND_RESOURCES = NO;
 				ENABLE_PREVIEWS = YES;
 				EXCLUDED_SOURCE_FILE_NAMES = (

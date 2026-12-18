@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <spawn.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -20,6 +21,7 @@
 _Static_assert(sizeof(uintptr_t) == 4, "The process ABI requires wasm32");
 _Static_assert(sizeof(ashell_process_slice) == 8, "Invalid process slice layout");
 _Static_assert(sizeof(ashell_process_action) == 12, "Invalid process action layout");
+_Static_assert(sizeof(ashell_process_open_action) == 16, "Invalid process open action layout");
 
 static int pack_vector(char *const vector[], ashell_process_slice **slices, uint32_t *length) {
     *slices = NULL;
@@ -131,7 +133,8 @@ static int spawn_image(const char *path, const void *value) {
     const posix_spawn_file_actions_t *actions = request->actions;
     return -ashell_process_spawn_at(directory, relative, strlen(relative), request->args, request->argc,
                                     request->env, request->envc, actions ? actions->actions : NULL,
-                                    actions ? actions->count : 0, request->child);
+                                    ASHELL_PROCESS_SPAWN_TAG_ERRORS | (actions ? actions->count : 0),
+                                    request->child);
 }
 #endif
 
@@ -159,28 +162,35 @@ static int spawn_child(pid_t *child, const char *path, const posix_spawn_file_ac
     if (!error) error = pack_vector(envp, &env, &envc);
     if (!error) {
         int32_t pid;
+        uint32_t count = actions ? actions->count : 0;
+        if (image_spawn) count |= ASHELL_PROCESS_SPAWN_TAG_ERRORS;
 #ifdef ASHELL_WASI_IMAGE_SPAWN
         if (image_spawn) {
             const struct spawn_image_request request = {args, env, argc, envc, encoded.actions ? &encoded : actions, &pid};
             int search = *path && (flags & ASHELL_SPAWN_SEARCH_PATH) && !strchr(path, '/');
             error = search ? search_image(path, spawn_image, &request) : spawn_image(path, &request);
-            // Native admission has no setup or lookup-only operation. With setup,
-            // keep the PATH search error rather than launch a native command without it.
-            if (!setup && search && (error == ENOENT || error == EACCES)) {
+            // Tagged image failures stop lookup before any retry.
+            int shell_missing = error == ENOENT && strcmp(path, "/bin/sh") == 0;
+            // Native admission cannot apply a guest signal override. Reject the
+            // shell before opening files, and preserve PATH misses for other names.
+            if (shell_missing && encoded.actions) {
+                error = ENOTSUP;
+            } else if (!encoded.actions && (shell_missing || (search && (error == ENOENT || error == EACCES)))) {
                 int result = -ashell_process_spawn(path, strlen(path), args, argc, env, envc,
-                                                   actions ? actions->actions : NULL, actions ? actions->count : 0,
+                                                   actions ? actions->actions : NULL, count,
                                                    flags, &pid);
+                // A post-registration ENOENT is tagged, so only a stock
+                // lookup miss preserves the preceding PATH error.
                 if (result != ENOENT) error = result;
             }
         } else
-#else
-        (void)image_spawn;
 #endif
         {
             error = -ashell_process_spawn(path, strlen(path), args, argc, env, envc,
-                                          actions ? actions->actions : NULL, actions ? actions->count : 0,
+                                          actions ? actions->actions : NULL, count,
                                           flags, &pid);
         }
+        if (error > ASHELL_PROCESS_SPAWN_ACTION_ERRNO_BASE) error -= ASHELL_PROCESS_SPAWN_ACTION_ERRNO_BASE;
         if (!error && child) *child = pid;
     }
     free(env);
@@ -259,13 +269,17 @@ int posix_spawn_file_actions_init(posix_spawn_file_actions_t *actions) {
 }
 
 int posix_spawn_file_actions_destroy(posix_spawn_file_actions_t *actions) {
+    for (size_t i = 0; i < actions->count; i++) {
+        if (actions->actions[i].op == ASHELL_PROCESS_OPEN) {
+            free((void *)(uintptr_t)(uint32_t)actions->actions[i].source);
+        }
+    }
     free(actions->actions);
     *actions = (posix_spawn_file_actions_t){0};
     return 0;
 }
 
 static int push_action(posix_spawn_file_actions_t *actions, ashell_process_action action) {
-    if (action.source < 0 || action.target < 0) return EBADF;
     if (actions->count == ASHELL_PROCESS_MAX_VECTOR) return E2BIG;
     size_t next_count = actions->count + 1;
     ashell_process_action *next = realloc(actions->actions, next_count * sizeof(*next));
@@ -277,11 +291,32 @@ static int push_action(posix_spawn_file_actions_t *actions, ashell_process_actio
 }
 
 int posix_spawn_file_actions_adddup2(posix_spawn_file_actions_t *actions, int source, int target) {
+    if (source < 0 || target < 0) return EBADF;
     return push_action(actions, (ashell_process_action){ASHELL_PROCESS_DUP2, source, target});
 }
 
 int posix_spawn_file_actions_addclose(posix_spawn_file_actions_t *actions, int fd) {
+    if (fd < 0) return EBADF;
     return push_action(actions, (ashell_process_action){ASHELL_PROCESS_CLOSE, fd, 0});
+}
+
+int posix_spawn_file_actions_addopen(posix_spawn_file_actions_t *actions, int fd,
+                                    const char *path, int flags, mode_t mode) {
+    if (fd < 0 || fd >= ASHELL_PROCESS_CWD) return EBADF;
+    if (!path) return EINVAL;
+    if (actions->count == ASHELL_PROCESS_MAX_VECTOR) return E2BIG;
+    size_t length = strlen(path);
+    if (length >= PATH_MAX) return ENAMETOOLONG;
+    ashell_process_open_action *open_action = malloc(sizeof(*open_action) + length + 1);
+    if (!open_action) return ENOMEM;
+    char *copy = (char *)(open_action + 1);
+    memcpy(copy, path, length + 1);
+    *open_action = (ashell_process_open_action){
+        {(uintptr_t)copy, length}, (uint32_t)flags, (uint32_t)mode
+    };
+    int error = push_action(actions, (ashell_process_action){ASHELL_PROCESS_OPEN, (uintptr_t)open_action, fd});
+    if (error) free(open_action);
+    return error;
 }
 
 // WABT 1.0.42 supplies the address of the import-instance field when

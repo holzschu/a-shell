@@ -72,7 +72,8 @@ int ashell_worker_pane_prepare(const char *command, const char *cwd, unsigned co
                                unsigned rows, const char *const *envp, ashell_pane_options *options,
                                int *fd_out, void **job_out);
 // Indexed admission adopts the decoded state only on success. The worker
-// borrows it and the grant from the parked pane until the typed root exits.
+// borrows the state until exit. A guest that installs its own descriptor
+// copies can release the original grant before executing guest code.
 typedef struct ashell_process_grant_slot ashell_process_grant_slot;
 typedef struct ashell_owned_process_grant ashell_owned_process_grant;
 typedef int (*ashell_indexed_run)(int, char **, void *, const ashell_process_descriptor *,
@@ -83,6 +84,8 @@ int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd,
     bool wasi, ashell_pane_options *options, int *fd_out, void **job_out);
 int ashell_worker_poll_guest_signals(int target, int interest);
 bool ashell_worker_queue_guest_signal(void *job, int signal);
+// Borrowed for the lifetime of the calling native recipe. Returns -1 outside one.
+int ashell_worker_native_root(void);
 void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run);
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory);

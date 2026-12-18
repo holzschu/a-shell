@@ -3,6 +3,23 @@
 #include <errno.h>
 #include <string.h>
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "pipe-eof")) {
+        int fds[2];
+        if (pipe(fds)) return 80;
+        pid_t child = fork();
+        if (child < 0) return 81;
+        if (!child) {
+            if (close(fds[1])) _exit(82);
+            char byte;
+            if (read(fds[0], &byte, 1) != 1 || byte != 'x') _exit(83);
+            // A retained copy of the writer in the worker keeps this read blocked.
+            _exit(read(fds[0], &byte, 1) == 0 ? 0 : 84);
+        }
+        if (close(fds[0]) || write(fds[1], "x", 1) != 1 || close(fds[1])) return 85;
+        int status;
+        if (waitpid(child, &status, 0) != child || !WIFEXITED(status)) return 86;
+        return WEXITSTATUS(status);
+    }
     if (argc == 2 && !strcmp(argv[1], "groups")) {
         pid_t parent = getpid();
         if (parent <= 0 || getpgrp() != parent || getsid(0) != parent) return 70;
