@@ -64,16 +64,19 @@ function bytesToBase64(bytes) {
 }
 
 
+const keyboardReply = new Int32Array(new SharedArrayBuffer(2048 * Int32Array.BYTES_PER_ELEMENT));
+
 function interactiveKeyboardInput(inputLength) {
-	// Send a request to the outside:
-	Atomics.store(sharedArray, 0, 0);
-	sharedArray[0] = 0;
-	postMessage(["keyboard", inputLength]);
-	// Freeze ourselves until the response is ready:
-	Atomics.wait(sharedArray, 0, 0);
-	// The page bounds each request in UTF-8 bytes and keeps the tail.
-	const bytes = new Uint8Array(sharedArray[0] - 1);
-	for (let i = 0; i < bytes.length; i++) bytes[i] = sharedArray[i+1];
+	// A timed-out native prompt can still reply while the guest reads stdin.
+	Atomics.store(keyboardReply, 0, 0);
+	postMessage(["keyboard", inputLength, keyboardReply]);
+	let size;
+	do {
+		Atomics.wait(keyboardReply, 0, 0);
+		size = Atomics.load(keyboardReply, 0);
+	} while (size === 0);
+	const bytes = new Uint8Array(size - 1);
+	for (let i = 0; i < bytes.length; i++) bytes[i] = keyboardReply[i + 1];
 	return bytesToBase64(bytes);
 }
 

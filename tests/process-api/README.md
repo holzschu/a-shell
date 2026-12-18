@@ -60,6 +60,8 @@ For the installed Scene, compile `foreground-eof.c` with a WASI SDK (`clang -O2 
 
 Compile `webview-keyboard-eof.c` with the WASI SDK, then run `node tests/process-api/webview-mailbox.cjs --keyboard-eof Resources_mini GUEST_WASM`. The actual page and worker scripts run a WASI guest through the keyboard mailbox: an empty Ctrl-D ends one read, bytes already queued after it remain available, and a Ctrl-D after pending input returns those bytes before the next read. Byte-sized reads also cover a UTF-8 character split across two buffers, and an exact-fit UTF-8 character followed by Ctrl-D. Use `Resources` to check the full app's matching WASI bundle. This probe does not run the Swift Scene or WKWebView.
 
+Compile `webview-keyboard-idle.c` with the WASI SDK and run `node tests/process-api/webview-keyboard-idle.cjs Resources_mini GUEST_WASM`. Run with `Resources` for the Full bundle. The host gives the guest a native read error, lets two native prompts time out, then delivers their late replies while the guest waits for input. The guest checks the read error and a timed poll, then must receive a key and exit 0. The test runs the page and worker scripts in Node with simulated WebKit prompts.
+
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
 ## Native exec from a scene command

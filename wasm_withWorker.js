@@ -88,17 +88,18 @@ function executeWebAssembly(bufferString, args, cwd, tty, env) {
 				keyboardBytes = pending;
 				inputString = '';
 			}
-			const limit = Math.min(Number(e.data[1]), keyboardBytes.length, 2047);
+			const reply = e.data[2];
+			const limit = Math.min(Number(e.data[1]), keyboardBytes.length, reply.length - 1);
 			let chunkSize = 0;
 			while (chunkSize < limit) {
 				const byte = keyboardBytes[chunkSize++];
-				sharedArray[chunkSize] = byte;
+				reply[chunkSize] = byte;
 				if (byte === 10 || byte === 4) break;
 			}
 			// Preserve an unread byte of a UTF-8 character or a later line/VEOF.
 			keyboardBytes = keyboardBytes.subarray(chunkSize);
-			Atomics.store(sharedArray, 0, chunkSize + 1);
-			Atomics.notify(sharedArray, 0);
+			Atomics.store(reply, 0, chunkSize + 1);
+			Atomics.notify(reply, 0);
 		} else if (e.data[0] == "sendNextChunk") {
 			sharedArray[0] = 0;
 			Atomics.store(sharedArray, 0, 0);
