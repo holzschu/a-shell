@@ -24,7 +24,7 @@ let cleanupQueue = DispatchQueue(label: "deleteFiles", qos: .userInteractive) //
 let localServerQueue = DispatchQueue(label: "localWebServer", qos: .userInteractive) // high priority, but not blocking
 // Need SDK install to be over before starting commands.
 var appDependentPath: String = "" // part of the path that depends on the App location (home, appdir)
-let __known_browsers = ["internalbrowser", "googlechrome", "firefox", "safari", "yandexbrowser", "brave", "opera"]
+let __known_browsers = ["internalbrowser", "defaultbrowser", "googlechrome", "firefox", "safari", "yandexbrowser", "brave", "opera"]
 private var localServer: LocalHTTPServer?
 private var localServerReady: [() -> Void] = []
 var zshmarksActivated = false

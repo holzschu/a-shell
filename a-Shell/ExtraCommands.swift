@@ -2073,12 +2073,19 @@ func __browser_app_url(inputUrl: URL, browser: String) -> URL {
         return inputUrl
     }
 
-    if (browser == "safari") {
+    if (browser == "defaultbrowser") {
         return inputUrl
     }
 
     let absSrcURLStr = inputUrl.absoluteString
     
+    if (browser == "safari") {
+        if var urlString = absSrcURLStr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
+            urlString.removeFirst(scheme!.count)
+            return URL(string: "x-safari-https" + urlString)  ?? inputUrl
+        }
+    }
+
     // browsers with the open-url scheme:
     if ((browser == "firefox") || (browser == "brave") || (browser == "opera")) {
         if let urlString = absSrcURLStr.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) {
@@ -2143,10 +2150,10 @@ public func openurl_main(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePo
         return -1
     }
     
-    var browser = "safari"
+    var browser = "defaultbrowser"
     if (genericCall) {
         if let browserEnvVar = ios_getenv("BROWSER") {
-            browser = (String(utf8String: browserEnvVar) ?? "safari").lowercased()
+            browser = (String(utf8String: browserEnvVar) ?? "defaultbrowser").lowercased()
         }
     } else {
         browser = args[0]

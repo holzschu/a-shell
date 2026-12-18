@@ -1848,7 +1848,7 @@ extension SceneDelegate {
         guard let url = URL(string: link), let scheme = url.scheme?.lowercased(),
               scheme == "http" || scheme == "https", let host = url.host, !host.isEmpty else { return }
         if let browserEnvVar = ios_getenv("BROWSER") {
-            let browser = (String(utf8String: browserEnvVar) ?? "safari").lowercased()
+            let browser = (String(utf8String: browserEnvVar) ?? "defaultbrowser").lowercased()
             openurl_internal(browser: browser, url: url)
         } else {
             UIApplication.shared.open(url)
