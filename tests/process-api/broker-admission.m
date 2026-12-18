@@ -569,7 +569,7 @@ static int check_native_stock(NSString *cwd, BOOL shell, BOOL verifyMask) {
     int null = open("/dev/null", O_RDWR);
     assert(null >= 0);
     const int fixtureStreams[] = {null, null, errors[1]};
-    const char *fixtureArgs[] = {"literal argv0", verifyMask ? "stock-mask" : "stock-env", NULL};
+    const char *fixtureArgs[] = {"\xef\xbb\xbfliteral argv0", verifyMask ? "stock-mask" : "stock-env", NULL};
     receipt = NULL;
     assert(spawn("broker-admission-fixture", directory, fixtureArgs, env, fixtureStreams, &receipt, &pid) == 0);
     assert(receipt && pid > 0 && close(directory) == 0 && close(null) == 0 && close(errors[1]) == 0);
@@ -848,7 +848,7 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
             assert(control(AShellProcessUmask, 0, 0002) == 0077);
         }
         const char *value = ios_getenv("ASHELL_NATIVE_STOCK");
-        if (strcmp(argv[0], "literal argv0") || !value || strcmp(value, "preserved")) return 93;
+        if (strcmp(argv[0], "\xef\xbb\xbfliteral argv0") || !value || strcmp(value, "preserved")) return 93;
         if (fputc('E', thread_stderr) == EOF) return 94;
         return 23;
     }
@@ -1560,9 +1560,81 @@ static BOOL check_terminal_echo(int fd) {
     return YES;
 }
 
+// Stand in for the external compiler. The broker, XPC transport and registered
+// command runner are the same ones a Full worker uses for a Make recipe.
+__attribute__((used, visibility("default"))) int compiler_fixture(int argc, char **argv) {
+    if (argc != 4 || strcmp(argv[0], "cc") || strcmp(argv[1], "two words; $HOME | *") ||
+        strcmp(argv[2], "") || fgetc(thread_stdin) != 'I') return 41;
+    const char *profile = ios_getenv("ASHELL_POSIX_PROFILE");
+    if (strcmp(profile ?: "", argv[3]) || access("recipe-input", F_OK)) return 42;
+    fputs("output", thread_stdout);
+    fputs("diagnostic", thread_stderr);
+    return 23;
+}
+
+static int check_host_compiler(NSString *cwd) {
+    NSObject<AShellSpawnBrokerWire> *broker = ashell_spawn_broker();
+    if (![broker respondsToSelector:@selector(runHostCompilerV1:arguments:descriptors:handles:env:reply:)]) {
+        puts("host compiler broker unavailable");
+        return 87;
+    }
+    NSString *before = NSFileManager.defaultManager.currentDirectoryPath;
+    int dir = open(cwd.fileSystemRepresentation, O_RDONLY | O_DIRECTORY);
+    assert(dir >= 0);
+    int input = openat(dir, "recipe-input", O_RDWR | O_CREAT | O_EXCL, 0600);
+    int output = openat(dir, "stdout", O_RDWR | O_CREAT | O_EXCL, 0600);
+    int diagnostic = openat(dir, "stderr", O_RDWR | O_CREAT | O_EXCL, 0600);
+    assert(input >= 0 && output >= 0 && diagnostic >= 0);
+    assert(write(input, "I", 1) == 1 && lseek(input, 0, SEEK_SET) == 0);
+    ashell_process_grant_slot slots[] = {
+        {{input, 0, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_READ}, NULL},
+        {{output, 1, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
+        {{diagnostic, 2, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
+    };
+    NSData *metadata;
+    NSArray<NSFileHandle *> *handles;
+    assert(!ashell_encode_exact_process_grant(slots, 3, dir, &metadata, &handles));
+    EndpointDelegate *delegate __attribute__((objc_precise_lifetime)) = [EndpointDelegate new];
+    NSXPCListener *listener = listen_for_fixture(delegate, broker, @protocol(AShellSpawnBrokerWire));
+    NSXPCConnection *connection = connect_broker(listener);
+    id<AShellSpawnBrokerWire> proxy = broker_proxy(connection);
+    assert(!setenv("ASHELL_POSIX_PROFILE", "fork", 1));
+    NSArray *args = @[@"cc", @"two words; $HOME | *", @"", @"spawn"];
+    __block int error = -1, status = -1;
+    void (^receive)(int, int) = ^(int result, int code) { error = result; status = code; };
+    [proxy runHostCompilerV1:@"sh" arguments:args descriptors:metadata handles:handles env:@[] reply:receive];
+    assert(error == ENOENT);
+    [proxy runHostCompilerV1:@"cc" arguments:args descriptors:metadata handles:handles env:@[@"HOME=/"] reply:receive];
+    assert(error == EINVAL);
+    for (int i = 0; i < 2; i++) {
+        assert(lseek(input, 0, SEEK_SET) == 0);
+        error = status = -1;
+        if (i) args = @[@"cc", @"two words; $HOME | *", @"", @""];
+        [proxy runHostCompilerV1:@"cc" arguments:args descriptors:metadata handles:handles
+                             env:(i ? @[] : @[@"ASHELL_POSIX_PROFILE=spawn"]) reply:receive];
+        assert(!error && status == 23);
+        assert(!strcmp(getenv("ASHELL_POSIX_PROFILE"), "fork"));
+        assert([before isEqualToString:NSFileManager.defaultManager.currentDirectoryPath]);
+    }
+    char bytes[32];
+    assert(pread(output, bytes, sizeof(bytes), 0) == 12 && !memcmp(bytes, "outputoutput", 12));
+    assert(pread(diagnostic, bytes, sizeof(bytes), 0) == 20 && !memcmp(bytes, "diagnosticdiagnostic", 20));
+    close(input); close(output); close(diagnostic); close(dir);
+    [connection invalidate];
+    [listener invalidate];
+    puts("process-host-compiler-ok");
+    return 0;
+}
+
 static void deadline(int signal) { (void)signal; _Exit(124); }
 int main(int argc, char **argv) {
     @autoreleasepool {
+        if (argc == 3 && !strcmp(argv[2], "host-compiler")) {
+            signal(SIGALRM, deadline);
+            alarm(12);
+            joinMainThread = false;
+            return check_host_compiler([@(argv[1]) stringByAppendingPathComponent:@"Documents"]);
+        }
         BOOL pipeEOF = argc == 3 && strcmp(argv[2], "indexed-pipe-eof") == 0;
         BOOL readToEOF = argc == 3 && strcmp(argv[2], "indexed-native-pipe") == 0;
         BOOL sceneGroups = argc == 3 && strcmp(argv[2], "indexed-scene-groups") == 0;

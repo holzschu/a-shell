@@ -3,6 +3,17 @@
 
 #include "NativePane.h"
 
+#ifdef __OBJC__
+#import <Foundation/Foundation.h>
+
+// One invocation. Cancellation can be requested before dispatch and takes
+// effect at pthread cancellation points in the compiler's command tree.
+__attribute__((visibility("default")))
+@interface AShellHostCompilerLease : NSObject
+- (void)cancel;
+@end
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -26,6 +37,20 @@ int ashell_host_pane_close_stdin(void *);
 int ashell_host_pane_interrupt(void *);
 int ashell_host_pane_cancel(void *);
 void ashell_host_pane_release(void *);
+
+// Run the registered Full clang or cc synchronously under the same one-job gate.
+// argv and prefiltered KEY=VALUE overrides are borrowed and null-terminated.
+// The three descriptors represent stdin, stdout, stderr. cwd is an open directory.
+// Returns an errno value on failure, or 0 with the command's plain exit code in status.
+int ashell_host_run_compiler(const char *command, const char *const *argv,
+                            const char *const *envp, const int streams[3], int cwd, int *status);
+#ifdef __OBJC__
+// A cancelled invocation settles its streams and restores cwd before returning
+// ECANCELED. Each lease can be passed to this function only once.
+int ashell_host_run_compiler_with_lease(const char *command, const char *const *argv,
+                                       const char *const *envp, const int streams[3], int cwd, int *status,
+                                       AShellHostCompilerLease *lease);
+#endif
 
 // Explicit worker-to-host broker route. Handles remain in the calling worker;
 // poll reports -EPIPE if the host connection is lost. No admission policy here.

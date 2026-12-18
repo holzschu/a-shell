@@ -6032,6 +6032,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6051,6 +6052,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6070,6 +6072,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6089,6 +6092,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6108,6 +6112,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6127,6 +6132,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6146,6 +6152,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6165,6 +6172,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6184,6 +6192,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -6203,6 +6212,7 @@
 			);
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
+				"$(SRCROOT)/Resources/llvmDictionary.plist",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
@@ -7229,6 +7239,7 @@
 				CURRENT_PROJECT_VERSION = "$(ASHELL_FULL_BUILD)";
 				DEAD_CODE_STRIPPING = NO;
 				DEVELOPMENT_ASSET_PATHS = "a-Shell/Preview\\ Content";
+				ENABLE_DEBUG_DYLIB = NO;
 				ENABLE_ON_DEMAND_RESOURCES = NO;
 				ENABLE_PREVIEWS = YES;
 				EX_ENABLE_EXTENSION_POINT_GENERATION = YES;

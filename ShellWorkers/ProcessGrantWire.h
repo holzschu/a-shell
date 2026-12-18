@@ -3,6 +3,56 @@
 
 #import <Foundation/Foundation.h>
 #include "ProcessGrant.h"
+#include "IndexedPreopens.h"
+
+static inline NSString *ashell_process_string(const char *bytes, size_t length) {
+    NSString *value = [[NSString alloc] initWithBytes:bytes length:length encoding:NSUTF8StringEncoding];
+    // Foundation consumes an initial UTF-8 BOM. In a process argument it is data.
+    if (value && length >= 3 && !memcmp(bytes, "\xef\xbb\xbf", 3) &&
+        [value lengthOfBytesUsingEncoding:NSUTF8StringEncoding] == length - 3)
+        return [@"\uFEFF" stringByAppendingString:value];
+    return value;
+}
+
+// Bound native spawn environments by entry count and UTF-8 bytes including C terminators.
+enum {
+    ASHELL_NATIVE_SPAWN_ENV_ENTRY_LIMIT = 4096,
+    ASHELL_NATIVE_SPAWN_ENV_BYTE_LIMIT = 256 * 1024
+};
+
+static inline int decode_bounded_process_vector(NSArray<NSString *> *entries, BOOL environment,
+                                                  NSUInteger limit, size_t remaining, const char **vector,
+                                                  BOOL precheckLength) {
+    if (entries.count > limit) return E2BIG;
+    for (NSUInteger i = 0; i < entries.count; i++) {
+        NSString *entry = entries[i];
+        if (![entry isKindOfClass:NSString.class]) return EINVAL;
+        // UTF-16 code units are a lower bound on UTF-8 bytes.
+        if (precheckLength && entry.length >= remaining) return E2BIG;
+        const char *value = entry.UTF8String;
+        if (!value) return EILSEQ;
+        size_t length = strnlen(value, remaining);
+        if (length == remaining) return E2BIG;
+        if (length != [entry lengthOfBytesUsingEncoding:NSUTF8StringEncoding]) return EINVAL;
+        if (environment) {
+            const char *equals = strchr(value, '=');
+            if (!equals || equals == value) return EINVAL;
+        }
+        if (vector) vector[i] = value;
+        remaining -= length + 1;
+    }
+    if (vector) vector[entries.count] = NULL;
+    return 0;
+}
+
+static inline int decode_process_vector(NSArray<NSString *> *entries, BOOL environment, const char *vector[257]) {
+    return decode_bounded_process_vector(entries, environment, 256, 128 * 1024, vector, NO);
+}
+
+static inline int ashell_decode_native_spawn_environment(NSArray<NSString *> *entries, const char **vector) {
+    return decode_bounded_process_vector(entries, YES, ASHELL_NATIVE_SPAWN_ENV_ENTRY_LIMIT,
+                                         ASHELL_NATIVE_SPAWN_ENV_BYTE_LIMIT, vector, YES);
+}
 
 // Same-bundle wire: signed 32-bit words, followed by optional NUL-terminated
 // UTF-8 labels. One handle per slot and, if present, a final cwd handle.
@@ -86,6 +136,23 @@ static inline int ashell_decode_exact_process_grant(NSData *metadata, NSArray<NS
     }
     *count = (size_t)header[1];
     return 0;
+}
+
+// Native commands consume only stdio. A nested recipe can also retain the
+// original root using WasmKit's reserved processRootRecordSlot.
+static inline int ashell_decode_native_spawn_grant(NSData *metadata, NSArray<NSFileHandle *> *handles,
+                                                   ashell_process_grant_slot *slots, size_t *count, int *cwd) {
+    int error = ashell_decode_exact_process_grant(metadata, handles, slots, count, cwd);
+    if (error) return error;
+    if ((*count != 3 && *count != 4) || *cwd < 0) return EINVAL;
+    for (int i = 0; i < 3; i++) {
+        const int flags = ASHELL_GRANT_ACCESS_EXPLICIT | (i == 0 ? ASHELL_GRANT_READ : ASHELL_GRANT_WRITE);
+        if (slots[i].descriptor.slot != i || slots[i].descriptor.flags != flags || slots[i].label) return EINVAL;
+    }
+    if (*count == 3) return 0;
+    if (slots[3].descriptor.slot != INT_MAX || slots[3].descriptor.flags != ASHELL_GRANT_DIRECTORY ||
+        !slots[3].label || strcmp(slots[3].label, "/")) return EINVAL;
+    return ashell_check_indexed_directory(*cwd, slots[3].descriptor.fd);
 }
 
 #endif

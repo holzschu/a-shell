@@ -113,8 +113,12 @@ typedef struct {
     void *registration;
     char key[64];
     char *command, *cwd, *previous_cwd;
+#ifdef ASHELL_HOST_PANE
+    int compiler_previous_cwd;
+    __unsafe_unretained AShellHostCompilerLease *compiler_lease;
+#endif
     char **env;
-    char **indexed_argv;
+    char **registered_argv;
     int (*start_registered)(const char *, char *const []);
     ashell_owned_process_grant indexed_grant;
     void *indexed_state;
@@ -136,6 +140,37 @@ static _Atomic(pane_job *) foreground_pane;
 static _Atomic int foreground_command_pid;
 
 #ifndef ASHELL_HOST_PANE
+#include "IndexedPreopens.h"
+
+int ashell_worker_native_root(void) {
+    pane_job *job = atomic_load(&foreground_pane);
+    if (!job || !job->indexed_state || job->indexed_wasi || ios_getContext() != job->key) return -1;
+    const ashell_owned_process_grant *grant = &job->indexed_grant;
+    return grant->count == 4 ? grant->slots[3].descriptor.fd : grant->cwd;
+}
+
+// WasmKit probes this existing ABI in each executable. It only calls it for
+// ordinary POSIX guests without an explicit process grant.
+__attribute__((used, visibility("default"))) int ashell_scene_open_indexed_preopens(int *cwd, int *root) {
+    if (!cwd || !root || cwd == root) return EINVAL;
+    // A native recipe may cd before starting another WASI command. The pane
+    // owns its original directory until all command threads have finished.
+    int directory, absolute;
+    int error = ashell_open_indexed_preopens(ashell_worker_native_root(), &directory, &absolute);
+    if (error) return error;
+    // A native command may have changed cwd. Check the descriptor we opened
+    // so the guest can never get the host root through a concurrent chdir.
+    error = ashell_check_indexed_directory(directory, absolute);
+    if (error) {
+        close(absolute);
+        close(directory);
+        return error;
+    }
+    *cwd = directory;
+    *root = absolute;
+    return 0;
+}
+
 static pane_job *registered_indexed_pane(void) {
     bool (*is_registered_root)(void) = dlsym(RTLD_DEFAULT, "ios_is_registered_worker_root");
     // The typed root's runner owns the pane reference until ios_waitpid.
@@ -1213,9 +1248,9 @@ static void drop_reference(pane_job *job) {
         for (size_t i = 0; job->env[i]; i++) free(job->env[i]);
         free(job->env);
     }
-    if (job->indexed_argv) {
-        for (size_t i = 0; job->indexed_argv[i]; i++) free(job->indexed_argv[i]);
-        free(job->indexed_argv);
+    if (job->registered_argv) {
+        for (size_t i = 0; job->registered_argv[i]; i++) free(job->registered_argv[i]);
+        free(job->registered_argv);
     }
     if (job->indexed_state) job->release_indexed(job->indexed_state);
     ashell_close_process_grant(&job->indexed_grant);
@@ -1227,8 +1262,38 @@ static void drop_reference(pane_job *job) {
     free(job);
 }
 
+// Call after admission. The pane owns one reference until the caller starts its runner.
+static int create_pane_job(pane_job **result) {
+    pane_job *job = calloc(1, sizeof(*job));
+    if (!job) return ENOMEM;
+    job->peer_control = -1;
+    job->completion_writer = -1;
+    job->indexed_grant.cwd = -1;
+    int error = pthread_mutex_init(&job->mutex, NULL);
+    if (error) { free(job); return error; }
+    error = pthread_cond_init(&job->ready, NULL);
+    if (error) {
+        pthread_mutex_destroy(&job->mutex);
+        free(job);
+        return error;
+    }
+    job->refs = 1;
+    snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
+    *result = job;
+    return 0;
+}
+
 static int close_streams(pane_job *job) {
     int error = stop_input_relay(job);
+#ifdef ASHELL_HOST_PANE
+    AShellHostCompilerLease *lease = job->compiler_lease;
+    if (lease) @synchronized (lease) {
+        // Detach before unregister can wait or free the registration. A late
+        // cancellation can no longer reach these streams or a future job.
+        lease->_registration = NULL;
+        if (lease->_cancelled && !error) error = ECANCELED;
+    }
+#endif
     ashell_unregister_owned_streams(&job->registration);
     for (int i = 0; i < 3; i++) {
         if (job->streams[i] && fclose(job->streams[i]) && !error) error = errno;
@@ -1250,6 +1315,12 @@ static int socket_options(int fd) {
     if (fcntl(fd, F_SETFD, FD_CLOEXEC)) return errno;
     return 0;
 }
+
+#ifdef ASHELL_HOST_PANE
+// ios_system exports this in ios_error.h. It also checks the session's
+// directory policy and updates its cwd without reopening a path by name.
+extern int ios_fchdir(int fd);
+#endif
 
 static void *run_pane(void *cookie) {
     pane_job *job = cookie;
@@ -1280,8 +1351,20 @@ static void *run_pane(void *cookie) {
             sigaddset(&hangup, SIGHUP);
             error = pthread_sigmask(SIG_UNBLOCK, &hangup, NULL);
         }
-        struct stat wanted, actual;
+#ifdef ASHELL_HOST_PANE
+        if (job->start_registered) {
+            ios_useNativeTTY(true);
+            // The borrowed endpoints can be pipes. Keep a reader's exit from
+            // delivering SIGPIPE to the app without changing shared fd flags.
+            sigset_t broken_pipe;
+            sigemptyset(&broken_pipe);
+            sigaddset(&broken_pipe, SIGPIPE);
+            error = pthread_sigmask(SIG_BLOCK, &broken_pipe, NULL);
+            if (!error && ios_fchdir(job->indexed_grant.cwd)) error = errno;
+        } else
+#endif
         if (!error) {
+            struct stat wanted, actual;
             ios_setDirectoryURL([NSURL fileURLWithPath:@(job->cwd) isDirectory:YES]);
             // The stock setter has no error return; confirm its actual process directory.
             if (!getcwd(observed, sizeof(observed))) error = errno;
@@ -1328,7 +1411,7 @@ static void *run_pane(void *cookie) {
             if (job->start_registered) {
                 atomic_store(&foreground_command_pid, pid);
                 if (error) ios_system(NULL); // Settle the PID reservation without dispatch.
-                else error = job->start_registered(job->command, job->indexed_argv);
+                else error = job->start_registered(job->command, job->registered_argv);
             } else {
                 ios_system(job->command);
             }
@@ -1348,15 +1431,22 @@ static void *run_pane(void *cookie) {
         ashell_close_process_grant(&job->indexed_grant);
         int stream_error = close_streams(job);
         if (!error) error = stream_error;
-        // Restore the extension process cwd before publishing completion.
-        ios_setDirectoryURL([NSURL fileURLWithPath:@(job->previous_cwd) isDirectory:YES]);
-        struct stat before, restored;
-        if (!getcwd(observed, sizeof(observed))) {
-            if (!error) error = errno;
-        } else if (stat(job->previous_cwd, &before) || stat(observed, &restored)) {
-            if (!error) error = errno;
-        } else if (before.st_dev != restored.st_dev || before.st_ino != restored.st_ino) {
-            if (!error) error = EIO;
+        // Restore the process cwd before publishing completion.
+#ifdef ASHELL_HOST_PANE
+        if (job->start_registered) {
+            if (fchdir(job->compiler_previous_cwd)) error = errno;
+        } else
+#endif
+        {
+            ios_setDirectoryURL([NSURL fileURLWithPath:@(job->previous_cwd) isDirectory:YES]);
+            struct stat before, restored;
+            if (!getcwd(observed, sizeof(observed))) {
+                if (!error) error = errno;
+            } else if (stat(job->previous_cwd, &before) || stat(observed, &restored)) {
+                if (!error) error = errno;
+            } else if (before.st_dev != restored.st_dev || before.st_ino != restored.st_ino) {
+                if (!error) error = EIO;
+            }
         }
         // Stock ios_closeSession removes its dictionary entry, but does not free stock
         // session allocations. Do not invent a private layout/free across the framework ABI.
@@ -1445,26 +1535,13 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
         }
         int expected = 0;
         if (!atomic_compare_exchange_strong(&pane_in_flight, &expected, 1)) return EBUSY;
-        int error = ENOMEM, peer = -1, child = -1, err_child = -1;
-        pane_job *job = calloc(1, sizeof(*job));
-        if (!job) { atomic_store(&pane_in_flight, 0); return ENOMEM; }
-        job->peer_control = -1;
-        job->completion_writer = -1;
-        job->indexed_grant.cwd = -1;
-        error = pthread_mutex_init(&job->mutex, NULL);
-        if (error) { free(job); atomic_store(&pane_in_flight, 0); return error; }
-        error = pthread_cond_init(&job->ready, NULL);
-        if (error) {
-            pthread_mutex_destroy(&job->mutex);
-            free(job);
-            atomic_store(&pane_in_flight, 0);
-            return error;
-        }
-        job->refs = 1;
+        int peer = -1, child = -1, err_child = -1;
+        pane_job *job;
+        int error = create_pane_job(&job);
+        if (error) { atomic_store(&pane_in_flight, 0); return error; }
         job->admission = admission;
         job->cols = cols;
         job->rows = rows;
-        snprintf(job->key, sizeof(job->key), "ashell-pane-%s", NSUUID.UUID.UUIDString.UTF8String);
         job->command = strdup(command);
         job->cwd = strdup(cwd);
         job->previous_cwd = getcwd(NULL, 0);
@@ -1478,11 +1555,11 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
         }
         if (indexed) {
             job->start_registered = start_registered;
-            job->indexed_argv = calloc(argc + 1, sizeof(*job->indexed_argv));
-            if (!job->indexed_argv) goto failed;
+            job->registered_argv = calloc(argc + 1, sizeof(*job->registered_argv));
+            if (!job->registered_argv) goto failed;
             for (size_t i = 0; i < argc; i++) {
-                job->indexed_argv[i] = strdup(indexed->argv[i]);
-                if (!job->indexed_argv[i]) goto failed;
+                job->registered_argv[i] = strdup(indexed->argv[i]);
+                if (!job->registered_argv[i]) goto failed;
             }
             error = ashell_copy_exact_process_grant(indexed->slots, indexed->count, indexed->cwd, &job->indexed_grant);
             if (error) goto failed;

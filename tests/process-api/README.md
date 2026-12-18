@@ -101,6 +101,8 @@ Build the fixture with `wasm-tools parse tests/process-api/indexed-spawn.wat -o 
 
 ## Native stock spawn
 
+Run `check-broker-simulator.sh ... --host-compiler` to exercise the Full compiler broker over Foundation XPC. The baseline predates the compiler selector. The candidate runs a registered fixture in place of Clang twice and checks literal arguments, the spawn profile, the held working directory, separate streams, exit status 23 and restoration of the caller's directory. It rejects a different command and a HOME override. Use `tests/full-make-compiler.sh` in Full to test actual compiler jobs.
+
 Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64 Simulator slice of the packaged text framework and an ios_system build exporting registered-worker exec. The fixture calls the stock C ABI to start the real `cat` with pipe stdin and a literal filename relative to the held directory. It repeats the pipe and filename check through the registered `sh -c` command. Another registered command checks argv[0], environment, redirected stderr, and a nonzero raw wait status. The fixture also checks missing and unbundled names, a misdirected stream, signal 0, EOF before reap, and release.
 
 ## Logical file creation mask
