@@ -237,28 +237,28 @@
       "sha256": "6f9dca82bfdee1be8ad0ec1e52870bee6b3e309ac29f0995a6d5a41003c26d4f"
     },
     "dash": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash-b6c176f.xcframework.zip",
-      "sha256": "e7953c104bac38fb7f63eb26b9e428d6ba754972f4ee1042ddd45e474c183efb"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash-1cef972.xcframework.zip",
+      "sha256": "92909c76fe1ca55612a59ac971f35bb1ff76da349db5a701b6f445cbe5856238"
     },
     "dashA": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA-b6c176f.xcframework.zip",
-      "sha256": "b98fa337b0f637edf43ee23a3238ce21ab6ac21d190d3e8caa8a2645ba6514f6"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA-1cef972.xcframework.zip",
+      "sha256": "77a2e24949819ebec3440695cabc8bbf920d2874fc4d0b7b7fde41301cbf7ae3"
     },
     "dashB": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashB-b6c176f.xcframework.zip",
-      "sha256": "b81bbe02a488f7423ea41c626de3b995151a3c250264496af505312a9909cb44"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashB-1cef972.xcframework.zip",
+      "sha256": "3ac7f67cc2da0b7e546ef1cefec7ecd7844101929dd8c5131f05831cfdee4fb6"
     },
     "dashC": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashC-b6c176f.xcframework.zip",
-      "sha256": "8fbb305b083e827bbccee7aaf5829c265951c618ec2e9f446b0eaec1ac54dd19"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashC-1cef972.xcframework.zip",
+      "sha256": "8676408add044629a22ac3eb22ecc58c899a2fff7b49aeb03a682fc190108d26"
     },
     "dashD": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashD-b6c176f.xcframework.zip",
-      "sha256": "4aea8437e7964b55ce2ec756ffa379d8a0b61a8478714686a13d8555b9eaee35"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashD-1cef972.xcframework.zip",
+      "sha256": "7a79f8256910b0c5addf1e03e776f4c7790fd741e87b76ef95a1de7295924355"
     },
     "dashE": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashE-b6c176f.xcframework.zip",
-      "sha256": "67c4e27f4ec76b68e8ca70099ac366038520775e6c672025be15fc79b8999ffe"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashE-1cef972.xcframework.zip",
+      "sha256": "de4fcbcf33d8007633f4d237b20125fa993576c5f4e2aaa0e508e6098e0064df"
     },
     "unrar": {
       "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/unrar.xcframework.zip",
