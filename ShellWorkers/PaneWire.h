@@ -169,3 +169,4 @@ static inline NSXPCInterface * _Nonnull ashell_spawn_broker_wire_interface(void)
 }
 
 NSObject<AShellSpawnBrokerWire> * _Nonnull ashell_spawn_broker(void);
+NSObject<AShellSpawnBrokerWire> * _Nonnull ashell_worker_spawn_broker(NSXPCConnection * _Nonnull connection);

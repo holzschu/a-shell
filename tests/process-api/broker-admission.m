@@ -148,13 +148,21 @@ void ashell_extension_disconnect(NSXPCConnection *connection) {
 
 @interface EndpointDelegate : NSObject <NSXPCListenerDelegate>
 @property(nonatomic, strong) id service;
+@property(nonatomic) BOOL compilerWorker;
 @property(nonatomic) Protocol *wire;
 @end
 @implementation EndpointDelegate
 - (BOOL)listener:(NSXPCListener *)listener shouldAcceptNewConnection:(NSXPCConnection *)connection {
     (void)listener;
     connection.exportedInterface = fixture_interface(self.wire);
-    connection.exportedObject = self.service;
+    if (self.compilerWorker) {
+        NSObject<AShellSpawnBrokerWire> *(*factory)(NSXPCConnection *) =
+            dlsym(RTLD_DEFAULT, "ashell_worker_spawn_broker");
+        if (!factory) return NO;
+        connection.exportedObject = factory(connection);
+    } else {
+        connection.exportedObject = self.service;
+    }
     [connection resume];
     return YES;
 }
@@ -1602,6 +1610,15 @@ static int check_host_compiler(NSString *cwd) {
     NSArray *args = @[@"cc", @"two words; $HOME | *", @"", @"spawn"];
     __block int error = -1, status = -1;
     void (^receive)(int, int) = ^(int result, int code) { error = result; status = code; };
+    [proxy runHostCompilerV1:@"cc" arguments:args descriptors:metadata handles:handles env:@[] reply:receive];
+    if (error != ESRCH) {
+        fprintf(stderr, "unexpected unbound compiler result: %d\n", error);
+        return 1;
+    }
+    [connection invalidate];
+    delegate.compilerWorker = YES;
+    connection = connect_broker(listener);
+    proxy = broker_proxy(connection);
     [proxy runHostCompilerV1:@"sh" arguments:args descriptors:metadata handles:handles env:@[] reply:receive];
     assert(error == ENOENT);
     [proxy runHostCompilerV1:@"cc" arguments:args descriptors:metadata handles:handles env:@[@"HOME=/"] reply:receive];

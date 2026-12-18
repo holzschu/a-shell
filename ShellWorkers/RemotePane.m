@@ -256,6 +256,7 @@ static int reserve_process_id(void) {
 @property(nonatomic) pid_t commandPID;
 @property(nonatomic, strong) NSMutableDictionary<NSString *, BrokerChild *> *children;
 @property(nonatomic, weak) NSXPCConnection *leaseConnection;
+@property(nonatomic, weak) NSXPCConnection *compilerConnection;
 @property(nonatomic, copy) NSString *leaseHome;
 @property(nonatomic, strong) NSUUID *leaseRequest;
 @property(nonatomic, copy) int (^claimLease)(void);
@@ -535,6 +536,8 @@ static NSData *terminal_identity(int fd) {
 // The registered worker remains the child observed by waitpid. Only its
 // compiler invocation runs in Full, with the streams already selected by Make.
 - (void)runHostCompilerV1:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, int))reply {
+    NSXPCConnection *incoming = NSXPCConnection.currentConnection;
+    if (!incoming || incoming != self.compilerConnection) { reply(ESRCH, 0); return; }
     AShellHostCompilerLease *lease;
     int error = 0;
     @synchronized (self) {
@@ -1320,6 +1323,13 @@ void ashell_pane_release(void *job) {
 }
 
 NSObject<AShellSpawnBrokerWire> *ashell_spawn_broker(void) { return [SpawnBroker new]; }
+
+// A noninteractive make recipe can use the compiler without an indexed job lease.
+NSObject<AShellSpawnBrokerWire> *ashell_worker_spawn_broker(NSXPCConnection *connection) {
+    SpawnBroker *broker = [SpawnBroker new];
+    broker.compilerConnection = connection;
+    return broker;
+}
 
 // ios_system runs a command on its own thread. Its queries and forks must use
 // one process domain so the child inherits the group Bash saw at startup.
