@@ -6,24 +6,39 @@
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
 
-#define CHECK(condition) do { if (!(condition)) errx(1, "line %d: %s", __LINE__, #condition); } while (0)
+// A failed assertion must terminate the disposable process even with runtime threads active.
+#define CHECK(condition) do { \
+    if (!(condition)) { \
+        fprintf(stderr, "line %d: %s\n", __LINE__, #condition); \
+        _Exit(1); \
+    } \
+} while (0)
 
 static const char *const arguments[] = {
     "driver alias with spaces", "", "two words; $HOME", "a\"b'c\\d", "source file.c", NULL,
 };
 static const char *const blocking_arguments[] = {"blocking compiler", NULL};
+static const char *const cwd_arguments[] = {"check compiler cwd", NULL};
 
 __attribute__((used, visibility("default")))
 int host_compiler_fixture(int argc, char **argv) {
-    if (argc == 1 && strcmp(argv[0], blocking_arguments[0]) == 0) {
+    bool check_cwd = argc == 1 && strcmp(argv[0], cwd_arguments[0]) == 0;
+    if (argc == 1 && (check_cwd || strcmp(argv[0], blocking_arguments[0]) == 0)) {
         char release;
         CHECK(write(fileno(thread_stdout), "R", 1) == 1);
         CHECK(read(fileno(thread_stdin), &release, 1) == 1 && release == 'G');
         pthread_testcancel();
+        if (check_cwd) {
+            FILE *source = fopen("source file.c", "r");
+            char observed = source ? fgetc(source) : '?';
+            if (source) CHECK(fclose(source) == 0);
+            CHECK(write(fileno(thread_stdout), &observed, 1) == 1);
+        }
         return 37;
     }
     CHECK(argc == 5 && argv[5] == NULL);
@@ -52,6 +67,46 @@ static void check_output(int fd, const char *expected) {
     char contents[64];
     CHECK(pread(fd, contents, sizeof(contents), 0) == (ssize_t)strlen(expected));
     CHECK(memcmp(contents, expected, strlen(expected)) == 0);
+}
+
+static void check_concurrent_cd(int directory, int errors) {
+    CHECK(mkdir("../other session", 0700) == 0);
+    int other = open("../other session", O_RDONLY | O_DIRECTORY);
+    CHECK(other >= 0);
+    int source = openat(other, "source file.c", O_WRONLY | O_CREAT | O_EXCL, 0600);
+    CHECK(source >= 0 && write(source, "S", 1) == 1 && close(source) == 0);
+    struct stat expected, observed;
+    CHECK(fstat(other, &expected) == 0 && close(other) == 0);
+    int caller = open(".", O_RDONLY | O_DIRECTORY);
+    CHECK(caller >= 0);
+    static const char session[] = "host-compiler-other-session";
+    ios_switchSession(session);
+    ios_setContext((void *)session);
+
+    int input[2], output[2];
+    CHECK(pipe(input) == 0 && pipe(output) == 0);
+    int in = input[0], out = output[1];
+    __block int result, status = -1;
+    dispatch_group_t finished = dispatch_group_create();
+    dispatch_group_async(finished, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        int command_streams[] = {in, out, errors};
+        result = ashell_host_run_compiler("clang", cwd_arguments, NULL, command_streams, directory, &status);
+    });
+    char receipt;
+    CHECK(read(output[0], &receipt, 1) == 1 && receipt == 'R');
+    char *cd[] = {"cd", "../other session", NULL};
+    CHECK(cd_main(2, cd) == 0);
+    CHECK(stat(".", &observed) == 0 && observed.st_dev == expected.st_dev && observed.st_ino == expected.st_ino);
+    CHECK(write(input[1], "G", 1) == 1);
+    CHECK(dispatch_group_wait(finished, dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC)) == 0);
+    CHECK(read(output[0], &receipt, 1) == 1 && receipt == 'S');
+    CHECK(stat(".", &observed) == 0);
+    CHECK(close(output[0]) == 0 && close(output[1]) == 0);
+    CHECK(close(input[0]) == 0 && close(input[1]) == 0);
+    ios_closeSession(session);
+    CHECK(fchdir(caller) == 0 && close(caller) == 0);
+    CHECK(observed.st_dev == expected.st_dev && observed.st_ino == expected.st_ino);
+    CHECK(result == EBUSY && status == -1);
 }
 
 static void check_compiler_cancellation(int directory, int errors) {
@@ -146,6 +201,7 @@ int main(int argc, char **argv) {
             CHECK(!getenv("ASHELL_HOST_COMPILER_FIXTURE"));
         }
         check_compiler_cancellation(directory, errors);
+        check_concurrent_cd(directory, errors);
         // A valid directory descriptor must still obey the session's directory policy.
         CHECK(ios_setMiniRoot(NSFileManager.defaultManager.currentDirectoryPath) == 1);
         int input[2];

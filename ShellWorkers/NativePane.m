@@ -114,7 +114,6 @@ typedef struct {
     char key[64];
     char *command, *cwd, *previous_cwd;
 #ifdef ASHELL_HOST_PANE
-    int compiler_previous_cwd;
     __unsafe_unretained AShellHostCompilerLease *compiler_lease;
 #endif
     char **env;
@@ -1352,6 +1351,9 @@ static void *run_pane(void *cookie) {
             error = pthread_sigmask(SIG_UNBLOCK, &hangup, NULL);
         }
 #ifdef ASHELL_HOST_PANE
+        int compiler_previous_cwd = -1;
+        struct stat compiler_directory;
+        bool compiler_entered_cwd = false;
         if (job->start_registered) {
             ios_useNativeTTY(true);
             // The borrowed endpoints can be pipes. Keep a reader's exit from
@@ -1360,7 +1362,13 @@ static void *run_pane(void *cookie) {
             sigemptyset(&broken_pipe);
             sigaddset(&broken_pipe, SIGPIPE);
             error = pthread_sigmask(SIG_BLOCK, &broken_pipe, NULL);
-            if (!error && ios_fchdir(job->indexed_grant.cwd)) error = errno;
+            if (!error && fstat(job->indexed_grant.cwd, &compiler_directory)) error = errno;
+            if (!error) {
+                compiler_previous_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+                if (compiler_previous_cwd < 0) error = errno;
+                else if (ios_fchdir(job->indexed_grant.cwd)) error = errno;
+                else compiler_entered_cwd = true;
+            }
         } else
 #endif
         if (!error) {
@@ -1434,7 +1442,19 @@ static void *run_pane(void *cookie) {
         // Restore the process cwd before publishing completion.
 #ifdef ASHELL_HOST_PANE
         if (job->start_registered) {
-            if (fchdir(job->compiler_previous_cwd)) error = errno;
+            if (compiler_previous_cwd >= 0) {
+                struct stat current;
+                // Other app sessions can change the process cwd while the compiler
+                // runs. Preserve an observed change and reject the compiler result.
+                // This check and fchdir are not atomic with external cwd changes.
+                int restore_error = 0;
+                if (compiler_entered_cwd && stat(".", &current)) restore_error = errno;
+                else if (compiler_entered_cwd && (current.st_dev != compiler_directory.st_dev ||
+                                                 current.st_ino != compiler_directory.st_ino)) restore_error = EBUSY;
+                else if (fchdir(compiler_previous_cwd)) restore_error = errno;
+                if (!error) error = restore_error;
+                close(compiler_previous_cwd);
+            }
         } else
 #endif
         {

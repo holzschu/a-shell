@@ -42,10 +42,12 @@ void ashell_host_pane_release(void *);
 // argv and prefiltered KEY=VALUE overrides are borrowed and null-terminated.
 // The three descriptors represent stdin, stdout, stderr. cwd is an open directory.
 // Returns an errno value on failure, or 0 with the command's plain exit code in status.
+// Returns EBUSY if another host job is active or cwd changed during the compiler run
+// and the change is still visible at cleanup.
 int ashell_host_run_compiler(const char *command, const char *const *argv,
                             const char *const *envp, const int streams[3], int cwd, int *status);
 #ifdef __OBJC__
-// A cancelled invocation settles its streams and restores cwd before returning
+// A cancelled invocation settles its streams and cwd cleanup before returning
 // ECANCELED. Each lease can be passed to this function only once.
 int ashell_host_run_compiler_with_lease(const char *command, const char *const *argv,
                                        const char *const *envp, const int streams[3], int cwd, int *status,

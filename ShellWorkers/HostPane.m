@@ -107,7 +107,6 @@ int ashell_host_run_compiler_with_lease(const char *command, const char *const *
         if (!error) error = create_pane_job(&job);
         if (!error) {
             job->compiler_lease = owner;
-            job->compiler_previous_cwd = -1;
             job->start_registered = start;
             job->command = strdup(command);
             job->cols = 80;
@@ -117,10 +116,6 @@ int ashell_host_run_compiler_with_lease(const char *command, const char *const *
         if (!error) error = copy_compiler_vector(argv, &job->registered_argv);
         if (!error) error = copy_compiler_vector(envp, &job->env);
         if (!error) error = prepare_compiler_streams(job, streams, cwd);
-        if (!error) {
-            job->compiler_previous_cwd = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-            if (job->compiler_previous_cwd < 0) error = errno;
-        }
         if (!error && owner) @synchronized (owner) {
             if (owner->_cancelled) error = ECANCELED;
             else owner->_registration = job->registration;
@@ -130,11 +125,10 @@ int ashell_host_run_compiler_with_lease(const char *command, const char *const *
             job->refs = 2;
             error = pthread_create(&thread, NULL, run_pane, job);
             if (!error) {
-                // A fresh joinable thread owns the cwd until its cleanup completes.
+                // Join the runner after its streams and cwd cleanup settle.
                 pthread_join(thread, NULL);
                 error = job->completion_error;
                 if (!error) *status = job->status;
-                close(job->compiler_previous_cwd);
                 drop_reference(job);
                 pthread_setcancelstate(cancellation, NULL);
                 return error;
@@ -142,7 +136,6 @@ int ashell_host_run_compiler_with_lease(const char *command, const char *const *
             job->refs = 1;
         }
         if (job) {
-            if (job->compiler_previous_cwd >= 0) close(job->compiler_previous_cwd);
             close_streams(job);
             drop_reference(job);
         }
