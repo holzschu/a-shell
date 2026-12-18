@@ -9,8 +9,8 @@
       "sha256": "329e8317cf9bee8e138da5d032330a7a1bd2473cf44c9c083cb2f0636abb8b80"
     },
     "ios_system": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/ios_system-c9599f0.xcframework.zip",
-      "sha256": "c733481f6fed43d2159b82f7ea10bb217afda803ec434d6a5f0b97104e2cb5f3"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/ios_system-dbbdcda.xcframework.zip",
+      "sha256": "5ceda9ee2a5fd9aa01708085ba738b2f08123d80f6209a6a240a32c6d9cfc81b"
     },
     "awk": {
       "url": "https://github.com/demrom/ios_system/releases/download/ios-system-preview-2c560334ecca/awk.xcframework.zip",
@@ -49,8 +49,8 @@
       "sha256": "58b9fe593c232a308e2c72c452457138b3d2c5109b17d42da3e1c81b84be4c29"
     },
     "text": {
-      "url": "https://github.com/demrom/ios_system/releases/download/ios-system-preview-2c560334ecca/text.xcframework.zip",
-      "sha256": "e6851aae912cfd0dd5cdf99f24b06c35df26bd82f3ed81566add6e6802381e4d"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/text-dbbdcda.xcframework.zip",
+      "sha256": "573df5e085e0f79527cabe56fc58318b8946c13ff95a6a1ac50e604ad120844e"
     },
     "network_ios": {
       "url": "https://github.com/holzschu/network_ios/releases/download/v0.2/network_ios.xcframework.zip",
@@ -237,28 +237,28 @@
       "sha256": "6f9dca82bfdee1be8ad0ec1e52870bee6b3e309ac29f0995a6d5a41003c26d4f"
     },
     "dash": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash.xcframework.zip",
-      "sha256": "219c1e8a38956c33337cef2d098a8d5c3d3190b65f8f276138e540354ea43d9d"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash-b6c176f.xcframework.zip",
+      "sha256": "e7953c104bac38fb7f63eb26b9e428d6ba754972f4ee1042ddd45e474c183efb"
     },
     "dashA": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA.xcframework.zip",
-      "sha256": "1fce2f0e7da9ec4402c804b5d93197e8fcb50efe25d8e60e0e35afb6101aa24a"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA-b6c176f.xcframework.zip",
+      "sha256": "b98fa337b0f637edf43ee23a3238ce21ab6ac21d190d3e8caa8a2645ba6514f6"
     },
     "dashB": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashB.xcframework.zip",
-      "sha256": "25533d4f7752a420509b3cb4ab01c66e453a25c3dbfc0c07b92d754ae47b3774"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashB-b6c176f.xcframework.zip",
+      "sha256": "b81bbe02a488f7423ea41c626de3b995151a3c250264496af505312a9909cb44"
     },
     "dashC": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashC.xcframework.zip",
-      "sha256": "353d346ec2ee737db72649f8ed4d224d2a8aa73f52ddea61fdc75798d7423c1d"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashC-b6c176f.xcframework.zip",
+      "sha256": "8fbb305b083e827bbccee7aaf5829c265951c618ec2e9f446b0eaec1ac54dd19"
     },
     "dashD": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashD.xcframework.zip",
-      "sha256": "7fc0065bb0c6e830ac40ff021c4b09034376abe02a30caa839d49e6717649ada"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashD-b6c176f.xcframework.zip",
+      "sha256": "4aea8437e7964b55ce2ec756ffa379d8a0b61a8478714686a13d8555b9eaee35"
     },
     "dashE": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashE.xcframework.zip",
-      "sha256": "a557b33fd88faf0cc1d831619872242b13022b5defe95e50171ff2e8bb34c083"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashE-b6c176f.xcframework.zip",
+      "sha256": "67c4e27f4ec76b68e8ca70099ac366038520775e6c672025be15fc79b8999ffe"
     },
     "unrar": {
       "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/unrar.xcframework.zip",
@@ -279,6 +279,10 @@
     "jq": {
       "url": "https://github.com/fprimex/jq/releases/download/ios/jq.xcframework.zip",
       "sha256": "d3c4486e5ed788995b0ad9586465d3407e463d90f4e91b843846cabfe21f297f"
+    },
+    "WasmKitCommand": {
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/WasmKitCommand-e7c23a9.xcframework.zip",
+      "sha256": "6d6323af9e5241d710d362cefceb1ce6bdacf346a90aff91910c5039e35ebdfa"
     }
   },
   "artifacts": {
@@ -873,15 +877,6 @@
       "revision": "0ae1b4e7e3a31bc8cb57ab27ea0869e9e5e3f3f2",
       "frameworks": {
         "curl-impersonate": "curl-impersonate.xcframework.zip"
-      }
-    },
-    "a-shell-WasmKitCommand": {
-      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/WasmKitCommand-e68b63e.xcframework.zip",
-      "sha256": "9b1aeba1802165ecf407821f4ceebe49b800997f5b3c5859d4bce595d3a9401a",
-      "run": "https://github.com/holzschu/WasmKitCommand/actions/runs/49740577170/attempts/1",
-      "revision": "e68b63edcf8701c0dada7fa10cbf616ca5f2c39a",
-      "frameworks": {
-        "WasmKitCommand": null
       }
     },
     "a-shell-cbc-framework": {
