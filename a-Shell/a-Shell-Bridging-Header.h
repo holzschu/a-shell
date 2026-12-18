@@ -41,6 +41,10 @@ static inline pid_t ashellWaitWorker(pid_t pid, int *status, int options) {
 // Existing ios_system status setter; pthread cancellation skips a command return.
 void set_session_errno(int status);
 
+// ios_system's argv-based shell dispatch and per-process exit status.
+int ios_execv(const char *path, char *const argv[]);
+int ios_pidStatus(pid_t pid);
+
 int codex_ios_export_default_home(void);
 
 void *ashell_scene_register_command_input(int fd);

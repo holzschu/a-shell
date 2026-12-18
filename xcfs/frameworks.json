@@ -836,6 +836,7 @@
       }
     },
     "llvm-project-xcframeworks": {
+      "required": true,
       "url": "https://nightly.link/demrom/llvm-project/actions/artifacts/12571115353.zip",
       "sha256": "618256352360d0d7670a059cbd892027e6a622ba87a7ab3afcf7cd7ab54040b1",
       "run": "https://github.com/demrom/llvm-project/actions/runs/40104602095/attempts/1",

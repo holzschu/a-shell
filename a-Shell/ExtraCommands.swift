@@ -2379,6 +2379,141 @@ public func startInteractive() {
     }
 }
 
+private typealias LLVMMain = @convention(c) (Int32, UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32
+
+private func nativeLLVMMain(_ name: String) -> LLVMMain? {
+    guard let framework = Bundle.main.privateFrameworksURL?.appendingPathComponent("\(name).framework/\(name)"),
+          let handle = dlopen(framework.path, RTLD_LAZY | RTLD_GLOBAL | RTLD_FIRST) else { return nil }
+    guard let entry = dlsym(handle, "main") else {
+        dlclose(handle)
+        return nil
+    }
+    return unsafeBitCast(entry, to: LLVMMain.self)
+}
+
+private let nativeClangMain = nativeLLVMMain("clang")
+private let nativeWasmLinkerMain = nativeLLVMMain("lld")
+private let forkLinkerOption = "--ashell-fork-postlink"
+
+@_cdecl("ashellClang")
+public func ashellClang(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let argv, argc > 0 else { return 1 }
+    guard let compiler = nativeClangMain else {
+        fputs("clang: could not load the bundled clang framework.\n", thread_stderr)
+        return 1
+    }
+    // The driver has already expanded the SDK flags for these frontend jobs.
+    // Prepending them again hides the -cc1 selector from Clang.
+    if argc > 1, let first = argv[1], String(cString: first).hasPrefix("-cc1") {
+        return compiler(argc, argv)
+    }
+    let profile = ios_getenv("ASHELL_POSIX_PROFILE").map { String(cString: $0) } ?? ""
+    if profile.isEmpty || profile == "ordinary" {
+        return compiler(argc, argv)
+    }
+    guard profile == "spawn" || profile == "fork" else {
+        fputs("clang: ASHELL_POSIX_PROFILE must be ordinary, spawn, or fork.\n", thread_stderr)
+        return 2
+    }
+    guard let library = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first else {
+        return 1
+    }
+    let sdk = library.appendingPathComponent("ashell-posix-sdk")
+    let compileFlags = sdk.appendingPathComponent("posix-compile.rsp").path
+    let linkFlags = sdk.appendingPathComponent("\(profile).rsp").path
+    guard FileManager.default.isReadableFile(atPath: compileFlags),
+          FileManager.default.isReadableFile(atPath: linkFlags) else {
+        fputs("clang: process SDK files are missing. Run 'pkg install llvm-22'.\n", thread_stderr)
+        return 1
+    }
+    var options = [
+        "-I" + sdk.appendingPathComponent("include").path, "@" + compileFlags,
+        "--start-no-unused-arguments", "-L" + sdk.appendingPathComponent("lib").path,
+        "-Wl,@" + linkFlags
+    ]
+    if profile == "fork" {
+        // WASI Clang checks execute access before selecting an absolute -fuse-ld
+        // path, even for scripts inside the app's writable container on iOS.
+        // Keep its normal wasm-ld job and mark only the fork link.
+        options += ["-Wl," + forkLinkerOption, "--no-wasm-opt"]
+    }
+    options.append("--end-no-unused-arguments")
+
+    let extraArguments = options.map { strdup($0) }
+    defer { extraArguments.forEach { free($0) } }
+    guard extraArguments.allSatisfy({ $0 != nil }) else {
+        fputs("clang: could not allocate SDK arguments.\n", thread_stderr)
+        return 1
+    }
+    let originalArguments = UnsafeBufferPointer(start: argv, count: Int(argc))
+    var arguments = [argv[0]] + extraArguments + originalArguments.dropFirst() + [nil]
+    return arguments.withUnsafeMutableBufferPointer {
+        compiler(Int32($0.count - 1), $0.baseAddress)
+    }
+}
+
+// For long jobs Clang writes each argument double-quoted, with only quotes and
+// backslashes escaped. Leave nested linker response files for LLD to expand.
+private func clangLinkerResponseArguments(at path: String) -> [String]? {
+    guard let contents = try? String(contentsOfFile: path, encoding: .utf8),
+          let argument = try? NSRegularExpression(pattern: #"\G"((?:[^"\\]|\\["\\])*)" "#) else {
+        return nil
+    }
+    let text = contents as NSString
+    let matches = argument.matches(in: contents, range: NSRange(location: 0, length: text.length))
+    guard let last = matches.last, NSMaxRange(last.range) == text.length else { return nil }
+    return matches.map {
+        text.substring(with: $0.range(at: 1))
+            .replacingOccurrences(of: #"\\(["\\])"#, with: "$1", options: .regularExpression)
+    }
+}
+
+private func forkLinkerArguments(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>) -> [String]? {
+    guard let args = convertCArguments(argc: argc, argv: argv) else { return nil }
+    var linkerArguments = Array(args.dropFirst())
+    if linkerArguments.count == 1, let response = linkerArguments.first, response.hasPrefix("@"),
+       let profile = ios_getenv("ASHELL_POSIX_PROFILE"), String(cString: profile) == "fork",
+       let expanded = clangLinkerResponseArguments(at: String(response.dropFirst())) {
+        linkerArguments = expanded
+    }
+    guard let marker = linkerArguments.firstIndex(of: forkLinkerOption) else { return nil }
+    linkerArguments.remove(at: marker)
+    return linkerArguments
+}
+
+@_cdecl("ashellWasmLinker")
+public func ashellWasmLinker(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard let argv, argc > 0 else { return 1 }
+    guard let linkerArguments = forkLinkerArguments(argc: argc, argv: argv) else {
+        guard let linker = nativeWasmLinkerMain else {
+            fputs("wasm-ld: could not load the bundled lld framework.\n", thread_stderr)
+            return 1
+        }
+        return linker(argc, argv)
+    }
+    guard let script = Bundle.main.resourceURL?.appendingPathComponent("bin/ashell-wasm-link") else {
+        fputs("wasm-ld: could not locate the fork linker launcher.\n", thread_stderr)
+        return 1
+    }
+    let allocated = (["/bin/sh", script.path] + linkerArguments).map { strdup($0) }
+    defer { allocated.forEach { free($0) } }
+    guard allocated.allSatisfy({ $0 != nil }) else {
+        fputs("wasm-ld: could not allocate fork linker arguments.\n", thread_stderr)
+        return 1
+    }
+    var command = allocated + [nil]
+    let pid = ios_fork()
+    guard pid > 0 else {
+        fputs("wasm-ld: could not allocate the fork linker process.\n", thread_stderr)
+        return 1
+    }
+    defer { ios_releaseThreadId(pid) }
+    let result = command.withUnsafeMutableBufferPointer { ios_execv("/bin/sh", $0.baseAddress) }
+    ios_waitpid(pid)
+    let status = ios_pidStatus(pid)
+    return status >= 0 ? status : (result == 0 ? 1 : result)
+}
+
 @_cdecl("needLLVM")
 public func needLLVM(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
     guard let args = convertCArguments(argc: argc, argv: argv) else { return 1 }
@@ -2439,7 +2574,7 @@ public func updateCommands(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutable
         addCommandList(Bundle.main.path(forResource: "llvmDictionary", ofType: "plist"))
     } else {
         // "llvm-dis", "opt", "llvm-link", "lli", "llc": bitcode-based commands. Removed now.
-        for command in ["lld", "ld", "ar", "ranlib", "wasm-ld", "lld-link", "ld.lld", "ld64.lld", "clang", "clang++"] {
+        for command in ["lld", "ld", "ar", "ranlib", "wasm-ld", "lld-link", "ld.lld", "ld64.lld", "clang", "clang++", "cc"] {
             // All these commands use "main", so "false" so as not to replace all "main" commands:
             replaceCommand(command, "needLLVM", false)
         }
