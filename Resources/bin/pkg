@@ -48,51 +48,131 @@ search() {
 	fi
 }
 
-install() {
-	for name in $@
+install_package() {
+	case "$1" in
+		''|.|..|*[!A-Za-z0-9._+~-]*)
+			echo "Invalid package name: $1" >&2
+			return 1
+			;;
+	esac
+	echo "Downloading $1"
+	# Native mkdir is available before the Wasm interpreter starts.
+	download_dir=
+	for attempt in 1 2 3 4 5 6 7 8 9 10
 	do
+		candidate="${TMPDIR:-/tmp}/pkg.$$.$attempt"
+		if "$APPDIR/bin/mkdir" -m 700 "$candidate" 2>/dev/null
+		then
+			download_dir=$candidate
+			break
+		fi
+	done
+	if [ -z "$download_dir" ]
+	then
+		echo "Could not create a temporary directory for $1" >&2
+		return 1
+	fi
+	installer="$download_dir/$1"
+	package_status=0
+	if ! response=$("$APPDIR/bin/curl" -gfLsS -w '%{http_code}' "$server/packages/$1" -o "$installer") ||
+		[ "$response" != "$expected" ] || [ ! -s "$installer" ]
+	then
+		echo "Could not download $1" >&2
+		package_status=1
+	elif ! "$APPDIR/bin/chmod" +x "$installer" || ! "$APPDIR/bin/sh" "$installer"
+	then
+		echo "Could not install $1" >&2
+		package_status=1
+	fi
+	"$APPDIR/bin/rm" -f "$installer"
+	"$APPDIR/bin/rmdir" "$download_dir"
+	if [ "$package_status" -eq 0 ]
+	then
+		echo Done
+	fi
+	return "$package_status"
+}
+
+install() {
+	if [ "$#" -eq 0 ]
+	then
+		echo "Expected a package name" >&2
+		return 1
+	fi
+	# curl -f accepts redirects without a Location header.
+	case "$server" in
+		file://*) expected=000 ;;
+		*) expected=200 ;;
+	esac
+	install_status=0
+	for name in "$@"
+	do
+		if [ -z "$name" ]
+		then
+			echo "Expected a package name" >&2
+			install_status=1
+			continue
+		fi
 		if [ $# -ge 2 ]
 		then
-			echo Processing $name
+			echo "Processing $name"
 		fi
-		$APPDIR/bin/curl -L $server/list --silent | $APPDIR/bin/grep ^$name > $TMPDIR/packageList
-		length=`wc -l < $TMPDIR/packageList`
-		if [ $length -eq 0 ]
+		# The last three characters are curl's status, even for a list without a final newline.
+		if ! catalog=$("$APPDIR/bin/curl" -gfLsS -w '%{http_code}' "$server/list") ||
+			[ "${catalog%???}$expected" != "$catalog" ]
 		then
-			echo Package $name not found
-		elif [ $length -eq 1 ]
-		then
-			packageName=`cat $TMPDIR/packageList`
-			echo Downloading $packageName
-			$APPDIR/bin/curl -L $server/packages/$packageName -o $TMPDIR/$packageName --silent
-			$APPDIR/bin/chmod +x $TMPDIR/$packageName
-			$APPDIR/bin/sh $TMPDIR/$packageName
-			$APPDIR/bin/rm $TMPDIR/$packageName
-			echo Done
-		else
-			packageFound=0
-			for packageName in `cat $TMPDIR/packageList`
-			do
-				if [ $packageName = $name ]
-				then
-					echo Downloading $packageName
-					$APPDIR/bin/curl -L $server/packages/$packageName -o $TMPDIR/$packageName --silent
-					$APPDIR/bin/chmod +x $TMPDIR/$packageName
-					$APPDIR/bin/sh $TMPDIR/$packageName
-					$APPDIR/bin/rm $TMPDIR/$packageName
-					packageFound=1
-					echo Done
+			echo "Could not download package list" >&2
+			install_status=1
+			continue
+		fi
+		catalog=${catalog%???}
+		packageName=
+		alternatives=
+		# Split only on newlines without feeding the catalog through a heredoc.
+		saved_ifs=$IFS
+		saved_flags=$-
+		IFS='
+'
+		set -f
+		for entry in $catalog
+		do
+			case "$entry" in
+				"$name")
+					packageName=$entry
+					alternatives=
 					break
-				fi
-			done
-			if [ $packageFound -eq 0 ]
-			then
-				echo Package name $name unclear. Did you mean:
-				$APPDIR/bin/cat $TMPDIR/packageList
-			fi
+					;;
+				"$name"*)
+					if [ -z "$packageName" ]
+					then
+						packageName=$entry
+					else
+						alternatives="$alternatives
+$entry"
+					fi
+					;;
+			esac
+		done
+		IFS=$saved_ifs
+		case "$saved_flags" in
+			*f*) ;;
+			*) set +f ;;
+		esac
+		if [ -z "$packageName" ]
+		then
+			echo "Package $name not found" >&2
+			install_status=1
+			continue
+		elif [ -n "$alternatives" ]
+		then
+			echo "Package name $name unclear. Did you mean:" >&2
+			printf '%s\n' "$packageName$alternatives" >&2
+			install_status=1
+			continue
 		fi
-		$APPDIR/bin/rm $TMPDIR/packageList
+		install_package "$packageName" || install_status=1
 	done
+	return "$install_status"
 }
 
 remove() {
@@ -119,7 +199,7 @@ remove() {
 case $1 in
 	install|update|upgrade) 
 	    shift
-	    install $@
+	    install "$@"
 	    ;;
 	list) list;;
 	remove|uninstall) 
