@@ -2469,14 +2469,18 @@ private func clangLinkerResponseArguments(at path: String) -> [String]? {
 }
 
 private func forkLinkerArguments(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>) -> [String]? {
-    guard let args = convertCArguments(argc: argc, argv: argv) else { return nil }
+    guard let profile = ios_getenv("ASHELL_POSIX_PROFILE"), String(cString: profile) == "fork",
+          let args = convertCArguments(argc: argc, argv: argv) else { return nil }
     var linkerArguments = Array(args.dropFirst())
     if linkerArguments.count == 1, let response = linkerArguments.first, response.hasPrefix("@"),
-       let profile = ios_getenv("ASHELL_POSIX_PROFILE"), String(cString: profile) == "fork",
        let expanded = clangLinkerResponseArguments(at: String(response.dropFirst())) {
         linkerArguments = expanded
     }
-    guard let marker = linkerArguments.firstIndex(of: forkLinkerOption) else { return nil }
+    // Clang places the marker immediately after the SDK response file.
+    // The same spelling after -o is an ordinary filename.
+    guard let marker = linkerArguments.firstIndex(of: forkLinkerOption), marker > 0,
+          linkerArguments[marker - 1].hasPrefix("@"),
+          linkerArguments[marker - 1].hasSuffix("/ashell-posix-sdk/fork.rsp") else { return nil }
     linkerArguments.remove(at: marker)
     return linkerArguments
 }

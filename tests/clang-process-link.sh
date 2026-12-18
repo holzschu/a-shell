@@ -19,6 +19,9 @@ cat > 'archive member.c' <<'C'
 int value(void) { return 42; }
 C
 clang -c 'archive member.c' -o 'archive member.o'
+# An output filename can have the same spelling as the internal driver marker.
+wasm-ld --no-entry 'archive member.o' -o --ashell-fork-postlink
+test -s ./--ashell-fork-postlink
 ar rcs 'values file.a' 'archive member.o'
 clang 'main file.c' 'values file.a' -o 'ordinary file.wasm'
 "$run" 'ordinary file.wasm'
@@ -84,7 +87,8 @@ mkdir target.wasm
 echo unrelated > target.wasm/final.wasm
 cp "$1" "$2"
 SH
-if HOME="$PWD/fixture" wasm-ld --ashell-fork-postlink --no-entry 'archive member.o' -o target.wasm; then
+: > fixture/Library/ashell-posix-sdk/fork.rsp
+if HOME="$PWD/fixture" ASHELL_POSIX_PROFILE=fork wasm-ld "@$PWD/fixture/Library/ashell-posix-sdk/fork.rsp" --ashell-fork-postlink --no-entry 'archive member.o' -o target.wasm; then
     echo 'wasm-ld accepted a directory as its output file' >&2
     exit 1
 fi
