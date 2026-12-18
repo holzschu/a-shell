@@ -1451,7 +1451,7 @@ static void *run_pane(void *cookie) {
                 if (compiler_entered_cwd && stat(".", &current)) restore_error = errno;
                 else if (compiler_entered_cwd && (current.st_dev != compiler_directory.st_dev ||
                                                  current.st_ino != compiler_directory.st_ino)) restore_error = EBUSY;
-                else if (fchdir(compiler_previous_cwd)) restore_error = errno;
+                else if (compiler_entered_cwd && fchdir(compiler_previous_cwd)) restore_error = errno;
                 if (!error) error = restore_error;
                 close(compiler_previous_cwd);
             }
