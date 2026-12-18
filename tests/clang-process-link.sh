@@ -76,6 +76,20 @@ test -s fork.map
 test "$(stat -f %Sp 'fork multiple inputs.wasm' | cut -c 4)" = x
 "$run" 'fork multiple inputs.wasm'
 
+# Make the output a directory while the external SDK is processing the link.
+mkdir -p fixture/Library/ashell-posix-sdk/tools
+cat > fixture/Library/ashell-posix-sdk/tools/ashell-postlink <<'SH'
+set -eu
+mkdir target.wasm
+echo unrelated > target.wasm/final.wasm
+cp "$1" "$2"
+SH
+if HOME="$PWD/fixture" wasm-ld --ashell-fork-postlink --no-entry 'archive member.o' -o target.wasm; then
+    echo 'wasm-ld accepted a directory as its output file' >&2
+    exit 1
+fi
+grep -Fx unrelated target.wasm/final.wasm
+
 rc=0
 ASHELL_POSIX_PROFILE=unknown cc -c 'main file.c' -o invalid.o 2> profile-error.log || rc=$?
 test "$rc" -eq 2

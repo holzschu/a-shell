@@ -2,16 +2,12 @@
 # Clang's WASI driver supplies the output as its final "-o FILE" pair.
 set -eu
 
-previous=
-output=
+# The driver owns the scratch directory and renames the finished file.
+work=$1
+shift
 for arg do
-    previous=$output
     output=$arg
 done
-if [ "$previous" != -o ] || [ -z "$output" ]; then
-    echo 'ashell-wasm-link: expected Clang to supply -o FILE' >&2
-    exit 2
-fi
 if [ "$output" = /dev/null ]; then
     wasm-ld "$@"
     exit $?
@@ -21,33 +17,6 @@ if [ ! -r "$postlink" ]; then
     echo "ashell-wasm-link: missing fork post-link launcher: $postlink" >&2
     exit 1
 fi
-
-case $output in
-    -) parent=${TMPDIR:-$PWD} ;;
-    /*) parent=${output%/*}/ ;;
-    *) output=$PWD/$output
-       parent=${output%/*}/ ;;
-esac
-if [ "$output" != - ] && [ -d "$output" ]; then
-    echo "ashell-wasm-link: output is a directory: $output" >&2
-    exit 1
-fi
-
-# Create private scratch on the destination filesystem, as the SDK launcher does.
-i=0
-while :; do
-    work=${parent%/}/.ashell-link.$$.$i
-    if (umask 077; mkdir "$work") 2>/dev/null; then
-        break
-    fi
-    i=$((i + 1))
-    if [ "$i" -eq 32 ] || { [ ! -e "$work" ] && [ ! -L "$work" ]; }; then
-        echo "ashell-wasm-link: cannot create a temporary directory in $parent" >&2
-        exit 1
-    fi
-done
-trap 'rm -rf -- "${work:?}"' EXIT
-trap 'exit 1' HUP INT TERM
 
 # LLD uses the last -o. Keep its original argv intact, including SDK response files.
 mkdir "$work/raw"
@@ -65,5 +34,4 @@ if [ "$output" = - ]; then
     cat "$work/final.wasm"
 else
     chmod +x "$work/final.wasm"
-    mv -f "$work/final.wasm" "$output"
 fi

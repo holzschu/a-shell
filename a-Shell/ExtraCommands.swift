@@ -2495,7 +2495,39 @@ public func ashellWasmLinker(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutab
         fputs("wasm-ld: could not locate the fork linker launcher.\n", thread_stderr)
         return 1
     }
-    let allocated = (["/bin/sh", script.path] + linkerArguments).map { strdup($0) }
+    return runForkLinker(linkerArguments) { work in
+        runForkLinkerScript(["/bin/sh", script.path, work] + linkerArguments)
+    }
+}
+
+private func runForkLinker(_ arguments: [String], run: (String) -> Int32) -> Int32 {
+    guard arguments.count >= 2, arguments[arguments.count - 2] == "-o",
+          let output = arguments.last, !output.isEmpty else {
+        fputs("wasm-ld: expected Clang to supply -o FILE.\n", thread_stderr)
+        return 2
+    }
+    let file = output != "-" && output != "/dev/null"
+    let manager = FileManager.default
+    let path = output.hasPrefix("/") ? output : manager.currentDirectoryPath + "/" + output
+    let parent = file ? (path as NSString).deletingLastPathComponent : manager.temporaryDirectory.path
+    let work = parent + "/.ashell-link." + UUID().uuidString
+    guard mkdir(work, 0o700) == 0 else {
+        fputs("wasm-ld: cannot create temporary link directory.\n", thread_stderr)
+        return 1
+    }
+    defer { try? manager.removeItem(atPath: work) }
+    let status = run(work)
+    guard status == 0, file else { return status }
+    // A directory can appear during Asyncify. mv would overwrite a file inside it.
+    guard Darwin.rename(work + "/final.wasm", path) == 0 else {
+        fputs("wasm-ld: cannot install output at \(output): \(String(cString: strerror(errno)))\n", thread_stderr)
+        return 1
+    }
+    return 0
+}
+
+private func runForkLinkerScript(_ args: [String]) -> Int32 {
+    let allocated = args.map { strdup($0) }
     defer { allocated.forEach { free($0) } }
     guard allocated.allSatisfy({ $0 != nil }) else {
         fputs("wasm-ld: could not allocate fork linker arguments.\n", thread_stderr)
