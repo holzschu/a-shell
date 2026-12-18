@@ -106,3 +106,19 @@ Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64
 ## Logical file creation mask
 
 Run `check-broker-simulator.sh ... --umask` with the same ios_system runtime on both rows. The fixture checks the default and invalid requests over XPC, changes the parent's mask after preparing a child, and observes the inherited mask and isolated changes through the worker's process-control entry. Creating a Darwin file while the logical mask is `0777` must produce the same mode as before the logical change. The `--native-stock` mode also checks the scene entry and verifies that a child retains its mask through staged native exec.
+
+## Ordered spawn open actions
+
+Build `spawn-addopen.c` with the SDK's `spawn` profile and run it through `wasmkit` from a fresh writable directory. Use a runtime that supports the `ASHELL_PROCESS_OPEN` action in both spawn imports. The module spawns itself by pathname, so give the `.wasm` file its execute bit and pass the relative path explicitly. Run the following in a Dash script with `spawn-addopen.wasm` and no other fixture files in the current directory.
+
+```sh
+chmod +x spawn-addopen.wasm
+printf 'parent stdin\n' > stdin
+wasmkit ./spawn-addopen.wasm < stdin
+```
+
+Expect status 0 and `spawn-addopen-ok`. The child receives EOF on fd 0, writes through fd 13, observes fd 12 and the inherited close-on-exec fd 14 closed, reads the cwd marker, and exits 23. The parent still has its original fd 12, fd 14 and stdin. The probe checks the created bytes and mode, a failed open with an untouched PID, an absolute symlink refused by the directory grant, and `spawnp` preserving the first open failure without replaying an exclusive creation. The next registered `/bin/sh` appends to the output and exits 0. Compile the same source with native `cc` and run it in a separate fresh directory with the same stdin for a libc reference; the capability and PATH-replay assertions run in WASI.
+
+In a separate fresh writable directory run `wasmkit ./spawn-addopen.wasm --stock-errors`. Expect status 0 and `spawn-stock-errors-ok`. The probe checks that a non-executable PATH candidate for registered `sh` does not hide a missing redirect, and that an unknown command returns ENOENT for a PATH miss or EACCES when its PATH candidate lacks execute bits. Each failure leaves the PID untouched. With SIGTERM blocked by the guest and no Wasm shell installed, spawning the native `/bin/sh` returns ENOTSUP before creating the redirected output.
+
+For a real consumer, use the unmodified Samurai 1.3 source and the pinned `ports/full-source/samurai-job` fixture from a-Shell-commands. Run `ASHELL_POSIX_PROFILE=spawn make CC=clang samu` and use the exact resulting bytes as `samu.wasm`. The job invoked by `wasmkit "$samu" -C samurai-job -j1 < parent-stdin` must observe EOF, copy `input.txt` byte for byte and report `child stderr`. The `fails` target reports child status 23 and returns 1. A subsequent default-target invocation must return 0.

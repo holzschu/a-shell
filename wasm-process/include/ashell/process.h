@@ -24,6 +24,7 @@ enum {
     ASHELL_WAIT_STOPPED = 4,
     ASHELL_WAIT_CONTINUED = 8,
     ASHELL_PROCESS_MAX_VECTOR = 4096,
+    ASHELL_PROCESS_SPAWN_ACTION_ERRNO_BASE = 0x10000,
 };
 
 typedef struct {
@@ -37,6 +38,17 @@ typedef struct {
     int32_t target;
 } ashell_process_action;
 
+// Payload referenced by the source word of an OPEN action. The path is a
+// UTF-8 byte slice. Flags use wasm32-wasip1 fcntl.h values, not host flags.
+typedef struct {
+    ashell_process_slice path;
+    uint32_t flags;
+    uint32_t mode;
+} ashell_process_open_action;
+
+// Set this bit in either spawn import's action_count to opt into tagged errno.
+#define ASHELL_PROCESS_SPAWN_TAG_ERRORS UINT32_C(0x80000000)
+
 enum {
     ASHELL_PROCESS_DUP2 = 1,
     ASHELL_PROCESS_CLOSE = 2,
@@ -45,15 +57,20 @@ enum {
     ASHELL_PROCESS_SPAWN_GROUP = 3,
     ASHELL_PROCESS_SPAWN_MASK = 4,
     ASHELL_PROCESS_SPAWN_IGNORE = 5,
+    // source = guest address of an ashell_process_open_action; target = fd.
+    ASHELL_PROCESS_OPEN = 6,
 };
 
 /* Strings are UTF-8 byte slices, not C strings. A request never borrows guest
  * memory after returning. Failures are negative Preview 1 errno values.
  * Output pointers must be writable wasm32 addresses, not NULL C pointers.
- * The command-line broker currently requires argv[0] to equal path and a slash
- * in path if SEARCH_PATH is clear. Nonempty actions require FD-capable hosts.
- * The child starts in the host command's initial directory; guest chdir is not
- * propagated to this version of the import. Unreaped children are cancelled
+ * The registered-command broker selects the command from path. Nonempty
+ * actions require FD-capable hosts. The exact broker inherits the retained
+ * guest cwd. When opted in, plain ENOENT means the command was absent. An
+ * ENOENT after the registration check returns
+ * -(ASHELL_PROCESS_SPAWN_ACTION_ERRNO_BASE + ENOENT). Legacy hosts may
+ * impose additional argument and cwd restrictions.
+ * Unreaped children are cancelled
  * and reaped by the host when their guest invocation ends. WebView keyboard
  * input is delivered to the guest and is not forwarded to a child tty. */
 ASHELL_PROCESS_IMPORT("process_spawn")
@@ -67,7 +84,11 @@ int32_t ashell_process_spawn(
 /* Start a WASI image opened relative to a directory capability. The broker
  * adopts the live table after ordered file actions and CLOEXEC filtering.
  * The action vector allows up to 4096 file actions plus the optional three
- * trailing group, mask, and ignore records. */
+ * trailing group, mask, and ignore records. After image lookup,
+ * opted-in failures return
+ * -(ASHELL_PROCESS_SPAWN_ACTION_ERRNO_BASE + errno). A PATH search or shell
+ * fallback must stop on a tagged failure. Requests without the opt-in bit
+ * receive plain errno values. */
 ASHELL_PROCESS_IMPORT("process_spawn_at")
 int32_t ashell_process_spawn_at(
     uint32_t directory, const char *path, uint32_t path_length,

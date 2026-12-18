@@ -44,6 +44,21 @@ __attribute__((used, visibility("default"))) int ashell_host_process_control(int
     return result;
 }
 
+static int openNullDevice(int access, int *opened) {
+    if (access != O_RDONLY && access != O_WRONLY && access != O_RDWR) return EINVAL;
+    *opened = open("/dev/null", access | O_CLOEXEC | O_NOFOLLOW);
+    return *opened < 0 ? errno : 0;
+}
+
+// A scene can prepare spawn redirections before the child has a worker lease.
+// Keep this separate from the worker callback, which must go through its broker.
+__attribute__((used, visibility("default"))) int ashell_scene_open_null_device(int access, int *opened) {
+    if (!opened) return EINVAL;
+    *opened = -1;
+    if (hostCommandPid() < 0) return ENOTSUP;
+    return openNullDevice(access, opened);
+}
+
 // Bind the guest's initial "." and "/" to the same directory, even if a
 // sibling changes cwd between opens. The interpreter owns both descriptors.
 __attribute__((used, visibility("default"))) int ashell_scene_open_indexed_preopens(int *cwd, int *root) {
@@ -490,9 +505,9 @@ static NSData *terminal_identity(int fd) {
 - (void)openNullDeviceV1:(int)access reply:(void (^)(int, NSFileHandle *))reply {
     NSXPCConnection *incoming = NSXPCConnection.currentConnection;
     if (!incoming || incoming != self.leaseConnection || !self.leaseRequest) { reply(ESRCH, nil); return; }
-    if (access != O_RDONLY && access != O_WRONLY && access != O_RDWR) { reply(EINVAL, nil); return; }
-    int fd = open("/dev/null", access | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) { reply(errno, nil); return; }
+    int fd = -1;
+    int error = openNullDevice(access, &fd);
+    if (error) { reply(error, nil); return; }
     reply(0, [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES]);
 }
 

@@ -1,6 +1,7 @@
 #pragma once
 #import "PaneWire.h"
 #include "ProcessGrantWire.h"
+#include <string.h>
 
 // Shared by the host and the extension. The worker passes its synchronous
 // XPC proxy; a command running in the host passes a local broker instead.
@@ -127,13 +128,24 @@ static void release_indexed_fork(void *job) {
     if (job) CFRelease(job);
 }
 
+static NSString *native_stock_spawn_name(const char *path) {
+    // Resolve the conventional shell path through the registered placeholder.
+    return ashell_stock_command_name(path && strcmp(path, "/bin/sh") == 0 ? "sh" : path);
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_check_stock_command(const char *path) {
+    @autoreleasepool {
+        return native_stock_spawn_name(path) ? 0 : ENOENT;
+    }
+}
+
 static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *path, int cwd,
         const char *const *argv, const char *const *envp, const int streams[3], void **job, int *pid) {
     if (job) *job = NULL;
     if (pid) *pid = 0;
     if (!job || !pid || !streams) return EINVAL;
     @autoreleasepool {
-        NSString *name = ashell_stock_command_name(path);
+        NSString *name = native_stock_spawn_name(path);
         if (!name) return ENOENT;
         ashell_process_grant_slot slots[] = {
             {{streams[0], 0, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_READ}, NULL},
