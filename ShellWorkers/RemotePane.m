@@ -44,14 +44,14 @@ __attribute__((used, visibility("default"))) int ashell_host_process_control(int
     return result;
 }
 
-// Bind the guest's initial "." and "/" to the same directory, even if a
-// sibling changes cwd between opens. The interpreter owns both descriptors.
+// Match ordinary WasmKit commands for absolute paths such as $HOME and $TMPDIR.
+// Keep relative paths pinned to the launch directory. Workers use their own grants.
 __attribute__((used, visibility("default"))) int ashell_scene_open_indexed_preopens(int *cwd, int *root) {
     if (!cwd || !root || cwd == root) return EINVAL;
     if (hostCommandPid() < 0) return ENOTSUP;
     int directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (directory < 0) return errno;
-    int absolute = openat(directory, ".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    int absolute = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
     if (absolute < 0) {
         int error = errno;
         close(directory);

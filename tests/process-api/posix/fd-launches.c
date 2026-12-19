@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -66,6 +67,13 @@ int main(int argc, char **argv)
     if (strcmp(argv[1], "runtime-exit") == 0) {
         puts("ok runtime-exit");
         return 23;
+    }
+    if (strcmp(argv[1], "absolute-home") == 0) {
+        CHECK(argc == 3 && argv[2][0] == '/');
+        CHECK(mkdir(argv[2], 0700) == 0);
+        CHECK(mkdir("relative-dir", 0700) == 0);
+        puts("ok absolute-home");
+        return 0;
     }
     CHECK(argc == 3 && strcmp(argv[1], "fd-launches") == 0);
     CHECK(is_open(STDIN_FILENO) && is_open(STDOUT_FILENO) && is_open(STDERR_FILENO));
