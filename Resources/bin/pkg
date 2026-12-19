@@ -96,6 +96,7 @@ install() {
 }
 
 remove() {
+	remove_status=0
 	for name in $@
 	do
 		if [ $# -ge 2 ]
@@ -105,15 +106,21 @@ remove() {
 		if [ -f ~/Documents/.pkg/$name ]
 		then
 			echo Removing $name
-			$APPDIR/bin/sh ~/Documents/.pkg/$name
-			$APPDIR/bin/rm ~/Documents/.pkg/$name
+			if ! "$APPDIR/bin/sh" "$HOME/Documents/.pkg/$name" || ! "$APPDIR/bin/rm" "$HOME/Documents/.pkg/$name"
+			then
+				echo "Could not remove $name" >&2
+				remove_status=1
+				continue
+			fi
 			# mandocdb complains if it's called with $APPDIR/bin/
 			\mandocdb ~/Library/man/
 			echo Done
 		else
 			echo Package $name was not installed by pkg. Cannot remove it.
+			remove_status=1
 		fi
 	done
+	return "$remove_status"
 }
 
 case $1 in
