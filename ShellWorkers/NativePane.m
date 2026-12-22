@@ -92,7 +92,7 @@ typedef struct {
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
     FILE *session_in, *session_out, *session_err;
-    FILE *secret_input;
+    FILE *secret_input, *exec_tty;
     void (*set_secret_input)(FILE *);
     void *registration;
     char key[64];
@@ -273,6 +273,20 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     }
     int result = stage(name.UTF8String, argv, envp, streams, directory);
 #ifndef ASHELL_HOST_PANE
+    // ios_system duplicates all three streams when it installs the image.
+    // The session's original fd numbers no longer identify the terminal.
+    // Let ios_isatty query the broker for each replacement stream instead.
+    if (!result) {
+        ios_useNativeTTY(true);
+        // less also opens the controlling terminal for input. Its original
+        // session stream is the worker relay, not the guest's keyboard.
+        int fd = fcntl(streams[0], F_DUPFD_CLOEXEC, 3);
+        if (fd >= 0) {
+            if (ios_isatty(fd)) job->exec_tty = fdopen(fd, "r");
+            if (job->exec_tty) ios_settty(job->exec_tty);
+            else close(fd);
+        }
+    }
     if (!result && job->indexed_wasi) {
         pthread_mutex_lock(&job->mutex);
         job->signal_pending = job->signal_interest = 0;
@@ -1286,6 +1300,8 @@ static int close_streams(pane_job *job) {
         if (*session[i] && fclose(*session[i]) && !error) error = errno;
         *session[i] = NULL;
     }
+    if (job->exec_tty && fclose(job->exec_tty) && !error) error = errno;
+    job->exec_tty = NULL;
     if (job->secret_input && fclose(job->secret_input) && !error) error = errno;
     job->secret_input = NULL;
     return error;

@@ -68,6 +68,10 @@ For the logical group regression, pass the tracked admission checkout as `BASE`,
 
 Unpack the Perl and XS packages from [a-Shell-commands#108](https://github.com/holzschu/a-Shell-commands/pull/108) together in a fresh directory in Documents. Copy `perl-native-exec.sh` there and run `dash perl-native-exec.sh "$PWD/results"` from that directory in Full or Mini. Use a fresh output directory for each run. The two example scripts exercise XS across fork and a child replacing itself with native echo. The parent also checks the PID and exit status after a child runs native grep for a match, no match and a missing file (0, 1 and 2). The remaining probes run without fork. They check literal arguments, a nonzero exit from grep and refusal of a path outside the packaged command directory.
 
+## Scene terminal and inherited streams
+
+Run `bash tests/process-api/scene-tty/check.sh` on macOS to check stream identity, modes, redirection and claim lifetime. On Full and Mini, start Bash and Zsh without `-i` and run `source scene-tty/interactive.sh README.md` from this test directory in each shell with `CLICOLOR_FORCE` unset. Check the first listing for color, the second for plain text and the pager for a working quit key. The script also checks that the packaged tree command resolves without the wasm3 suffix.
+
 ## Native exec in an indexed child
 
 Build the guest with the process overlay from a-Shell-commands. Set `WASI_SDK_PATH` as described in its fork profile instructions. Use the Simulator builds of ios_system, WasmKitCommand and shell.framework.
