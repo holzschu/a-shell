@@ -1,4 +1,6 @@
 #include <fcntl.h>
+#include <limits.h>
+#include <dispatch/dispatch.h>
 #include <pthread.h>
 #include <stdbool.h>
 #include <stdlib.h>
@@ -63,16 +65,125 @@ bool ashell_scene_is_command_input(const void *context, int fd) {
 // WasmKit borrows duplicates of the guest descriptors. Keep the original
 // streams alive for the claim, so closing and reusing a slot cannot grant it
 // terminal access. Redirected streams never enter the claim.
+typedef struct KeyBlock {
+    struct KeyBlock *next;
+    size_t offset, count;
+    unsigned char bytes[];
+} KeyBlock;
+
 typedef struct SceneTTY {
     const void *context;
     uint64_t ticket;
     int streams[3];
     TerminalAttributes attributes;
+    unsigned char *pending;
+    size_t pendingCount, pendingCapacity;
+    int keyboard;
+    dispatch_source_t writable;
+    KeyBlock *first, *last;
     struct SceneTTY *next;
 } SceneTTY;
 
 static SceneTTY *sceneTerminals;
 static uint64_t lastTicket;
+
+static void scene_clear_line(SceneTTY *tty) {
+    if (tty->pendingCount)
+        memset_s(tty->pending, tty->pendingCapacity, 0, tty->pendingCount);
+    tty->pendingCount = 0;
+}
+
+// A paste can cross the transition back to normal line editing while
+// older writes are still queued. Keep the whole line until its delimiter.
+static bool scene_append(SceneTTY *tty, unsigned char byte) {
+    if (tty->pendingCount == tty->pendingCapacity) {
+        if (tty->pendingCapacity > (SIZE_MAX - sizeof(KeyBlock)) / 2) return false;
+        size_t capacity = tty->pendingCapacity ? tty->pendingCapacity * 2 : MAX_CANON;
+        unsigned char *line = malloc(capacity);
+        if (!line) return false;
+        if (tty->pending) {
+            memcpy(line, tty->pending, tty->pendingCount);
+            memset_s(tty->pending, tty->pendingCapacity, 0, tty->pendingCount);
+            free(tty->pending);
+        }
+        tty->pending = line;
+        tty->pendingCapacity = capacity;
+    }
+    tty->pending[tty->pendingCount++] = byte;
+    return true;
+}
+
+static void scene_pop(SceneTTY *tty) {
+    KeyBlock *block = tty->first;
+    tty->first = block->next;
+    if (!tty->first) tty->last = NULL;
+    memset_s(block->bytes, block->count, 0, block->count);
+    free(block);
+}
+
+static void scene_stop_writing(SceneTTY *tty) {
+    if (!tty->writable) return;
+    dispatch_source_cancel(tty->writable);
+#if !__has_feature(objc_arc)
+    dispatch_release(tty->writable);
+#endif
+    tty->writable = NULL;
+    while (tty->first) scene_pop(tty);
+}
+
+// Dispatch I/O changes O_NONBLOCK on every duplicate of the UI's writer.
+// Observe readiness instead. Match the claim and the live source before
+// touching its queue, since an event may arrive after release.
+static void scene_drain(uint64_t ticket, int fd) {
+    pthread_mutex_lock(&sceneInputLock);
+    SceneTTY *tty = sceneTerminals;
+    while (tty && tty->ticket != ticket) tty = tty->next;
+    if (tty && tty->writable && dispatch_source_get_handle(tty->writable) == (uintptr_t)fd) {
+        size_t available = dispatch_source_get_data(tty->writable);
+        while (tty->first && available) {
+            KeyBlock *block = tty->first;
+            size_t count = block->count - block->offset;
+            if (count > available) count = available;
+            const unsigned char *bytes = block->bytes + block->offset;
+            ssize_t n = send(fd, bytes, count, MSG_DONTWAIT);
+            if (n < 0 && errno == ENOTSOCK) {
+                // A compound command uses a pipe with a single keyboard writer.
+                n = write(fd, bytes, count > PIPE_BUF ? PIPE_BUF : count);
+            }
+            if (n < 0 && (errno == EAGAIN || errno == EINTR)) break;
+            if (n <= 0) { scene_stop_writing(tty); break; }
+            available -= (size_t)n;
+            block->offset += (size_t)n;
+            if (block->offset == block->count) scene_pop(tty);
+        }
+        if (!tty->first) scene_stop_writing(tty);
+    }
+    pthread_mutex_unlock(&sceneInputLock);
+}
+
+static void scene_write(SceneTTY *tty, const void *bytes, size_t count) {
+    if (tty->keyboard < 0 || !count) return;
+    KeyBlock *block = malloc(sizeof(*block) + count);
+    if (!block) return;
+    if (!tty->writable) {
+        int fd = fcntl(tty->keyboard, F_DUPFD_CLOEXEC, 3);
+        if (fd < 0) { free(block); return; }
+        uint64_t ticket = tty->ticket;
+        tty->writable = dispatch_source_create(DISPATCH_SOURCE_TYPE_WRITE, fd, 0,
+                                               dispatch_get_global_queue(0, 0));
+        if (!tty->writable) { close(fd); free(block); return; }
+        dispatch_source_set_event_handler(tty->writable, ^{ scene_drain(ticket, fd); });
+        dispatch_source_set_cancel_handler(tty->writable, ^{ close(fd); });
+        dispatch_activate(tty->writable);
+    }
+    block->next = NULL;
+    block->offset = 0;
+    block->count = count;
+    memcpy(block->bytes, bytes, count);
+    if (tty->last) tty->last->next = block;
+    else tty->first = block;
+    tty->last = block;
+}
 
 static bool same_stream(int fd, int held) {
     struct stat a, b;
@@ -89,6 +200,7 @@ void *ashell_scene_claim_wasm_input(int fd) {
     SceneTTY *tty = calloc(1, sizeof(*tty));
     if (!tty) return NULL;
     tty->context = context;
+    tty->keyboard = -1;
     FILE *streams[] = {thread_stdin, thread_stdout, thread_stderr};
     for (int i = 0; i < 3; i++) {
         int stream = streams[i] ? fileno(streams[i]) : -1;
@@ -125,7 +237,11 @@ void ashell_scene_release_wasm_input(void *token) {
     if (tty) *next = tty->next;
     pthread_mutex_unlock(&sceneInputLock);
     if (!tty) return;
+    scene_stop_writing(tty);
+    if (tty->keyboard >= 0) close(tty->keyboard);
     for (int i = 0; i < 3; i++) if (tty->streams[i] >= 0) close(tty->streams[i]);
+    scene_clear_line(tty);
+    free(tty->pending);
     free(tty);
 }
 
@@ -154,7 +270,14 @@ static int scene_tty(uint64_t ticket, int fd, int operation, int value, void *wi
         else if (operation == AShellTTYGetAttributes) memcpy(wire, &tty->attributes, sizeof(tty->attributes));
         else if (operation != AShellTTYSetAttributes ||
                  (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH)) status = -EINVAL;
-        else memcpy(&tty->attributes, wire, sizeof(tty->attributes));
+        else {
+            memcpy(&tty->attributes, wire, sizeof(tty->attributes));
+            if (value == TCSAFLUSH) scene_stop_writing(tty);
+            if (tty->pendingCount && (value == TCSAFLUSH || !(tty->attributes.lflag & ICANON))) {
+                if (value != TCSAFLUSH) scene_write(tty, tty->pending, tty->pendingCount);
+                scene_clear_line(tty);
+            }
+        }
         break;
     }
     pthread_mutex_unlock(&sceneInputLock);
@@ -173,27 +296,62 @@ int ashell_scene_child_tty(uint64_t ticket, int fd, int operation, int value, st
     return status;
 }
 
-static bool direct_input(const void *context, int fd, bool *mapReturn) {
-    bool direct = false;
-    pthread_mutex_lock(&sceneInputLock);
-    for (SceneTTY *tty = sceneTerminals; tty; tty = tty->next) {
-        if (tty->context != context || (fd >= 0 && !same_stream(fd, tty->streams[0]))) continue;
-        if (mapReturn) *mapReturn = (tty->attributes.iflag & (ICRNL | IGNCR)) == ICRNL;
-        direct = (tty->attributes.lflag & (ICANON | ECHO)) != (ICANON | ECHO);
-        break;
+// Deliver hidden canonical input as a line. The UI must never echo it or
+// add it to history, even when a child Worker is reading the terminal.
+bool ashell_scene_wasm_keyboard_input(const void *context, int writer, const void *input, size_t count, bool *echo) {
+    *echo = true;
+    const unsigned char *bytes = input;
+    uint64_t ticket = 0;
+    while (count) {
+        pthread_mutex_lock(&sceneInputLock);
+        SceneTTY *tty = sceneTerminals;
+        while (tty && tty->context != context) tty = tty->next;
+        if (!tty || (ticket && tty->ticket != ticket) ||
+            (!ticket && !tty->pendingCount && !tty->first && (tty->attributes.lflag & (ICANON | ECHO)) == (ICANON | ECHO))) {
+            pthread_mutex_unlock(&sceneInputLock);
+            return ticket != 0;
+        }
+        ticket = tty->ticket;
+        if (tty->keyboard < 0) tty->keyboard = fcntl(writer, F_DUPFD_CLOEXEC, 3);
+        TerminalAttributes t = tty->attributes;
+        // Let the view echo only this event, never previously hidden bytes.
+        if (!(t.lflag & ECHO)) *echo = false;
+        unsigned char line[MAX_CANON + 1];
+        size_t used = 0;
+        while (count && used < sizeof line) {
+            unsigned char ch = *bytes++;
+            count--;
+            if (ch == '\r' && (t.iflag & IGNCR)) continue;
+            if (ch == '\r' && (t.iflag & ICRNL)) ch = '\n';
+            if (!(t.lflag & ICANON)) {
+                line[used++] = ch;
+            } else if (ch == '\n' || (t.cc[VEOF] != _POSIX_VDISABLE && ch == t.cc[VEOF])) {
+                if (scene_append(tty, ch)) scene_write(tty, tty->pending, tty->pendingCount);
+                scene_clear_line(tty);
+                break;
+            } else if (ch == t.cc[VERASE] && ch != _POSIX_VDISABLE) {
+                if (tty->pendingCount) tty->pending[--tty->pendingCount] = 0;
+            } else if (ch == t.cc[VKILL] && ch != _POSIX_VDISABLE) {
+                scene_clear_line(tty);
+            } else if (!scene_append(tty, ch)) {
+                scene_clear_line(tty);
+                count = 0;
+                break;
+            }
+        }
+        scene_write(tty, line, used);
+        pthread_mutex_unlock(&sceneInputLock);
+        memset_s(line, sizeof line, 0, sizeof line);
     }
-    pthread_mutex_unlock(&sceneInputLock);
-    return direct;
-}
-
-// The keyboard belongs to the scene. The command can close its FILE on
-// another thread, so never dereference that stream from the UI.
-bool ashell_scene_wasm_keyboard_input(const void *context, bool *mapReturn) {
-    return direct_input(context, -1, mapReturn);
+    return true;
 }
 
 ssize_t ashell_scene_command_terminal_read(int fd,
         void *buffer, size_t count) {
-    if (!ashell_scene_is_command_input(ios_getContext(), fd) || direct_input(ios_getContext(), fd, NULL) || ios_storeInteractive()) return -2;
-    return ashell_canonical_socket_read(fd, buffer, count, 4);
+    if (!ashell_scene_is_command_input(ios_getContext(), fd) || ios_storeInteractive()) return -2;
+    TerminalAttributes t;
+    if (ashell_scene_wasm_tty(fd, AShellTTYGetAttributes, 0, &t))
+        return ashell_canonical_socket_read(fd, buffer, count, 4);
+    if (!(t.lflag & ICANON)) return -2;
+    return ashell_canonical_socket_read(fd, buffer, count, t.cc[VEOF]);
 }
