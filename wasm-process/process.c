@@ -118,8 +118,9 @@ static int encode_spawn_setup(posix_spawn_file_actions_t *encoded,
 struct spawn_image_request {
     const ashell_process_slice *args, *env;
     uint32_t argc, envc;
-    const posix_spawn_file_actions_t *actions;
+    const posix_spawn_file_actions_t *actions, *native_actions;
     int32_t *child;
+    int allow_native;
 };
 
 static int spawn_image(const char *path, const void *value) {
@@ -127,11 +128,20 @@ static int spawn_image(const char *path, const void *value) {
     int directory;
     const char *relative;
     int error = resolve_image(path, &relative, &directory);
-    if (error) return error;
     const posix_spawn_file_actions_t *actions = request->actions;
-    return -ashell_process_spawn_at(directory, relative, strlen(relative), request->args, request->argc,
-                                    request->env, request->envc, actions ? actions->actions : NULL,
-                                    actions ? actions->count : 0, request->child);
+    if (!error) error = -ashell_process_spawn_at(directory, relative, strlen(relative), request->args, request->argc,
+                                                 request->env, request->envc, actions ? actions->actions : NULL,
+                                                 actions ? actions->count : 0, request->child);
+    // A packaged command can be a zero-byte PATH placeholder with no x bit.
+    // Only the host can recognize the exact bundle path as a native command.
+    if (request->allow_native && *path == '/' && (error == ENOENT || error == EACCES || error == ENOEXEC)) {
+        actions = request->native_actions;
+        int native = -ashell_process_spawn(path, strlen(path), request->args, request->argc,
+                                           request->env, request->envc, actions ? actions->actions : NULL,
+                                           actions ? actions->count : 0, 0, request->child);
+        if (native != ENOENT && native != ENOTSUP) error = native;
+    }
+    return error;
 }
 #endif
 
@@ -161,7 +171,9 @@ static int spawn_child(pid_t *child, const char *path, const posix_spawn_file_ac
         int32_t pid;
 #ifdef ASHELL_WASI_IMAGE_SPAWN
         if (image_spawn) {
-            const struct spawn_image_request request = {args, env, argc, envc, encoded.actions ? &encoded : actions, &pid};
+            const struct spawn_image_request request = {
+                args, env, argc, envc, encoded.actions ? &encoded : actions, actions, &pid, !setup
+            };
             int search = *path && (flags & ASHELL_SPAWN_SEARCH_PATH) && !strchr(path, '/');
             error = search ? search_image(path, spawn_image, &request) : spawn_image(path, &request);
             // Native admission has no setup or lookup-only operation. With setup,
@@ -404,10 +416,18 @@ static int exec_image(const char *path, const void *value) {
     int directory;
     const char *relative;
     int error = resolve_image(path, &relative, &directory);
-    if (error) return error;
-    int result = ashell_process_exec_at(directory, relative, strlen(relative),
-                                       request->args, request->argc, request->env, request->envc);
-    return result < 0 ? -result : EIO; // Success must not return.
+    if (!error) {
+        int result = ashell_process_exec_at(directory, relative, strlen(relative),
+                                           request->args, request->argc, request->env, request->envc);
+        error = result < 0 ? -result : EIO; // Success must not return.
+    }
+    if (*path == '/' && (error == ENOENT || error == EACCES || error == ENOEXEC)) {
+        int32_t unused;
+        int native = -ashell_process_spawn(path, strlen(path), request->args, request->argc,
+                                           request->env, request->envc, NULL, 0, ASHELL_SPAWN_FORK_EXEC, &unused);
+        if (native != ENOENT && native != ENOTSUP) error = native ? native : EIO;
+    }
+    return error;
 }
 
 static int exec_worker(const char *path, char *const argv[], char *const envp[], uint32_t flags) {
@@ -420,11 +440,9 @@ static int exec_worker(const char *path, char *const argv[], char *const envp[],
         const struct exec_image_request request = {args, env, argc, envc};
         int search = *path && (flags & ASHELL_SPAWN_SEARCH_PATH) && !strchr(path, '/');
         error = search ? search_image(path, exec_image, &request) : exec_image(path, &request);
-        // Keep the original path intact. Only the host can recognize its
-        // signed native command placeholders; ordinary files still need WASM admission.
-        if ((search || *path == '/') && (error == ENOENT || error == EACCES)) {
+        if (search && (error == ENOENT || error == EACCES)) {
             int32_t unused;
-            uint32_t native_flags = ASHELL_SPAWN_FORK_EXEC | (search ? ASHELL_SPAWN_SEARCH_PATH : 0);
+            uint32_t native_flags = ASHELL_SPAWN_FORK_EXEC | ASHELL_SPAWN_SEARCH_PATH;
             int native = -ashell_process_spawn(path, strlen(path), args, argc, env, envc,
                 NULL, 0, native_flags, &unused);
             if (native != ENOENT && native != ENOTSUP) error = native ? native : EIO;

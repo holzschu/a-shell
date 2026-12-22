@@ -81,6 +81,8 @@ bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_
 
 The direct case uses a separate host executable so it can export the app's native exec entry point without shadowing the worker's. The guest checks that an unbundled path fails, then runs the bundled echo command with an empty argument and literal shell characters.
 
+Run the same guest with `appdir` to check `posix_spawn` and `execv` of `$APPDIR/bin/ls`. Expect two lines containing `.` and exit 0. With `wasm3`, the guest uses `execvp` to launch the bundled `tree.wasm3` by basename and passes `--version`. Expect the tree version and exit 0.
+
 The process group case starts the Wasm command through `ios_execv_async`, as the app does. Bash calls `getpgrp()` during startup. The guest checks its initial group and session, forks, then checks the parent PID, group and session from the child. The parent collects its status through `waitpid`.
 
 The pipe case reads the child output through EOF before calling `waitpid`. A retained writer makes this case time out. The interpreter forks through the broker. The child calls `execvp("echo", args)` and the parent waits for that child. The base reports a missing image. The candidate must return zero and write an empty argument followed by the literal text `two words; $HOME` to an inherited pipe. The fixture uses Foundation XPC and loads the worker in the same Simulator process as the host.

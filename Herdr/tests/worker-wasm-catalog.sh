@@ -16,4 +16,15 @@ for catalog in Resources_mini Resources; do
     cmp "$work/wasmkit.plist" "$work/wasm.plist"
     test -x "$bundle/bin/wasm"
     printf '%s: wasm resolves to the worker WasmKit registration\n' "$catalog"
+    for image in "$root/$catalog/bin/"*.wasm3; do
+        command=${image##*/}
+        command=${command%.wasm3}
+        for bin in "$root/$catalog/bin" "$bundle/bin"; do
+            if [[ ! -f "$bin/$command" || -s "$bin/$command" ]]; then
+                printf '%s: missing command placeholder for %s\n' "$bin" "$command" >&2
+                exit 1
+            fi
+        done
+    done
+    printf '%s: bundled wasm3 commands are discoverable by basename\n' "$catalog"
 done

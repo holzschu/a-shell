@@ -179,6 +179,13 @@ bool ashell_worker_queue_guest_signal(void *handle, int signal) {
 }
 #endif
 
+static NSBundle *stock_app_bundle(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"]) return bundle;
+    NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    return [app.pathExtension isEqualToString:@"app"] ? [NSBundle bundleWithURL:app] : nil;
+}
+
 NSString *ashell_stock_command_name(const char *path) {
     if (!path || !*path) return nil;
     NSString *input = [NSString stringWithUTF8String:path];
@@ -188,13 +195,66 @@ NSString *ashell_stock_command_name(const char *path) {
     NSString *relative = [@"bin" stringByAppendingPathComponent:name];
     NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
     if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
-        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
-            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return nil;
+        if (![input isEqualToString:[stock_app_bundle().resourcePath stringByAppendingPathComponent:relative]]) return nil;
     }
     struct stat info;
     if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
     return name;
+}
+
+static NSString *stock_wasm3_image(NSString *name) {
+    if (!name.length) return nil;
+    NSString *bin = [stock_app_bundle().resourcePath stringByAppendingPathComponent:@"bin"];
+    NSString *image = [bin stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"wasm3"]];
+    struct stat info;
+    if (!image || lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || !info.st_size) return nil;
+    return image;
+}
+
+static void close_stock_wasm3(void *handle) { dlclose(handle); }
+static NSSet<NSString *> *stock_wasm3_commands;
+
+__attribute__((used, visibility("default")))
+int ashell_run_stock_wasm3(int argc, char **argv) {
+    if (argc < 1 || argc == INT_MAX) return 126;
+    NSString *image __attribute__((objc_precise_lifetime)) = stock_wasm3_image(ashell_stock_command_name(argv[0]));
+    if (!image) return 126;
+    void *handle = dlopen("@rpath/shell.framework/shell", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+    if (!handle) return 126;
+    int status = 126;
+    pthread_cleanup_push(close_stock_wasm3, handle);
+    int (*run)(int, char **) = dlsym(handle, "wasm3");
+    if (run) {
+        char **arguments = calloc((size_t)argc + 2, sizeof(*arguments));
+        if (arguments) {
+            arguments[0] = "wasm3";
+            arguments[1] = (char *)image.fileSystemRepresentation;
+            memcpy(arguments + 2, argv + 1, (argc - 1) * sizeof(*argv));
+            pthread_cleanup_push(free, arguments);
+            status = run(argc + 1, arguments);
+            pthread_cleanup_pop(1);
+        }
+    }
+    pthread_cleanup_pop(1);
+    return status;
+}
+
+void ashell_register_stock_wasm3(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bin = [stock_app_bundle().resourcePath stringByAppendingPathComponent:@"bin"];
+        if (!bin) return;
+        NSMutableSet<NSString *> *registered = [NSMutableSet new];
+        for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:NULL]) {
+            if (![entry.pathExtension isEqualToString:@"wasm3"]) continue;
+            NSString *name = entry.stringByDeletingPathExtension;
+            if (ashell_stock_command_name(name.UTF8String) && stock_wasm3_image(name) && !ios_executable(name.UTF8String)) {
+                replaceCommand(name, @"ashell_run_stock_wasm3", false);
+                [registered addObject:name];
+            }
+        }
+        stock_wasm3_commands = [registered copy];
+    });
 }
 
 // Both a scene command and an indexed child can replace the guest with a
@@ -202,6 +262,8 @@ NSString *ashell_stock_command_name(const char *path) {
 __attribute__((used, visibility("default")))
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory) {
+    NSString *name = ashell_stock_command_name(path);
+    if (!name) return ENOENT;
 #ifdef ASHELL_HOST_PANE
     if (!ios_getContext()) return ESRCH;
     const char *symbol = "ios_stage_command_exec";
@@ -213,8 +275,18 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     int (*stage)(const char *, char *const [], char *const [], const int *, int) =
         dlsym(RTLD_DEFAULT, symbol);
     if (!stage) return ENOTSUP;
-    NSString *name = ashell_stock_command_name(path);
-    if (!name) return ENOENT;
+    // The wasm3 adapter selects the packaged payload by its registered name.
+    // Native commands retain the caller's argv[0].
+    char *wasm3Argv[257];
+    if ([stock_wasm3_commands containsObject:name]) {
+        size_t argc = 0;
+        if (!argv || !argv[0]) return EINVAL;
+        while (argc < 256 && argv[argc]) argc++;
+        if (argv[argc]) return E2BIG;
+        memcpy(wasm3Argv, argv, (argc + 1) * sizeof(*argv));
+        wasm3Argv[0] = (char *)name.UTF8String;
+        argv = wasm3Argv;
+    }
     int result = stage(name.UTF8String, argv, envp, streams, directory);
 #ifndef ASHELL_HOST_PANE
     if (!result && job->indexed_wasi) {

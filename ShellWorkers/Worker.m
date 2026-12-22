@@ -793,6 +793,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     [environment addObject:@"ASHELL_IOS_SOCKET_INPUT=1"];
     env = environment;
     initializeEnvironment();
+    ashell_register_stock_wasm3();
     // The app embeds Python and pythonA only. Reuse those slots instead of
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
