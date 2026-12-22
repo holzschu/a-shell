@@ -24,13 +24,7 @@
 #include "ProcessGrant.h"
 #include "WorkerLog.h"
 
-// Darwin's native termios has machine-width fields; keep them off the guest wire.
-typedef struct {
-    uint32_t iflag, oflag, cflag, lflag;
-    uint8_t cc[20];
-    uint32_t ispeed, ospeed;
-} TerminalAttributes;
-_Static_assert(sizeof(TerminalAttributes) == ASHELL_TERMIOS_SIZE && NCCS == 20, "termios wire layout");
+#include "TerminalAttributes.h"
 
 static int terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device, int drained) {
     if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
@@ -50,13 +44,7 @@ static int terminal_attributes(int fd, int operation, int value, void *attribute
     }
     if (!attributes) return -EFAULT;
     if (operation == AShellTTYGetAttributes) {
-        TerminalAttributes result = {
-            .iflag = native.c_iflag, .oflag = native.c_oflag,
-            .cflag = native.c_cflag, .lflag = native.c_lflag,
-            .ispeed = cfgetispeed(&native), .ospeed = cfgetospeed(&native),
-        };
-        memcpy(result.cc, native.c_cc, sizeof(result.cc));
-        memcpy(attributes, &result, sizeof(result));
+        ashell_termios_encode(&native, attributes);
         return 0;
     }
     if (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH) return -EINVAL;
@@ -64,12 +52,8 @@ static int terminal_attributes(int fd, int operation, int value, void *attribute
     memcpy(&input, attributes, sizeof(input));
     // Darwin does not know the broker's logical groups.
     if ((native.c_lflag ^ input.lflag) & (ISIG | TOSTOP)) return -ENOTSUP;
-    native.c_iflag = input.iflag;
-    native.c_oflag = input.oflag;
-    native.c_cflag = input.cflag;
-    native.c_lflag = input.lflag;
-    memcpy(native.c_cc, input.cc, sizeof(input.cc));
-    if (cfsetispeed(&native, input.ispeed) || cfsetospeed(&native, input.ospeed)) return -errno;
+    int error = ashell_termios_decode(attributes, &native);
+    if (error) return error;
     if (drained) {
         if (value == TCSAFLUSH && tcflush(fd, TCIFLUSH) != 0) return -errno;
         value = TCSANOW;

@@ -216,6 +216,7 @@ static int reserve_process_id(void) {
 @interface ProcessDomain : NSObject
 @property(nonatomic, strong, readonly) NSMapTable<NSNumber *, LogicalProcess *> *processes;
 @property(nonatomic) int terminalSession, foregroundGroup;
+@property(nonatomic) uint64_t sceneTicket;
 @property(nonatomic, strong) NSNumber *terminalDevice;
 @property(nonatomic, strong) NSSet<NSData *> *terminalStreams;
 @property(nonatomic) struct termios terminalAttributes;
@@ -271,6 +272,10 @@ static NSData *terminal_identity(int fd) {
     return [NSData dataWithBytes:identity length:sizeof(identity)];
 }
 
+// The standalone broker fixture and builds without the scene have no input lease.
+extern uint64_t ashell_scene_wasm_ticket(void) __attribute__((weak_import));
+extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __attribute__((weak_import));
+
 @implementation SpawnBroker
 - (int)registerTerminal:(int)host input:(int)input output:(int)output {
     NSData *channel = terminal_identity(host), *reader = terminal_identity(input), *writer = terminal_identity(output);
@@ -301,7 +306,21 @@ static NSData *terminal_identity(int fd) {
     int status = -ENOTTY;
     if (connection && connection == self.leaseConnection && domain && identity) @synchronized (domain) {
         LogicalProcess *caller = self.process;
-        if (caller.admitted && caller.session == domain.terminalSession && [domain.terminalStreams containsObject:identity]) {
+        if (caller.admitted && caller.session == domain.terminalSession && domain.sceneTicket && ashell_scene_child_tty) {
+            struct termios attrs = {0};
+            if (operation == AShellTTYSetAttributes && attributes.length != sizeof(attrs)) {
+                status = -EINVAL;
+            } else if (operation == AShellTTYSetAttributes && caller.group != domain.foregroundGroup) {
+                status = -EPERM;
+            } else {
+                if (operation == AShellTTYSetAttributes) [attributes getBytes:&attrs length:sizeof(attrs)];
+                status = ashell_scene_child_tty(domain.sceneTicket, descriptor.fileDescriptor, operation, value, &attrs);
+                if (!status && operation == AShellTTYGetAttributes)
+                    output = [NSData dataWithBytes:&attrs length:sizeof(attrs)];
+                if (!status && (operation == AShellTTYGetGroup || operation == AShellTTYSetGroup))
+                    status = [self foregroundGroup:operation device:UINT64_MAX group:value];
+            }
+        } else if (caller.admitted && caller.session == domain.terminalSession && [domain.terminalStreams containsObject:identity]) {
             switch (operation) {
                 case AShellTTYGetAttributes: {
                     struct termios attrs = domain.terminalAttributes;
@@ -355,6 +374,7 @@ static NSData *terminal_identity(int fd) {
         root.creationMask = 0022;
         root.admitted = YES;
         domain.terminalSession = domain.foregroundGroup = pid;
+        if (self.commandPID && ashell_scene_wasm_ticket) domain.sceneTicket = ashell_scene_wasm_ticket();
         [domain.processes setObject:root forKey:@(pid)];
         self.process = root;
         self.processDomain = domain;
@@ -1253,4 +1273,23 @@ static NSObject<AShellSpawnBrokerWire> *sceneBroker(void) {
         thread[@"AShellSceneBroker"] = broker;
     }
     return broker;
+}
+
+// WasmKit has already resolved the guest slot. Only streams held by the
+// current command may use the scene terminal or its logical process group.
+extern int ashell_scene_wasm_tty(int, int, int, void *) __attribute__((weak_import));
+
+__attribute__((used, visibility("default")))
+int ashell_process_tty_v1(int fd, int operation, int value, void *attributes) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    int status = ashell_scene_wasm_tty ? ashell_scene_wasm_tty(fd, operation, value, attributes) : -ENOTTY;
+    uint64_t device = UINT64_MAX; // The scene has no Darwin device number.
+    if (status == -ENOTTY)
+        status = ashell_terminal_attributes(fd, operation, value, attributes, &device);
+    if (status || operation < AShellTTYGetGroup) return status;
+    id<AShellSpawnBrokerWire> broker = sceneBroker();
+    if (!broker) return -ENOTTY;
+    __block int result = -EPIPE;
+    [broker foregroundGroupV1:operation device:device group:value reply:^(int group) { result = group; }];
+    return result;
 }
