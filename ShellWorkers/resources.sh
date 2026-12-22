@@ -19,4 +19,5 @@ for image in "${source_dictionary%/*}"/bin/*.wasm3; do
 	[[ -f "$image" ]] || continue
 	command=${image##*/}
 	touch "$resources/bin/${command%.wasm3}"
+	chmod 755 "$resources/bin/${command%.wasm3}"
 done

@@ -20,7 +20,7 @@ for catalog in Resources_mini Resources; do
         command=${image##*/}
         command=${command%.wasm3}
         for bin in "$root/$catalog/bin" "$bundle/bin"; do
-            if [[ ! -f "$bin/$command" || -s "$bin/$command" ]]; then
+            if [[ ! -f "$bin/$command" || ! -x "$bin/$command" || -s "$bin/$command" ]]; then
                 printf '%s: missing command placeholder for %s\n' "$bin" "$command" >&2
                 exit 1
             fi
