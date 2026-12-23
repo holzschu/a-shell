@@ -42,6 +42,8 @@ static inline pid_t ashellWaitWorker(pid_t pid, int *status, int options) {
 void set_session_errno(int status);
 
 int codex_ios_export_default_home(void);
+#import "../ml/AShellML.h"
+#import "../ml/AShellMLInstall.h"
 
 bool ashell_scene_wasm_keyboard_input(const void *context, int writer, const void *input, size_t count, bool *echo);
 void *ashell_scene_register_command_input(int fd);
