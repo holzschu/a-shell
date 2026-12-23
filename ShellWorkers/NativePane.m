@@ -163,11 +163,13 @@ bool ashell_worker_queue_guest_signal(void *handle, int signal) {
 }
 #endif
 
-static NSBundle *stock_app_bundle(void) {
+// A worker can use the enclosing app's path without loading it as a
+// second bundle. Its absolute bin/ls path must survive a guest fork.
+static NSString *stock_app_path(void) {
     NSBundle *bundle = NSBundle.mainBundle;
-    if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"]) return bundle;
+    if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"]) return bundle.resourcePath;
     NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
-    return [app.pathExtension isEqualToString:@"app"] ? [NSBundle bundleWithURL:app] : nil;
+    return [app.pathExtension isEqualToString:@"app"] ? app.path : nil;
 }
 
 NSString *ashell_stock_command_name(const char *path) {
@@ -179,7 +181,7 @@ NSString *ashell_stock_command_name(const char *path) {
     NSString *relative = [@"bin" stringByAppendingPathComponent:name];
     NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
     if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        if (![input isEqualToString:[stock_app_bundle().resourcePath stringByAppendingPathComponent:relative]]) return nil;
+        if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
     }
     struct stat info;
     if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
@@ -188,7 +190,7 @@ NSString *ashell_stock_command_name(const char *path) {
 
 static NSString *stock_wasm3_image(NSString *name) {
     if (!name.length) return nil;
-    NSString *bin = [stock_app_bundle().resourcePath stringByAppendingPathComponent:@"bin"];
+    NSString *bin = [stock_app_path() stringByAppendingPathComponent:@"bin"];
     NSString *image = [bin stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"wasm3"]];
     struct stat info;
     if (!image || lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || !info.st_size) return nil;
@@ -226,7 +228,7 @@ int ashell_run_stock_wasm3(int argc, char **argv) {
 void ashell_register_stock_wasm3(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
-        NSString *bin = [stock_app_bundle().resourcePath stringByAppendingPathComponent:@"bin"];
+        NSString *bin = [stock_app_path() stringByAppendingPathComponent:@"bin"];
         if (!bin) return;
         NSMutableSet<NSString *> *registered = [NSMutableSet new];
         for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:NULL]) {
