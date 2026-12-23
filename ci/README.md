@@ -1,6 +1,8 @@
 # App native framework producer
 
-`nice -n 15 bash ci/native-frameworks.sh PRODUCT` builds one of `helix`, `fd`, `fzf`, `navi`, `gitoxide`, `Ruff`, `rg`, `codex`, or `Herdr` with Xcode, uv, and the toolchain pinned by the recipe. The Actions workflow uses Xcode 26.6 on Intel runners for Codex and Herdr, and Xcode 26.3 on Apple silicon for the other products. It provisions Rust 1.96.1 (or Ruff's own Rust pin), Go 1.27.2 for fzf, and Zig 0.16.0 for Herdr. Node needs Python 3.10-3.14 and npm. Compilation uses at most four jobs.
+`nice -n 15 bash ci/native-frameworks.sh PRODUCT` builds one of `helix`, `fd`, `fzf`, `navi`, `gitoxide`, `Ruff`, `rg`, `zoxide`, `codex`, or `Herdr` with Xcode, uv, and the toolchain pinned by the recipe. The Actions workflow uses Xcode 26.6 on Intel runners for Codex and Herdr, and Xcode 26.3 on Apple silicon for the other products. It provisions Rust 1.96.1 (or Ruff's own Rust pin), Go 1.27.2 for fzf, and Zig 0.16.0 for Herdr. Node needs Python 3.10-3.14 and npm. Compilation uses at most four jobs.
+
+The zoxide host checks require the fzf 0.74.5 CLI and `dash` on `PATH`; macOS ships `dash`. The producer checks these before starting a build, and Actions provisions the pinned fzf CLI.
 
 For local builds, use the same Xcode version as the product's workflow job. If it is not the active Xcode, set `DEVELOPER_DIR` to that installation's `Contents/Developer` directory. Before downloading or building `ios_system`, the producer checks each selected SDK's minimum deployment target against the pinned dependency target. For example, Xcode 27.2's iOS 15.0 minimum rejects a dependency pinned to iOS 14.0. Select the compatible Xcode rather than raising the product's deployment pin. Packaging prebuilt slices does not build `ios_system` and skips this check.
 
