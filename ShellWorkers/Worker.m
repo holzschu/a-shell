@@ -1,6 +1,7 @@
 #import "PaneWire.h"
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "TerminalAttributes.h"
 #include "ProcessGrantWire.h"
 #include "WorkerLog.h"
 #include <unistd.h>
@@ -354,6 +355,27 @@ __attribute__((used, visibility("default"))) int ashell_worker_foreground_group(
     }
 }
 
+// The guest uses a fixed wire layout, while the broker transports Darwin termios.
+__attribute__((used, visibility("default")))
+int ashell_process_tty_v1(int fd, int operation, int value, void *wire) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    uint64_t device = 0;
+    int status = ashell_terminal_attributes(fd, operation, value, wire, &device);
+    if (status != -ENOTTY) {
+        if (status || operation < AShellTTYGetGroup) return status;
+        return ashell_worker_foreground_group(operation, device, value);
+    }
+    if (operation < AShellTTYGetGroup && !wire) return -EFAULT;
+    struct termios attrs = {0};
+    if (operation == AShellTTYSetAttributes) {
+        status = ashell_termios_decode(wire, &attrs);
+        if (status) return status;
+    }
+    status = ashell_worker_native_terminal_control(fd, operation, value, &attrs);
+    if (!status && operation == AShellTTYGetAttributes) ashell_termios_encode(&attrs, wire);
+    return status;
+}
+
 // The host owns bookmark names; return a copy for the prompt renderer to free.
 __attribute__((used, visibility("default"))) char *ashell_bookmarked_directory(const char *path) {
     if (!spawnBroker || !path) return NULL;
@@ -637,7 +659,8 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     const char *guestEnv[257];
     int validation = decode_process_vector(env, YES, guestEnv);
     if (validation) { reply(validation, nil, nil, getpid()); return; }
-    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:@[] cols:80 rows:24 tty:NO separateStderr:NO secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
+    AShellProcessWindow window = ashell_process_window(guestEnv);
+    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:@[] cols:window.columns rows:window.rows tty:NO separateStderr:NO secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
         *checkpointGuest = NO;
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
         size_t count;
@@ -667,7 +690,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         image.environment = env;
         void *state = (__bridge_retained void *)image;
         register_indexed_root();
-        error = ashell_worker_pane_prepare_indexed(nativeArgv, path, 80, 24, environment, slots, count,
+        error = ashell_worker_pane_prepare_indexed(nativeArgv, path, window.columns, window.rows, environment, slots, count,
             workingDirectory, state, release_native_spawn, run_native_spawn, false, options, fd, pane);
         if (error) release_native_spawn(state);
         return error;
@@ -793,6 +816,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     [environment addObject:@"ASHELL_IOS_SOCKET_INPUT=1"];
     env = environment;
     initializeEnvironment();
+    ashell_register_stock_wasm3();
     // The app embeds Python and pythonA only. Reuse those slots instead of
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;

@@ -1,8 +1,40 @@
 #include <sys/wait.h>
 #include <unistd.h>
 #include <errno.h>
+#include <limits.h>
+#include <spawn.h>
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+
+extern char **environ;
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !strcmp(argv[1], "wasm3")) {
+        char *args[] = {"alias", "--version", NULL};
+        execvp("tree", args);
+        perror("execvp tree");
+        return 84;
+    }
+    if (argc == 2 && !strcmp(argv[1], "appdir")) {
+        const char *appdir = getenv("APPDIR");
+        char path[PATH_MAX];
+        if (!appdir) return 80;
+        int length = snprintf(path, sizeof(path), "%s/bin/ls", appdir);
+        if (length < 0 || (size_t)length >= sizeof(path)) return 80;
+        char *args[] = {"alias", "-d", ".", NULL};
+        pid_t child;
+        int error = posix_spawn(&child, path, NULL, NULL, args, environ);
+        if (error) {
+            fprintf(stderr, "posix_spawn %s: %s\n", path, strerror(error));
+            return 81;
+        }
+        int status;
+        if (waitpid(child, &status, 0) != child || status != 0) return 82;
+        execv(path, args);
+        perror("execv ls");
+        return 83;
+    }
     if (argc == 2 && !strcmp(argv[1], "groups")) {
         pid_t parent = getpid();
         if (parent <= 0 || getpgrp() != parent || getsid(0) != parent) return 70;

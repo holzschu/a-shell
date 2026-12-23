@@ -14,3 +14,10 @@ mkdir -p "$resources/bin" "$DERIVED_FILE_DIR"
 	touch "$resources/bin/$command"
 	chmod 755 "$resources/bin/$command"
 done
+# Expose the containing app's wasm3 payloads to guest PATH lookup.
+for image in "${source_dictionary%/*}"/bin/*.wasm3; do
+	[[ -f "$image" ]] || continue
+	command=${image##*/}
+	touch "$resources/bin/${command%.wasm3}"
+	chmod 755 "$resources/bin/${command%.wasm3}"
+done

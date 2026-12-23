@@ -1681,6 +1681,18 @@ extension SceneDelegate {
                     }
                 }
             }
+            // A guest line editor must see Tab and cursor keys before the app edits the line.
+            // Keep this path out of command history and keyboard diagnostics.
+            var echoInput = false
+            if let context = shellContext?.bytes, let writer = stdin_file_input,
+               myData.withUnsafeBytes({ (bytes: UnsafeRawBufferPointer) in
+                   ashell_scene_wasm_keyboard_input(context, writer.fileDescriptor, bytes.baseAddress, bytes.count, &echoInput)
+               }) {
+                if echoInput, let text = String(bytes: myData, encoding: .utf8) {
+                    terminalView?.feed(text: text)
+                }
+                return
+            }
             // interactive command: send the data directly
             if (interactiveCommandRunning || terminalView!.isCurrentBufferAlternate) && !helpRunningInIpython {
                 ios_switchSession(self.shellContext?.bytes)

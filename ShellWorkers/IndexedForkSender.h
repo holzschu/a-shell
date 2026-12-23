@@ -1,6 +1,7 @@
 #pragma once
 #import "PaneWire.h"
 #include "ProcessGrantWire.h"
+#include "ProcessWindow.h"
 
 // Shared by the host and the extension. The worker passes its synchronous
 // XPC proxy; a command running in the host passes a local broker instead.
@@ -37,6 +38,7 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NS
             if (!value) return EILSEQ;
             [environment addObject:value];
         }
+        AShellProcessWindow window = ashell_process_window(envp);
         NSString *path = stock ? nil : [NSString stringWithUTF8String:cwd];
         if (!stock && !path) return EILSEQ;
         if (!stock && (fcntl(image, F_GETFD) < 0 || (!spawn && fcntl(continuation, F_GETFD) < 0))) return errno;
@@ -62,14 +64,14 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NS
             if (setup) {
                 NSData *words = [NSData dataWithBytes:setup length:AShellSpawnSetupWords * sizeof(*setup)];
                 [broker prepareIndexedSpawnChildWithSetupV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                                       setup:words cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+                                                       setup:words cwd:path env:environment cols:window.columns rows:window.rows tty:NO separateStderr:NO reply:prepared];
             } else if (spawn) {
                 [broker prepareIndexedSpawnChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                                cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+                                                cwd:path env:environment cols:window.columns rows:window.rows tty:NO separateStderr:NO reply:prepared];
             } else {
                 NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
                 [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                  continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+                                  continuation:heldContinuation cwd:path env:environment cols:window.columns rows:window.rows tty:NO separateStderr:NO reply:prepared];
             }
         }
         // Release sender duplicates before commit, so they cannot keep a pipe alive.
