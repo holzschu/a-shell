@@ -229,8 +229,8 @@
       "sha256": "7d205a771be8d120a80d2f7281135dfffd21a3713c86eb4f1957638f6b4b365e"
     },
     "mandoc": {
-      "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/mandoc.xcframework.zip",
-      "sha256": "86428238cb357ece2da6b813fe493dfcee1f4efc91ec535d73b3e581d9b8e21b"
+      "url": "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/mandoc-015216a.xcframework.zip",
+      "sha256": "2e6faf9d8d5fb33214fe40335610fe3509244afac3d053da217d4753491b2870"
     },
     "make": {
       "url": "https://github.com/holzschu/ios_system/releases/download/Auxiliary/make.xcframework.zip",
@@ -349,6 +349,15 @@
         "vimproc": "vimproc.xcframework.zip"
       }
     },
+    "ios_system-mandoc": {
+      "url": "https://nightly.link/holzschu/ios_system/actions/artifacts/16256494851.zip",
+      "sha256": "cfcd32ae0e3b5b7edfd8922e9af04dac00da4d5943add9b26c4432a3d3f275d7",
+      "run": "https://github.com/holzschu/ios_system/actions/runs/48246990458/attempts/1",
+      "revision": "015216ace5bb2f69b161693dc61fdcc3bab6269a",
+      "frameworks": {
+        "mandoc": "mandoc.xcframework.zip"
+      }
+    },
     "ios_system-auxiliary": {
       "url": "https://nightly.link/demrom/ios_system/actions/artifacts/12511497874.zip",
       "sha256": "6f52edf9aaba8baf82d7f0fa4103694043ed6ca003089f994231ec4abd5b0ec7",
@@ -356,7 +365,6 @@
       "revision": "0106478045c886ed2c4b8dc3aba11d6f989153de",
       "frameworks": {
         "make": "make.xcframework.zip",
-        "mandoc": "mandoc.xcframework.zip",
         "unrar": "unrar.xcframework.zip"
       }
     },
