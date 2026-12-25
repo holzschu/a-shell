@@ -8,6 +8,10 @@ check_native_terminal() {
     [[ $listing == . ]] || { echo "unexpected redirected listing" >&2; return 1; }
     tree --version || return 1
     echo "Expect a pager. Press q to return to the same shell."
-    less "${1:?pass the path to a long text file}"
+    less "${1:?pass the path to a long text file}" || return 1
+    echo "Press space and q again. The pipe supplies data, not keystrokes."
+    # Keep the writer busy when less exits, even with a small input file.
+    cat "$1" "$1" "$1" "$1" "$1" "$1" "$1" "$1" | less -r || return 1
+    echo "PASS returned from both pagers"
 }
 check_native_terminal "$@"

@@ -83,7 +83,7 @@ int ashell_worker_pane_prepare_indexed(const char *const *argv, const char *cwd,
     bool wasi, ashell_pane_options *options, int *fd_out, void **job_out);
 int ashell_worker_poll_guest_signals(int target, int interest);
 bool ashell_worker_queue_guest_signal(void *job, int signal);
-void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run);
+void *ashell_worker_borrow_indexed(ashell_owned_process_grant **grant, ashell_indexed_run *run);
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory);
 

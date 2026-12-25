@@ -128,7 +128,7 @@ static pane_job *registered_indexed_pane(void) {
     return job && job->indexed_state && ios_getContext() == job->key ? job : NULL;
 }
 
-void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
+void *ashell_worker_borrow_indexed(ashell_owned_process_grant **grant, ashell_indexed_run *run) {
     if (!grant || !run) return NULL;
     *grant = NULL;
     *run = NULL;
@@ -282,7 +282,20 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
         ios_useNativeTTY(true);
         // less also opens the controlling terminal for input. Its original
         // session stream is the worker relay, not the guest's keyboard.
-        int fd = fcntl(streams[0], F_DUPFD_CLOEXEC, 3);
+        // In a pipeline the child replaces stdin after fork. Keep the
+        // inherited terminal for /dev/tty without changing the data pipe.
+        int input = streams[0];
+        if (!ios_isatty(input) && job->indexed_grant.count) {
+            ashell_process_descriptor original = job->indexed_grant.slots[0].descriptor;
+            int mode = fcntl(original.fd, F_GETFL);
+            int access = ASHELL_GRANT_READ;
+            if ((mode & O_ACCMODE) == O_RDWR) access |= ASHELL_GRANT_WRITE;
+            if (original.slot == 0 && !(original.flags & (FD_CLOEXEC | ASHELL_GRANT_DIRECTORY)) &&
+                mode >= 0 && (mode & O_ACCMODE) != O_WRONLY &&
+                (!(original.flags & ASHELL_GRANT_ACCESS_EXPLICIT) || (original.flags & access) == access))
+                input = original.fd;
+        }
+        int fd = fcntl(input, F_DUPFD_CLOEXEC, 3);
         if (fd >= 0) {
             if (ios_isatty(fd)) job->exec_tty = fdopen(fd, "r");
             if (job->exec_tty) ios_settty(job->exec_tty);
