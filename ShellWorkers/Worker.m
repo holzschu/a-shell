@@ -87,7 +87,7 @@ __attribute__((used, visibility("default"))) int ashell_run_foreground_wasmkit(i
 // ios_system dispatches the existing internal pane command. The parked pane
 // associates the preflight state with the matching resume function.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
-    const ashell_owned_process_grant *grant = NULL;
+    ashell_owned_process_grant *grant = NULL;
     ashell_indexed_run resume = NULL;
     void *state = ashell_worker_borrow_indexed(&grant, &resume);
     if (!state || !resume) return 126;
@@ -97,7 +97,11 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
         records[i] = grant->slots[i].descriptor;
         labels[i] = grant->slots[i].label;
     }
-    return resume(argc, argv, state, records, labels, grant->count, grant->cwd);
+    int status = resume(argc, argv, state, records, labels, grant->count, grant->cwd);
+    // A native exec already duplicated its streams. Keeping the fork snapshot
+    // through the replacement command can keep its own pipe reader alive.
+    ashell_close_process_grant(grant);
+    return status;
 }
 
 static void register_indexed_root(void) {
