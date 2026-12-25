@@ -273,7 +273,38 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
         wasm3Argv[0] = (char *)name.UTF8String;
         argv = wasm3Argv;
     }
+#ifndef ASHELL_HOST_PANE
+    // A resumed shell can restore the app's TMPDIR over the Worker environment.
+    // The Documents grant excludes the app's tmp directory. Keep explicit overrides.
+    char **localEnv = NULL;
+    const char *home = NULL;
+    char *temporary = NULL;
+    for (char **entry = job->env; entry && *entry; entry++) {
+        if (!strncmp(*entry, "HOME=", 5)) home = *entry + 5;
+        if (!strncmp(*entry, "TMPDIR=", 7)) temporary = *entry;
+    }
+    if (home && temporary && envp) {
+        NSString *hostTmp = [@(home) stringByAppendingPathComponent:@"tmp"].stringByStandardizingPath;
+        for (size_t i = 0; envp[i]; i++) {
+            if (strncmp(envp[i], "TMPDIR=", 7) || envp[i][7] != '/') continue;
+            NSString *path = [NSString stringWithUTF8String:envp[i] + 7];
+            if (![path.stringByStandardizingPath isEqualToString:hostTmp]) continue;
+            if (!localEnv) {
+                size_t count = i;
+                while (envp[count]) count++;
+                localEnv = calloc(count + 1, sizeof(*localEnv));
+                if (!localEnv) return ENOMEM;
+                memcpy(localEnv, envp, count * sizeof(*envp));
+            }
+            localEnv[i] = temporary;
+        }
+        if (localEnv) envp = localEnv;
+    }
+#endif
     int result = stage(name.UTF8String, argv, envp, streams, directory);
+#ifndef ASHELL_HOST_PANE
+    free(localEnv);
+#endif
 #ifndef ASHELL_HOST_PANE
     // ios_system duplicates all three streams when it installs the image.
     // The session's original fd numbers no longer identify the terminal.

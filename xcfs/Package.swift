@@ -64,7 +64,7 @@ let package = Package(
         .binaryTarget(name: "perlA", url: "https://github.com/holzschu/perl5/releases/download/iOS_1.0/perlA.xcframework.zip", checksum: "20a18a5aa496dc54af7a3a11161a1ef2b7bbf3bd037d527673f371f800e72665"),
         .binaryTarget(name: "perlB", url: "https://github.com/holzschu/perl5/releases/download/iOS_1.0/perlB.xcframework.zip", checksum: "593ba4f8f734d669040f9d9be63092e275d5dba72f1b1826c6806f3c4cec7604"),
         .binaryTarget(name: "lg2", url: "https://github.com/holzschu/libgit2/releases/download/ios_1.0/lg2.xcframework.zip", checksum: "7d205a771be8d120a80d2f7281135dfffd21a3713c86eb4f1957638f6b4b365e"),
-        .binaryTarget(name: "mandoc", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/mandoc.xcframework.zip", checksum: "86428238cb357ece2da6b813fe493dfcee1f4efc91ec535d73b3e581d9b8e21b"),
+        .binaryTarget(name: "mandoc", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/mandoc-015216a.xcframework.zip", checksum: "2e6faf9d8d5fb33214fe40335610fe3509244afac3d053da217d4753491b2870"),
         .binaryTarget(name: "make", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/make.xcframework.zip", checksum: "6f9dca82bfdee1be8ad0ec1e52870bee6b3e309ac29f0995a6d5a41003c26d4f"),
         .binaryTarget(name: "dash", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash.xcframework.zip", checksum: "219c1e8a38956c33337cef2d098a8d5c3d3190b65f8f276138e540354ea43d9d"),
         .binaryTarget(name: "dashA", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA.xcframework.zip", checksum: "1fce2f0e7da9ec4402c804b5d93197e8fcb50efe25d8e60e0e35afb6101aa24a"),
