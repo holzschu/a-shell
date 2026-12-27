@@ -183,6 +183,10 @@ NSString *ashell_stock_command_name(const char *path) {
     if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
         if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
     }
+    // Both spellings share the extension's short placeholder. Validate the
+    // requested path above before looking up that placeholder.
+    if ([name.pathExtension isEqualToString:@"wasm3"])
+        placeholder = placeholder.stringByDeletingPathExtension;
     struct stat info;
     if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
     return name;
@@ -191,10 +195,23 @@ NSString *ashell_stock_command_name(const char *path) {
 static NSString *stock_wasm3_image(NSString *name) {
     if (!name.length) return nil;
     NSString *bin = [stock_app_path() stringByAppendingPathComponent:@"bin"];
-    NSString *image = [bin stringByAppendingPathComponent:[name stringByAppendingPathExtension:@"wasm3"]];
-    struct stat info;
-    if (!image || lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || !info.st_size) return nil;
-    return image;
+    if (!bin) return nil;
+    // Keep the existing short name first. Only inspect the exact signed
+    // file for extensionless Wasm commands and explicit .wasm3 requests.
+    NSArray *candidates = [name.pathExtension isEqualToString:@"wasm3"]
+        ? @[name] : @[[name stringByAppendingPathExtension:@"wasm3"], name];
+    for (NSString *entry in candidates) {
+        NSString *image = [bin stringByAppendingPathComponent:entry];
+        struct stat info;
+        if (lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size < 8) continue;
+        int fd = open(image.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) continue;
+        unsigned char header[8];
+        ssize_t count = read(fd, header, sizeof header);
+        close(fd);
+        if (count == sizeof header && !memcmp(header, "\0asm\1\0\0\0", sizeof header)) return image;
+    }
+    return nil;
 }
 
 static void close_stock_wasm3(void *handle) { dlclose(handle); }
@@ -232,11 +249,18 @@ void ashell_register_stock_wasm3(void) {
         if (!bin) return;
         NSMutableSet<NSString *> *registered = [NSMutableSet new];
         for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:NULL]) {
-            if (![entry.pathExtension isEqualToString:@"wasm3"]) continue;
-            NSString *name = entry.stringByDeletingPathExtension;
-            if (ashell_stock_command_name(name.UTF8String) && stock_wasm3_image(name) && !ios_executable(name.UTF8String)) {
-                replaceCommand(name, @"ashell_run_stock_wasm3", false);
-                [registered addObject:name];
+            NSArray *names;
+            if ([entry.pathExtension isEqualToString:@"wasm3"])
+                names = @[entry.stringByDeletingPathExtension, entry];
+            else if (!entry.pathExtension.length)
+                names = @[entry];
+            else
+                continue;
+            for (NSString *name in names) {
+                if (!ios_executable(name.UTF8String) && ashell_stock_command_name(name.UTF8String) && stock_wasm3_image(name)) {
+                    replaceCommand(name, @"ashell_run_stock_wasm3", false);
+                    [registered addObject:name];
+                }
             }
         }
         stock_wasm3_commands = [registered copy];
