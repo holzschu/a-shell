@@ -8,9 +8,9 @@ void ashell_register_stock_wasm3(void);
 @protocol AShellPaneWire
 - (void)spawn:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr secretInput:(NSFileHandle *)secretInput stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)preparePaneV1:(NSUUID *)request command:(NSString *)command cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr stockSSH:(BOOL)stockSSH reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
-- (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
-- (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
-- (void)prepareNativeSpawnPaneV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
+- (void)prepareNativeSpawnPaneV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply;
 - (void)commitTrackedPaneV1:(NSUUID *)request completion:(NSFileHandle *)writer reply:(void (^)(int))reply;
 // Copy the logical input/output identities before the owning lease is committed.
 - (void)copyLogicalTerminalV1:(NSUUID *)request reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply;
@@ -34,26 +34,30 @@ void ashell_register_stock_wasm3(void);
 
 static inline NSXPCInterface *ashell_pane_wire_interface(void) {
     NSXPCInterface *wire = [NSXPCInterface interfaceWithProtocol:@protocol(AShellPaneWire)];
-    SEL indexed = @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:probe:env:cols:rows:tty:separateStderr:reply:);
+    SEL indexed = @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:bookmarks:probe:env:cols:rows:tty:separateStderr:reply:);
     NSSet *strings = [NSSet setWithArray:@[NSArray.class, NSString.class]];
     NSSet *file = [NSSet setWithObject:NSFileHandle.class];
+    NSSet *folders = [NSSet setWithArray:@[NSArray.class, NSData.class]];
     [wire setClasses:strings forSelector:indexed argumentIndex:1 ofReply:NO];
-    [wire setClasses:strings forSelector:indexed argumentIndex:10 ofReply:NO];
+    [wire setClasses:folders forSelector:indexed argumentIndex:9 ofReply:NO];
+    [wire setClasses:strings forSelector:indexed argumentIndex:11 ofReply:NO];
     [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:indexed argumentIndex:3 ofReply:NO];
     [wire setClasses:file forSelector:indexed argumentIndex:4 ofReply:NO];
     [wire setClasses:file forSelector:indexed argumentIndex:5 ofReply:NO];
-    SEL spawn = @selector(prepareIndexedSpawnPaneV1:arguments:descriptors:handles:image:cwd:home:documents:probe:env:cols:rows:tty:separateStderr:reply:);
+    SEL spawn = @selector(prepareIndexedSpawnPaneV1:arguments:descriptors:handles:image:cwd:home:documents:bookmarks:probe:env:cols:rows:tty:separateStderr:reply:);
     // The matched broker fixture can load older protocol metadata.
     if (protocol_getMethodDescription(@protocol(AShellPaneWire), spawn, YES, YES).name) {
         [wire setClasses:strings forSelector:spawn argumentIndex:1 ofReply:NO];
-        [wire setClasses:strings forSelector:spawn argumentIndex:9 ofReply:NO];
+        [wire setClasses:folders forSelector:spawn argumentIndex:8 ofReply:NO];
+        [wire setClasses:strings forSelector:spawn argumentIndex:10 ofReply:NO];
         [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:spawn argumentIndex:3 ofReply:NO];
         [wire setClasses:file forSelector:spawn argumentIndex:4 ofReply:NO];
     }
-    SEL native = @selector(prepareNativeSpawnPaneV1:command:arguments:descriptors:handles:cwd:home:documents:probe:env:reply:);
+    SEL native = @selector(prepareNativeSpawnPaneV1:command:arguments:descriptors:handles:cwd:home:documents:bookmarks:probe:env:reply:);
     if (protocol_getMethodDescription(@protocol(AShellPaneWire), native, YES, YES).name) {
         [wire setClasses:strings forSelector:native argumentIndex:2 ofReply:NO];
-        [wire setClasses:strings forSelector:native argumentIndex:9 ofReply:NO];
+        [wire setClasses:folders forSelector:native argumentIndex:8 ofReply:NO];
+        [wire setClasses:strings forSelector:native argumentIndex:10 ofReply:NO];
         [wire setClasses:[NSSet setWithArray:@[NSArray.class, NSFileHandle.class]] forSelector:native argumentIndex:4 ofReply:NO];
     }
     return wire;
