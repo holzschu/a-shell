@@ -245,14 +245,21 @@ void ashell_scene_release_wasm_input(void *token) {
     free(tty);
 }
 
-uint64_t ashell_scene_wasm_ticket(void) {
-    const void *context = ios_getContext();
+static uint64_t scene_ticket(const void *context) {
     uint64_t ticket = 0;
     pthread_mutex_lock(&sceneInputLock);
     for (SceneTTY *tty = sceneTerminals; tty; tty = tty->next)
         if (tty->context == context) { ticket = tty->ticket; break; }
     pthread_mutex_unlock(&sceneInputLock);
     return ticket;
+}
+
+uint64_t ashell_scene_wasm_ticket(void) {
+    return scene_ticket(ios_getContext());
+}
+
+bool ashell_scene_owns_wasm_ticket(const void *context, uint64_t ticket) {
+    return context && ticket && scene_ticket(context) == ticket;
 }
 
 // The broker supplies the ticket from the parent, never from a guest.

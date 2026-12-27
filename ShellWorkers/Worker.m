@@ -279,6 +279,19 @@ static int check_documents_write(NSURL *documents, NSString *probe) {
 static id<AShellSpawnBrokerWire> spawnBroker;
 
 __attribute__((used, visibility("default")))
+int ashell_worker_view(int argc, char **argv) {
+    if (argc != 2) { fprintf(thread_stderr, "usage: view file\n"); return 1; }
+    int fd = open(argv[1], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { fprintf(thread_stderr, "view: %s\n", strerror(errno)); return 1; }
+    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    __block int error = EPIPE;
+    [spawnBroker previewFileV1:file reply:^(int status) { error = status; }];
+    [file closeAndReturnError:NULL];
+    if (error) fprintf(thread_stderr, "view: %s\n", strerror(error));
+    return error ? 1 : 0;
+}
+
+__attribute__((used, visibility("default")))
 int ashell_worker_native_terminal_control(int fd, int operation, int value, struct termios *attributes) {
     id<AShellSpawnBrokerWire> broker = spawnBroker;
     if (!broker) return -ENOTTY;
@@ -825,6 +838,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    replaceCommand(@"view", @"ashell_worker_view", false);
     replaceCommand(@"wasmkit", @"ashell_run_foreground_wasmkit", true);
     NSString *group = app_group_identifier();
     if (group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group]) {

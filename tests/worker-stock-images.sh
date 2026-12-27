@@ -10,7 +10,7 @@ for flavor in Resources Resources_mini; do
     export UNLOCALIZED_RESOURCES_FOLDER_PATH="$flavor"
     bash "$SRCROOT/ShellWorkers/resources.sh"
     bin="$TARGET_BUILD_DIR/$flavor/bin"
-    for command in cowsay tree file; do
+    for command in cowsay tree file view; do
         test -f "$bin/$command" && test -x "$bin/$command" && test ! -s "$bin/$command" || {
             echo "Missing or invalid $flavor worker placeholder: $command" >&2
             exit 1

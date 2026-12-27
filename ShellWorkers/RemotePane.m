@@ -276,7 +276,25 @@ static NSData *terminal_identity(int fd) {
 extern uint64_t ashell_scene_wasm_ticket(void) __attribute__((weak_import));
 extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __attribute__((weak_import));
 
+extern void ashell_preview_file(uint64_t, int, void (^)(int)) __attribute__((weak_import));
+
 @implementation SpawnBroker
+- (void)previewFileV1:(NSFileHandle *)file reply:(void (^)(int))reply {
+    ProcessDomain *domain = self.processDomain;
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    uint64_t ticket = 0;
+    if (connection && connection == self.leaseConnection && domain && file) @synchronized (domain) {
+        LogicalProcess *caller = self.process;
+        if (caller.admitted && caller.session == domain.terminalSession && caller.group == domain.foregroundGroup)
+            ticket = domain.sceneTicket;
+    }
+    if (!ticket || !ashell_preview_file) { reply(ENOTTY); return; }
+    int fd = file.fileDescriptor;
+    struct stat info;
+    if (fstat(fd, &info)) { reply(errno); return; }
+    if (!S_ISREG(info.st_mode) || (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY) { reply(EACCES); return; }
+    ashell_preview_file(ticket, fd, reply);
+}
 - (int)registerTerminal:(int)host input:(int)input output:(int)output {
     NSData *channel = terminal_identity(host), *reader = terminal_identity(input), *writer = terminal_identity(output);
     if (!channel || !reader || !writer) return ENOTTY;

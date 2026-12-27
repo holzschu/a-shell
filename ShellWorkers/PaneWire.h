@@ -117,6 +117,7 @@ enum { AShellTTYGetForegroundGroup = 2, AShellTTYSetForegroundGroup = 3 };
 - (void)processControlV1:(int)operation target:(int)target value:(int)value reply:(void (^)(int))reply;
 - (void)foregroundGroupV1:(int)operation device:(uint64_t)device group:(int)group reply:(void (^)(int))reply;
 // Pass the actual descriptor; callers cannot self-assert a stream identity.
+- (void)previewFileV1:(NSFileHandle *)file reply:(void (^)(int))reply;
 - (void)streamTerminalV1:(NSFileHandle *)descriptor operation:(int)operation value:(int)value attributes:(NSData *)attributes reply:(void (^)(int, NSData *))reply;
 // 0 probes the tracked lease. An interested indexed guest receives INT or TERM;
 // otherwise TERM asks the executor to terminate.

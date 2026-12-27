@@ -14,6 +14,9 @@ mkdir -p "$resources/bin" "$DERIVED_FILE_DIR"
 	touch "$resources/bin/$command"
 	chmod 755 "$resources/bin/$command"
 done
+# The extension forwards an open file to its owning terminal for Quick Look.
+touch "$resources/bin/view"
+chmod 755 "$resources/bin/view"
 # Only advertise Wasm payloads from the signed app, never scripts or empty stubs.
 for image in "${source_dictionary%/*}"/bin/*; do
     [[ -f "$image" && -s "$image" && ! -L "$image" ]] || continue
