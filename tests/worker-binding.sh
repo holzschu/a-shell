@@ -39,7 +39,8 @@ jq -e '
         any(.buildPhases[] | $o[.] | select(.isa == "PBXSourcesBuildPhase")
             | .files[] | $o[$o[.].fileRef].path; . == "ShellWorkers/HostPane.m") as $host
         | all(.buildConfigurationList | $o[.].buildConfigurations[] | $o[.].buildSettings;
-            ((.SWIFT_ACTIVE_COMPILATION_CONDITIONS // "" | split(" ") | index("ASHELL_WORKERS")) != null) == $host))
+            ((.SWIFT_ACTIVE_COMPILATION_CONDITIONS // "" | split(" ") | index("ASHELL_WORKERS")) != null) == $host and
+            ($host == false or .ENABLE_DEBUG_DYLIB == "NO")))
 ' "$work/project.json" >/dev/null || {
     echo 'FAIL Swift worker registration does not match linked HostPane targets' >&2
     exit 1
