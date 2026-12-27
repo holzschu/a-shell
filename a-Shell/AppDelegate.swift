@@ -291,7 +291,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
             viewBehavior = .ignoreSafeArea
         }
         initializeEnvironment()
+        #if ASHELL_WORKERS
         ashell_register_stock_wasm3()
+        #endif
         #if HERDR_EMBEDDED
         replaceCommand("herdr", "herdr_ios_main", false)
         #endif

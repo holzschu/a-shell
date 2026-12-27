@@ -30,3 +30,17 @@ if ! jq -e '
     exit 1
 fi
 printf 'PASS generated host binding and all ten worker source references\n'
+
+# AppDelegate references symbols supplied by HostPane only in worker hosts.
+jq -e '
+    .objects as $o
+    | [$o[] | select(.isa == "PBXNativeTarget" and (.name | test("^a-Shell(-mini|-noPython)?$")))]
+    | length == 3 and all(.[];
+        any(.buildPhases[] | $o[.] | select(.isa == "PBXSourcesBuildPhase")
+            | .files[] | $o[$o[.].fileRef].path; . == "ShellWorkers/HostPane.m") as $host
+        | all(.buildConfigurationList | $o[.].buildConfigurations[] | $o[.].buildSettings;
+            ((.SWIFT_ACTIVE_COMPILATION_CONDITIONS // "" | split(" ") | index("ASHELL_WORKERS")) != null) == $host))
+' "$work/project.json" >/dev/null || {
+    echo 'FAIL Swift worker registration does not match linked HostPane targets' >&2
+    exit 1
+}
