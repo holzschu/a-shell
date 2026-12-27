@@ -172,6 +172,8 @@ static NSString *stock_app_path(void) {
     return [app.pathExtension isEqualToString:@"app"] ? app.path : nil;
 }
 
+static NSString *stock_wasm3_image(NSString *name);
+
 NSString *ashell_stock_command_name(const char *path) {
     if (!path || !*path) return nil;
     NSString *input = [NSString stringWithUTF8String:path];
@@ -183,6 +185,11 @@ NSString *ashell_stock_command_name(const char *path) {
     if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
         if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
     }
+    // The host ships the actual module (for example bin/cowsay), not
+    // the empty placeholder generated for the extension.
+    if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] &&
+        (!name.pathExtension.length || [name.pathExtension isEqualToString:@"wasm3"]) &&
+        stock_wasm3_image(name)) return name;
     // Both spellings share the extension's short placeholder. Validate the
     // requested path above before looking up that placeholder.
     if ([name.pathExtension isEqualToString:@"wasm3"])
