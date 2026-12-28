@@ -1,12 +1,15 @@
 #!/bin/sh
-# Run in a-Shell with the Bash and Zsh packages installed. Pass cloud to
-# include an existing iCloud bookmark. Each child must return to the shell.
+# Run in a-Shell with Bash and Zsh installed. Pass cloud to include iCloud.
 set -eu
+marker=$(mktemp "$HOME/Documents/.worker-cwd.XXXXXX")
+trap 'rm -f "$marker"' EXIT
+printf '%s\n' host-directory > "$marker"
 for shell in bash zsh; do
     command "$shell" -c '
-        cd && [ "$PWD" = "$HOME" ] && command ls . >/dev/null &&
-        command uname -s >/dev/null && echo HOME_OK
-    '
+        cd && [ "$PWD" = "$HOME" ] &&
+        command grep -qx host-directory "Documents/$1" &&
+        command ls . >/dev/null && command uname -s >/dev/null && echo HOME_OK
+    ' "$shell" "${marker##*/}"
     if [ "${1-}" = cloud ]; then
         command "$shell" -c '
             command ls ~cloud >/dev/null && cd ~cloud &&

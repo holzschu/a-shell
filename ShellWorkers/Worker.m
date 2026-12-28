@@ -801,7 +801,14 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     if (atHome) directory = homeURL;
     int readError = 0;
     for (NSURL *url in @[documentsURL, directory]) {
-        int code = check_directory(url);
+        // Launch needs search permission on HOME. Let ls report a denied
+        // listing itself instead of rejecting every command before startup.
+        int code = 0;
+        if (atHome && url == directory) {
+            if (access(url.fileSystemRepresentation, X_OK)) code = errno;
+        } else {
+            code = check_directory(url);
+        }
         os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
     }
