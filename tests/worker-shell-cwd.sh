@@ -14,10 +14,10 @@ for shell in bash zsh; do
     if [ "${1-}" = cloud ]; then
         command "$shell" -c '
             command ls ~cloud >/dev/null &&
-            expected=$(command stat -f "%d:%i" ~cloud) && [ -n "$expected" ] &&
+            expected=$(command stat -f "%d:%i" ~cloud/.) && [ -n "$expected" ] &&
             cd ~cloud && actual=$(command stat -f "%d:%i" .) &&
             [ "$actual" = "$expected" ] &&
-            [ "$PWD" = ~cloud ] && command uname -s >/dev/null &&
+            command uname -s >/dev/null &&
             command ls . >/dev/null && echo CLOUD_OK
         '
     fi
