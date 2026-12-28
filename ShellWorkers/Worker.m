@@ -758,11 +758,25 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // Resolve the host's ephemeral grants explicitly and retain them for this
     // pane, including HOME for shared command configuration and authentication.
     _directories = [NSMutableArray array];
+    // After cd ~name, the cwd check may need the bookmarked parent grant.
+    for (id bookmark in bookmarks) {
+        if (![bookmark isKindOfClass:NSData.class]) continue;
+        NSError *failure = nil;
+        BOOL stale = NO;
+        NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
+            options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
+            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        if (scoped) [_directories addObject:url];
+        os_log_debug(ashell_worker_log(), "Shell worker bookmarked folder: url=%{public}@ stale=%d scoped=%d error=%{public}@", url.path, stale, scoped, failure);
+    }
     NSURL *directory = nil;
     NSURL *documentsURL = nil;
     unsigned index = 0;
     os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
-    for (NSData *bookmark in @[documents, home, cwd]) {
+    BOOL atHome = [cwd isEqualToData:home];
+    NSArray *grants = atHome ? @[documents, home] : @[documents, home, cwd];
+    for (NSData *bookmark in grants) {
         NSError *failure = nil;
         BOOL stale = NO;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
@@ -784,6 +798,7 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // A device may grant Documents without letting the worker list its
     // parent. Rejecting that parent also blocked tmux -V and every client.
     NSURL *homeURL = documentsURL.URLByDeletingLastPathComponent;
+    if (atHome) directory = homeURL;
     int readError = 0;
     for (NSURL *url in @[documentsURL, directory]) {
         int code = check_directory(url);
@@ -794,18 +809,6 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     int capabilityError = check_documents_write(documentsURL, probe);
     os_log_debug(ashell_worker_log(), "Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
     if (capabilityError) { [self releasePane]; reply(capabilityError, nil, nil, getpid()); return; }
-    // Folders behind ~name bookmarks; a stale one must not block the shell.
-    for (id bookmark in bookmarks) {
-        if (![bookmark isKindOfClass:NSData.class]) continue;
-        NSError *failure = nil;
-        BOOL stale = NO;
-        NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
-            options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
-            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
-        BOOL scoped = [url startAccessingSecurityScopedResource];
-        if (scoped) [_directories addObject:url];
-        os_log_debug(ashell_worker_log(), "Shell worker bookmarked folder: url=%{public}@ stale=%d scoped=%d error=%{public}@", url.path, stale, scoped, failure);
-    }
     // ios_system globals are private to this extension. The adapter keeps its
     // original dedicated pthread and stream ownership/cleanup barrier.
     NSString *temporaryDirectory = NSTemporaryDirectory();

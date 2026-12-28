@@ -945,13 +945,16 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         NSError *bookmarkFailure = nil;
         // Default bookmarks carry Foundation's implicit ephemeral sandbox scope.
         // A pathname alone grants no access to the containing app's private files.
-        NSData *cwdBookmark = [cwdURL
-            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure];
         // An absolute container-root bookmark can resolve to the extension's
-        // own home. Anchor the grant to the host Documents directory.
-        NSData *homeBookmark = cwdBookmark ? [homeURL
-            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:documentsURL error:&bookmarkFailure] : nil;
-        NSData *documentsBookmark = homeBookmark ? [documentsURL
+        // own home. Reuse the Documents-relative grant after a bare cd.
+        NSData *homeBookmark = [homeURL
+            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:documentsURL error:&bookmarkFailure];
+        BOOL atHome = [cwdURL.path.stringByResolvingSymlinksInPath isEqualToString:homeURL.path.stringByResolvingSymlinksInPath];
+        NSData *cwdBookmark = homeBookmark;
+        if (homeBookmark && !atHome) {
+            cwdBookmark = [cwdURL bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure];
+        }
+        NSData *documentsBookmark = cwdBookmark ? [documentsURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
         if (!cwdBookmark || !homeBookmark || !documentsBookmark) {
             os_log_error(ashell_worker_log(), "Shell pane directory bookmark failed: %{public}@", bookmarkFailure);
