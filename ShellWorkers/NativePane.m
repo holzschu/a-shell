@@ -174,7 +174,7 @@ static NSString *stock_app_path(void) {
 
 static NSString *stock_wasm3_image(NSString *name);
 
-NSString *ashell_stock_command_name(const char *path) {
+static NSString *stock_command(const char *path, NSString **script) {
     if (!path || !*path) return nil;
     NSString *input = [NSString stringWithUTF8String:path];
     NSString *name = input.lastPathComponent;
@@ -184,6 +184,25 @@ NSString *ashell_stock_command_name(const char *path) {
     NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
     if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
         if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
+    }
+    if (script && !name.pathExtension.length) {
+        // Only the enclosing app supplies the script. Neither APPDIR nor argv[0]
+        // can promote a non-executable user file to a shell command.
+        NSString *file = [stock_app_path() stringByAppendingPathComponent:relative];
+        struct stat st;
+        if (file && !lstat(file.fileSystemRepresentation, &st) && S_ISREG(st.st_mode) && st.st_size >= 10) {
+            int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (fd >= 0) {
+                char header[11];
+                ssize_t n = read(fd, header, sizeof header);
+                close(fd);
+                if ((n >= 10 && !memcmp(header, "#!/bin/sh\n", 10)) ||
+                    (n == 11 && !memcmp(header, "#! /bin/sh\n", 11))) {
+                    *script = file;
+                    return @"dash";
+                }
+            }
+        }
     }
     // The host ships the actual module (for example bin/cowsay), not
     // the empty placeholder generated for the extension.
@@ -197,6 +216,10 @@ NSString *ashell_stock_command_name(const char *path) {
     struct stat info;
     if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
     return name;
+}
+
+NSString *ashell_stock_command_name(const char *path) {
+    return stock_command(path, NULL);
 }
 
 static NSString *stock_wasm3_image(NSString *name) {
@@ -274,13 +297,39 @@ void ashell_register_stock_wasm3(void) {
     });
 }
 
+// Both exec and spawn must resolve the same signed file. The caller retains
+// the script until the broker has copied its argument vector.
+int ashell_stock_arguments(const char *path, const char *const *argv, NSString **command,
+                           NSString **script, char **args) {
+    *command = stock_command(path, script);
+    if (!*command) return ENOENT;
+    if (!argv || !argv[0]) return EINVAL;
+    size_t i = 0;
+    if (*script) {
+        args[i++] = "sh";
+        args[i++] = (char *)(*script).fileSystemRepresentation;
+    } else {
+        args[i++] = [stock_wasm3_commands containsObject:*command]
+            ? (char *)(*command).UTF8String : (char *)argv[0];
+    }
+    for (size_t j = 1; argv[j]; j++) {
+        if (i == 256) return E2BIG;
+        args[i++] = (char *)argv[j];
+    }
+    args[i] = NULL;
+    return 0;
+}
+
 // Both a scene command and an indexed child can replace the guest with a
 // bundled command. Never trust arbitrary paths or the guest's APPDIR.
 __attribute__((used, visibility("default")))
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory) {
-    NSString *name = ashell_stock_command_name(path);
-    if (!name) return ENOENT;
+    NSString *name = nil;
+    NSString *script __attribute__((objc_precise_lifetime)) = nil;
+    char *args[257];
+    int error = ashell_stock_arguments(path, (const char *const *)argv, &name, &script, args);
+    if (error) return error;
 #ifdef ASHELL_HOST_PANE
     if (!ios_getContext()) return ESRCH;
     const char *symbol = "ios_stage_command_exec";
@@ -292,18 +341,6 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     int (*stage)(const char *, char *const [], char *const [], const int *, int) =
         dlsym(RTLD_DEFAULT, symbol);
     if (!stage) return ENOTSUP;
-    // The wasm3 adapter selects the packaged payload by its registered name.
-    // Native commands retain the caller's argv[0].
-    char *wasm3Argv[257];
-    if ([stock_wasm3_commands containsObject:name]) {
-        size_t argc = 0;
-        if (!argv || !argv[0]) return EINVAL;
-        while (argc < 256 && argv[argc]) argc++;
-        if (argv[argc]) return E2BIG;
-        memcpy(wasm3Argv, argv, (argc + 1) * sizeof(*argv));
-        wasm3Argv[0] = (char *)name.UTF8String;
-        argv = wasm3Argv;
-    }
 #ifndef ASHELL_HOST_PANE
     // A resumed shell can restore the app's TMPDIR over the Worker environment.
     // The Documents grant excludes the app's tmp directory. Keep explicit overrides.
@@ -332,7 +369,7 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
         if (localEnv) envp = localEnv;
     }
 #endif
-    int result = stage(name.UTF8String, argv, envp, streams, directory);
+    int result = stage(name.UTF8String, args, envp, streams, directory);
 #ifndef ASHELL_HOST_PANE
     free(localEnv);
 #endif
