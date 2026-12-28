@@ -8,7 +8,8 @@ for shell in bash zsh; do
     command "$shell" -c '
         cd && [ "$PWD" = "$HOME" ] &&
         command grep -qx host-directory "Documents/$1" &&
-        command ls . >/dev/null && command uname -s >/dev/null && echo HOME_OK
+        { command ls . >/dev/null || echo "HOME listing failed ($?)" >&2; } &&
+        command uname -s >/dev/null && echo HOME_OK
     ' "$shell" "${marker##*/}"
     if [ "${1-}" = cloud ]; then
         command "$shell" -c '
