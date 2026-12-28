@@ -43,6 +43,7 @@ void set_session_errno(int status);
 
 int codex_ios_export_default_home(void);
 
+bool ashell_scene_owns_wasm_ticket(const void *context, uint64_t ticket);
 bool ashell_scene_wasm_keyboard_input(const void *context, int writer, const void *input, size_t count, bool *echo);
 void *ashell_scene_register_command_input(int fd);
 void ashell_scene_unregister_command_input(void *token);

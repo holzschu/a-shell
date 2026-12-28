@@ -259,7 +259,7 @@ static int reserve_process_id(void) {
 @end
 
 typedef void (^PaneAdopt)(int, NSFileHandle *, NSFileHandle *, int);
-typedef void (^IndexedPrepare)(id<AShellPaneWire>, NSData *, NSData *, NSData *, NSString *, NSArray<NSString *> *, PaneAdopt);
+typedef void (^IndexedPrepare)(id<AShellPaneWire>, NSData *, NSData *, NSData *, NSArray<NSData *> *, NSString *, NSArray<NSString *> *, PaneAdopt);
 
 static int remote_pane_start(const char *, const char *, unsigned, unsigned, const char *const *,
                              ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *, IndexedPrepare);
@@ -276,7 +276,25 @@ static NSData *terminal_identity(int fd) {
 extern uint64_t ashell_scene_wasm_ticket(void) __attribute__((weak_import));
 extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __attribute__((weak_import));
 
+extern void ashell_preview_file(uint64_t, int, void (^)(int)) __attribute__((weak_import));
+
 @implementation SpawnBroker
+- (void)previewFileV1:(NSFileHandle *)file reply:(void (^)(int))reply {
+    ProcessDomain *domain = self.processDomain;
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    uint64_t ticket = 0;
+    if (connection && connection == self.leaseConnection && domain && file) @synchronized (domain) {
+        LogicalProcess *caller = self.process;
+        if (caller.admitted && caller.session == domain.terminalSession && caller.group == domain.foregroundGroup)
+            ticket = domain.sceneTicket;
+    }
+    if (!ticket || !ashell_preview_file) { reply(ENOTTY); return; }
+    int fd = file.fileDescriptor;
+    struct stat info;
+    if (fstat(fd, &info)) { reply(errno); return; }
+    if (!S_ISREG(info.st_mode) || (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY) { reply(EACCES); return; }
+    ashell_preview_file(ticket, fd, reply);
+}
 - (int)registerTerminal:(int)host input:(int)input output:(int)output {
     NSData *channel = terminal_identity(host), *reader = terminal_identity(input), *writer = terminal_identity(output);
     if (!channel || !reader || !writer) return ENOTTY;
@@ -569,8 +587,8 @@ extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __a
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (arguments.count < 2 || !descriptors || !handles || !image || !continuation) { reply(EINVAL, nil, nil); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
-    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
-        [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSArray<NSData *> *bookmarks, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents bookmarks:bookmarks probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
     } setup:NULL reply:reply];
 }
 - (void)prepareIndexedSpawnChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -589,8 +607,8 @@ extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __a
 - (void)prepareIndexedSpawnChild:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image setup:(const uint32_t *)setup cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (arguments.count < 2 || !descriptors || !handles || !image) { reply(EINVAL, nil, nil); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
-    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
-        [proxy prepareIndexedSpawnPaneV1:request arguments:arguments descriptors:descriptors handles:handles image:image cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSArray<NSData *> *bookmarks, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedSpawnPaneV1:request arguments:arguments descriptors:descriptors handles:handles image:image cwd:cwdBookmark home:home documents:documents bookmarks:bookmarks probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
     } setup:setup reply:reply];
 }
 - (void)prepareNativeSpawnChildV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -610,9 +628,9 @@ extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __a
     const char *homePath = getenv("HOME");
     NSString *hostHome = self.leaseHome ?: (homePath ? [NSString stringWithUTF8String:homePath] : nil) ?: NSHomeDirectory();
     [self prepareChild:request command:command cwd:cwd env:@[[@"HOME=" stringByAppendingString:hostHome]]
-                  cols:80 rows:24 tty:NO separateStderr:NO indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+                  cols:80 rows:24 tty:NO separateStderr:NO indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSArray<NSData *> *bookmarks, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
         [proxy prepareNativeSpawnPaneV1:request command:command arguments:arguments descriptors:descriptors handles:handles
-                                    cwd:cwdBookmark home:home documents:documents probe:probe env:env reply:adopt];
+                                    cwd:cwdBookmark home:home documents:documents bookmarks:bookmarks probe:probe env:env reply:adopt];
     } setup:NULL reply:reply];
 }
 - (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed setup:(const uint32_t *)setup reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -1038,7 +1056,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             pane.errorOutput = errorHandle;
         };
         if (indexed) {
-            indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, pane.probeDirectory, env, adopt);
+            indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, bookmarks, pane.probeDirectory, env, adopt);
         } else if (request) {
             [pane.proxy preparePaneV1:request command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:adopt];
         } else if (interactiveRoot) {

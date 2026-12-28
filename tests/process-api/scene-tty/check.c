@@ -19,6 +19,7 @@ int ios_isatty(int fd) { return fd != redirected; }
 int ios_storeInteractive(void) { return 0; }
 
 extern uint64_t ashell_scene_wasm_ticket(void);
+extern bool ashell_scene_owns_wasm_ticket(const void *, uint64_t);
 extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *);
 extern void *ashell_scene_claim_wasm_input(int);
 extern void ashell_scene_release_wasm_input(void *);
@@ -48,6 +49,9 @@ int main(void) {
     assert(!ashell_scene_wasm_tty(err, AShellTTYGetAttributes, 0, attrs));
     assert(ashell_scene_wasm_tty(other[1], AShellTTYGetAttributes, 0, attrs) == -ENOTTY);
     uint64_t ticket = ashell_scene_wasm_ticket();
+    assert(ashell_scene_owns_wasm_ticket(ios_getContext(), ticket));
+    assert(!ashell_scene_owns_wasm_ticket(&context + 1, ticket));
+    assert(!ashell_scene_owns_wasm_ticket(ios_getContext(), 0));
     struct termios child;
     assert(ticket && !ashell_scene_child_tty(ticket, in, AShellTTYGetAttributes, 0, &child));
     assert(child.c_lflag & ECHO);
@@ -145,6 +149,7 @@ int main(void) {
     redirected = output[1];
     token = ashell_scene_claim_wasm_input(input[0]);
     assert(ticket != ashell_scene_wasm_ticket());
+    assert(!ashell_scene_owns_wasm_ticket(ios_getContext(), ticket));
     assert(ashell_scene_child_tty(ticket, in, AShellTTYGetAttributes, 0, &child) == -ENOTTY);
     assert(token && ashell_scene_wasm_tty(err, AShellTTYGetAttributes, 0, attrs) == -ENOTTY);
     ashell_scene_release_wasm_input(token);

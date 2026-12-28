@@ -104,7 +104,7 @@ int ashell_extension_capacity(void) { return 1; }
 
 static NSXPCInterface *fixture_interface(Protocol *wire) {
     SEL indexed = wire == @protocol(AShellPaneWire)
-        ? @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:probe:env:cols:rows:tty:separateStderr:reply:)
+        ? @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:bookmarks:probe:env:cols:rows:tty:separateStderr:reply:)
         : @selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:);
     // The baseline dylib can supply the older runtime protocol metadata.
     if (!protocol_getMethodDescription(wire, indexed, YES, YES).name)

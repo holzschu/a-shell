@@ -14,10 +14,20 @@ mkdir -p "$resources/bin" "$DERIVED_FILE_DIR"
 	touch "$resources/bin/$command"
 	chmod 755 "$resources/bin/$command"
 done
-# Expose the containing app's wasm3 payloads to guest PATH lookup.
-for image in "${source_dictionary%/*}"/bin/*.wasm3; do
-	[[ -f "$image" ]] || continue
-	command=${image##*/}
-	touch "$resources/bin/${command%.wasm3}"
-	chmod 755 "$resources/bin/${command%.wasm3}"
+# The extension forwards an open file to its owning terminal for Quick Look.
+touch "$resources/bin/view"
+chmod 755 "$resources/bin/view"
+# Only advertise Wasm payloads from the signed app, never scripts or empty stubs.
+for image in "${source_dictionary%/*}"/bin/*; do
+    [[ -f "$image" && -s "$image" && ! -L "$image" ]] || continue
+    command=${image##*/}
+    case $command in
+        *.wasm3) name=${command%.wasm3} ;;
+        *.*) continue ;;
+        *) name=$command ;;
+    esac
+    [[ $(od -An -N8 -tx1 "$image" | tr -d '[:space:]') == 0061736d01000000 ]] || continue
+    # A .wasm3 placeholder would be opened as an empty module by ios_system.
+    touch "$resources/bin/$name"
+    chmod 755 "$resources/bin/$name"
 done

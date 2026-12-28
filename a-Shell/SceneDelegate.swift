@@ -888,6 +888,36 @@ final class PhoneKeyboardToolbar: UIInputView, UIGestureRecognizerDelegate {
         }
 }
 
+#if ASHELL_WORKERS
+// Quick Look reopens URLs asynchronously. Snapshot the Worker's open file,
+// never a path supplied by a guest or a different window.
+@_cdecl("ashell_preview_file")
+public func previewWorkerFile(_ ticket: UInt64, _ fd: Int32, _ reply: @escaping @convention(block) (Int32) -> Void) {
+    var path = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+    guard fcntl(fd, F_GETPATH, &path) == 0 else { return reply(errno) }
+    let name = URL(fileURLWithPath: String(cString: path)).lastPathComponent
+    guard !name.isEmpty, name != ".", name != ".." else { return reply(EINVAL) }
+    let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    guard mkdir(directory.path, 0o700) == 0 else { return reply(errno) }
+    let url = directory.appendingPathComponent(name)
+    guard fclonefileat(fd, AT_FDCWD, url.path, 0) == 0 else {
+        let error = errno
+        try? FileManager.default.removeItem(at: directory)
+        return reply(error)
+    }
+    DispatchQueue.main.async {
+        for scene in UIApplication.shared.connectedScenes {
+            guard let delegate = scene.delegate as? SceneDelegate,
+                  let context = delegate.shellContext,
+                  ashell_scene_owns_wasm_ticket(context.bytes, ticket) else { continue }
+            return reply(delegate.showPreview(url, temporaryDirectory: directory))
+        }
+        try? FileManager.default.removeItem(at: directory)
+        reply(ENOTTY)
+    }
+}
+#endif
+
 class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelegate, WKScriptMessageHandler, UIDocumentPickerDelegate, UIPopoverPresentationControllerDelegate, UIFontPickerViewControllerDelegate, UIAdaptivePresentationControllerDelegate, UIDocumentInteractionControllerDelegate, UIGestureRecognizerDelegate, TerminalViewDelegate {
     var window: UIWindow?
     var screen: UIScreen?
@@ -4047,6 +4077,26 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         }
     }
     
+    private var workerPreviewDirectory: URL?
+
+    @discardableResult
+    fileprivate func showPreview(_ url: URL, temporaryDirectory: URL? = nil) -> Int32 {
+        guard let root = window?.rootViewController, root.presentedViewController == nil,
+              workerPreviewDirectory == nil else {
+            if let directory = temporaryDirectory { try? FileManager.default.removeItem(at: directory) }
+            return EBUSY
+        }
+        let preview = UIDocumentInteractionController(url: url)
+        preview.delegate = self
+        workerPreviewDirectory = temporaryDirectory
+        restorePreviewFocus = suspendTerminalForMedia()
+        if !preview.presentPreview(animated: false) {
+            finishPreview()
+            return EIO
+        }
+        return 0
+    }
+
     func preview(arguments: [String]?) -> Int32 {
         guard (arguments != nil) else { return -1 }
         guard (arguments!.count >= 2) else { return -1 } // There must be at least one command
@@ -4054,16 +4104,7 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
         let path = arguments![1]
         if (FileManager().fileExists(atPath: path)) {
             let url = URL(fileURLWithPath: path)
-            let preview = UIDocumentInteractionController(url: url)
-            preview.delegate = self
-            DispatchQueue.main.async {
-                guard self.window?.rootViewController?.presentedViewController == nil else { return }
-                self.restorePreviewFocus = self.suspendTerminalForMedia()
-                if !preview.presentPreview(animated: false) {
-                    self.restorePreviewFocus?()
-                    self.restorePreviewFocus = nil
-                }
-            }
+            DispatchQueue.main.async { self.showPreview(url) }
             return 0
         } else {
             // File not found.
@@ -4177,6 +4218,14 @@ class SceneDelegate: UIViewController, UIWindowSceneDelegate, WKNavigationDelega
     }
 
     func documentInteractionControllerDidEndPreview(_ controller: UIDocumentInteractionController) {
+        finishPreview()
+    }
+
+    private func finishPreview() {
+        if let directory = workerPreviewDirectory {
+            workerPreviewDirectory = nil
+            try? FileManager.default.removeItem(at: directory)
+        }
         // Quick Look may still own the key window during this callback.
         let restoreFocus = restorePreviewFocus
         restorePreviewFocus = nil
