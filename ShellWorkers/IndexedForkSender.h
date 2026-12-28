@@ -137,8 +137,8 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
     @autoreleasepool {
         NSString *name = nil;
         NSString *script __attribute__((objc_precise_lifetime)) = nil;
-        char *args[257];
-        int error = ashell_stock_arguments(path, argv, &name, &script, args);
+        NSMutableData *storage __attribute__((objc_precise_lifetime)) = nil;
+        int error = ashell_stock_arguments(path, argv, &name, &script, &storage);
         if (error) return error;
         ashell_process_grant_slot slots[] = {
             {{streams[0], 0, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_READ}, NULL},
@@ -151,7 +151,7 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
             if (flags < 0) return errno;
             if ((flags & O_ACCMODE) == (i == 0 ? O_WRONLY : O_RDONLY)) return EBADF;
         }
-        return submit_indexed_child(broker, NO, name, (const char *const *)args, NULL, envp, slots, 3, cwd, -1, -1, NULL, job, pid);
+        return submit_indexed_child(broker, NO, name, storage ? (const char *const *)storage.bytes : argv, NULL, envp, slots, 3, cwd, -1, -1, NULL, job, pid);
     }
 }
 

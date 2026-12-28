@@ -300,23 +300,32 @@ void ashell_register_stock_wasm3(void) {
 // Both exec and spawn must resolve the same signed file. The caller retains
 // the script until the broker has copied its argument vector.
 int ashell_stock_arguments(const char *path, const char *const *argv, NSString **command,
-                           NSString **script, char **args) {
+                           NSString **script, NSMutableData **storage) {
+    *script = nil;
+    *storage = nil;
     *command = stock_command(path, script);
     if (!*command) return ENOENT;
     if (!argv || !argv[0]) return EINVAL;
-    size_t i = 0;
+    if (!*script && ![stock_wasm3_commands containsObject:*command]) return 0;
+
+    // Only the spawn wire limits vectors to 256 entries. Direct exec may
+    // receive longer vectors and ordinary native commands keep argv intact.
+    size_t count = 1;
+    while (argv[count]) {
+        if (count == INT_MAX - 1) return E2BIG;
+        count++;
+    }
+    size_t offset = *script ? 1 : 0;
+    *storage = [NSMutableData dataWithLength:(count + offset + 1) * sizeof(char *)];
+    if (!*storage) return ENOMEM;
+    char **args = (*storage).mutableBytes;
     if (*script) {
-        args[i++] = "sh";
-        args[i++] = (char *)(*script).fileSystemRepresentation;
+        args[0] = "sh";
+        args[1] = (char *)(*script).fileSystemRepresentation;
     } else {
-        args[i++] = [stock_wasm3_commands containsObject:*command]
-            ? (char *)(*command).UTF8String : (char *)argv[0];
+        args[0] = (char *)(*command).UTF8String;
     }
-    for (size_t j = 1; argv[j]; j++) {
-        if (i == 256) return E2BIG;
-        args[i++] = (char *)argv[j];
-    }
-    args[i] = NULL;
+    memcpy(args + 1 + offset, argv + 1, count * sizeof(*args));
     return 0;
 }
 
@@ -327,8 +336,8 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
                                     const int streams[3], int directory) {
     NSString *name = nil;
     NSString *script __attribute__((objc_precise_lifetime)) = nil;
-    char *args[257];
-    int error = ashell_stock_arguments(path, (const char *const *)argv, &name, &script, args);
+    NSMutableData *storage __attribute__((objc_precise_lifetime)) = nil;
+    int error = ashell_stock_arguments(path, (const char *const *)argv, &name, &script, &storage);
     if (error) return error;
 #ifdef ASHELL_HOST_PANE
     if (!ios_getContext()) return ESRCH;
@@ -369,7 +378,7 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
         if (localEnv) envp = localEnv;
     }
 #endif
-    int result = stage(name.UTF8String, args, envp, streams, directory);
+    int result = stage(name.UTF8String, storage ? storage.mutableBytes : argv, envp, streams, directory);
 #ifndef ASHELL_HOST_PANE
     free(localEnv);
 #endif
