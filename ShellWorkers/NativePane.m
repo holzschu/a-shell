@@ -1606,7 +1606,9 @@ static int spawn_pane(const char *command, const char *cwd, unsigned cols, unsig
         struct stat directory;
         if (stat(cwd, &directory)) return errno;
         if (!S_ISDIR(directory.st_mode)) return ENOTDIR;
-        if (access(cwd, R_OK | X_OK)) return errno;
+        // A Worker can enter the app home without being allowed to list it.
+        // Leave directory reads to the command, just as chdir does.
+        if (access(cwd, X_OK)) return errno;
         size_t env_count = 0;
         if (envp) for (; envp[env_count]; env_count++) {
             const char *equals = strchr(envp[env_count], '=');
