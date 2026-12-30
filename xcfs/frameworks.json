@@ -282,6 +282,15 @@
     }
   },
   "artifacts": {
+    "native-zoxide": {
+      "url": "https://nightly.link/holzschu/a-shell/actions/artifacts/16073933582.zip",
+      "sha256": "0b64323b12880fb67d8d5bd257dfca7e134306737d255ecba8a2a4f6bf2a99e7",
+      "run": "https://github.com/holzschu/a-shell/actions/runs/47842142521/attempts/1",
+      "revision": "48c9c400a0924e1fb67d5b8cef19cf91cb921d2f",
+      "frameworks": {
+        "zoxide": "zoxide.xcframework.zip"
+      }
+    },
     "taskwarrior-xcframeworks": {
       "url": "https://nightly.link/demrom/taskwarrior/actions/artifacts/12485091283.zip",
       "sha256": "33e96ed18481068f34e72f9eff934ce3bfdc38ae398b1476021f3d5987f5480c",
