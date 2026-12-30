@@ -60,11 +60,17 @@ For the installed Scene, compile `foreground-eof.c` with a WASI SDK (`clang -O2 
 
 Compile `webview-keyboard-eof.c` with the WASI SDK, then run `node tests/process-api/webview-mailbox.cjs --keyboard-eof Resources_mini GUEST_WASM`. The actual page and worker scripts run a WASI guest through the keyboard mailbox: an empty Ctrl-D ends one read, bytes already queued after it remain available, and a Ctrl-D after pending input returns those bytes before the next read. Byte-sized reads also cover a UTF-8 character split across two buffers, and an exact-fit UTF-8 character followed by Ctrl-D. Use `Resources` to check the full app's matching WASI bundle. This probe does not run the Swift Scene or WKWebView.
 
+Compile `webview-keyboard-idle.c` with the WASI SDK and run `node tests/process-api/webview-keyboard-idle.cjs Resources_mini GUEST_WASM`. Run with `Resources` for the Full bundle. The host gives the guest a native read error, lets two native prompts time out, then delivers their late replies while the guest waits for input. The guest checks the read error and a timed poll, then must receive a key and exit 0. The test runs the page and worker scripts in Node with simulated WebKit prompts.
+
 For the logical group regression, pass the tracked admission checkout as `BASE`, the group broker as `CANDIDATE`, and append `--groups`. Both revisions must still pass tracked admission. The candidate must reject an unrelated terminal identity and an unformed group, select the newly formed child group, return that group inside the running worker, and reject the group after reaping its last member. No real terminal driver behavior or guest ABI wiring is tested by this mode.
 
 ## Native exec from a scene command
 
 Unpack the Perl and XS packages from [a-Shell-commands#108](https://github.com/holzschu/a-Shell-commands/pull/108) together in a fresh directory in Documents. Copy `perl-native-exec.sh` there and run `dash perl-native-exec.sh "$PWD/results"` from that directory in Full or Mini. Use a fresh output directory for each run. The two example scripts exercise XS across fork and a child replacing itself with native echo. The parent also checks the PID and exit status after a child runs native grep for a match, no match and a missing file (0, 1 and 2). The remaining probes run without fork. They check literal arguments, a nonzero exit from grep and refusal of a path outside the packaged command directory.
+
+## Scene terminal and inherited streams
+
+Run `bash tests/process-api/scene-tty/check.sh` on macOS to check stream identity, modes, redirection and claim lifetime. On Full and Mini, start Bash and Zsh without `-i` and run `source scene-tty/interactive.sh README.md` from this test directory in each shell with `CLICOLOR_FORCE` unset. Check the first listing for color, the second for plain text and the pager for a working quit key. The script also checks that the packaged tree command resolves without the wasm3 suffix.
 
 ## Native exec in an indexed child
 
@@ -78,6 +84,8 @@ bash tests/process-api/check-broker-simulator.sh "$SIMULATOR_UUID" "$IOS_SYSTEM_
 ```
 
 The direct case uses a separate host executable so it can export the app's native exec entry point without shadowing the worker's. The guest checks that an unbundled path fails, then runs the bundled echo command with an empty argument and literal shell characters.
+
+Run the same guest with `appdir` to check `posix_spawn` and `execv` of `$APPDIR/bin/ls`. Expect two lines containing `.` and exit 0. With `wasm3`, the guest uses `execvp` to launch the bundled `tree.wasm3` by basename and passes `--version`. Expect the tree version and exit 0.
 
 The process group case starts the Wasm command through `ios_execv_async`, as the app does. Bash calls `getpgrp()` during startup. The guest checks its initial group and session, forks, then checks the parent PID, group and session from the child. The parent collects its status through `waitpid`.
 
@@ -103,7 +111,7 @@ Build the fixture with `wasm-tools parse tests/process-api/indexed-spawn.wat -o 
 
 Run `check-broker-simulator.sh ... --host-compiler` to exercise the Full compiler broker over Foundation XPC. The baseline predates the compiler selector. The candidate runs a registered fixture in place of Clang twice and checks literal arguments, the spawn profile, the held working directory, separate streams, exit status 23 and restoration of the caller's directory. It rejects a different command and a HOME override. Use `tests/full-make-compiler.sh` in Full to test actual compiler jobs.
 
-Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64 Simulator slice of the packaged text framework and an ios_system build exporting registered-worker exec. The fixture calls the stock C ABI to start the real `cat` with pipe stdin and a literal filename relative to the held directory. It repeats the pipe and filename check through the registered `sh -c` command. Another registered command checks argv[0], environment, redirected stderr, and a nonzero raw wait status. The fixture also checks missing and unbundled names, a misdirected stream, signal 0, EOF before reap, and release.
+Run `check-broker-simulator.sh ... --native-stock TEXT_FRAMEWORK` with the arm64 Simulator slice of the packaged text framework and an ios_system build exporting registered-worker exec. The fixture calls the stock C ABI to start the real `cat` with pipe stdin and a literal filename relative to the held directory. It repeats the pipe and filename check through the registered `sh -c` command. Another registered command checks argv[0], environment, a 103 by 41 terminal, redirected stderr, and a nonzero raw wait status. The fixture also checks missing and unbundled names, a misdirected stream, signal 0, EOF before reap, and release.
 
 ## Logical file creation mask
 
@@ -121,6 +129,6 @@ wasmkit ./spawn-addopen.wasm < stdin
 
 Expect status 0 and `spawn-addopen-ok`. The child receives EOF on fd 0, writes through fd 13, observes fd 12 and the inherited close-on-exec fd 14 closed, reads the cwd marker, and exits 23. The parent still has its original fd 12, fd 14 and stdin. The probe checks the created bytes and mode, a failed open with an untouched PID, an absolute symlink refused by the directory grant, and `spawnp` preserving the first open failure without replaying an exclusive creation. The next registered `/bin/sh` appends to the output and exits 0. Compile the same source with native `cc` and run it in a separate fresh directory with the same stdin for a libc reference; the capability and PATH-replay assertions run in WASI.
 
-In a separate fresh writable directory run `wasmkit ./spawn-addopen.wasm --stock-errors`. Expect status 0 and `spawn-stock-errors-ok`. The probe checks that a non-executable PATH candidate for registered `sh` does not hide a missing redirect, and that an unknown command returns ENOENT for a PATH miss or EACCES when its PATH candidate lacks execute bits. Each failure leaves the PID untouched. With SIGTERM blocked by the guest and no Wasm shell installed, spawning the native `/bin/sh` returns ENOTSUP before creating the redirected output.
+In a separate fresh writable directory run `wasmkit ./spawn-addopen.wasm --stock-errors`. Expect status 0 and `spawn-stock-errors-ok`. The probe checks that a non-executable PATH candidate for registered `sh` does not hide a missing redirect, and that an unknown command returns ENOENT for a PATH miss or EACCES when its PATH candidate lacks execute bits. With two copies of `$APPDIR/bin` in PATH, the first redirect creates `stock-created-once` and the second fails with ENOENT. A retry would return EEXIST. Each failure leaves the PID untouched. With SIGTERM blocked by the guest and no Wasm shell installed, spawning the native `/bin/sh` returns ENOTSUP before creating the redirected output.
 
 For a real consumer, use the unmodified Samurai 1.3 source and the pinned `ports/full-source/samurai-job` fixture from a-Shell-commands. Run `ASHELL_POSIX_PROFILE=spawn make CC=clang samu` and use the exact resulting bytes as `samu.wasm`. The job invoked by `wasmkit "$samu" -C samurai-job -j1 < parent-stdin` must observe EOF, copy `input.txt` byte for byte and report `child stderr`. The `fails` target reports child status 23 and returns 1. A subsequent default-target invocation must return 0.

@@ -47,6 +47,8 @@ int ios_pidStatus(pid_t pid);
 
 int codex_ios_export_default_home(void);
 
+bool ashell_scene_owns_wasm_ticket(const void *context, uint64_t ticket);
+bool ashell_scene_wasm_keyboard_input(const void *context, int writer, const void *input, size_t count, bool *echo);
 void *ashell_scene_register_command_input(int fd);
 void ashell_scene_unregister_command_input(void *token);
 ssize_t ashell_scene_command_terminal_read(int fd, void *buffer, size_t count);

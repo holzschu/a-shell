@@ -136,6 +136,22 @@ static int check_stock_errors(void) {
     CHECK(rename("spawn-denied/sh", "spawn-denied/ashell-missing-spawn-probe") == 0);
     CHECK(posix_spawnp(&pid, unknown[0], &actions, NULL, unknown, environ) == EACCES && pid == -1);
     CHECK(posix_spawn_file_actions_destroy(&actions) == 0);
+    // A bundled PATH candidate must stop the search after a failed redirect,
+    // even when a second lookup would find the same command.
+    const char *app = getenv("APPDIR");
+    CHECK(app && app[0] == '/');
+    char path[4096];
+    int length = snprintf(path, sizeof(path), "%s/bin:%s/bin", app, app);
+    CHECK(length > 0 && (size_t)length < sizeof(path));
+    CHECK(setenv("PATH", path, 1) == 0);
+    CHECK(posix_spawn_file_actions_init(&actions) == 0);
+    CHECK(posix_spawn_file_actions_addopen(&actions, STDOUT_FILENO, "stock-created-once",
+        O_WRONLY | O_CREAT | O_EXCL, 0600) == 0);
+    CHECK(posix_spawn_file_actions_addopen(&actions, STDIN_FILENO, "missing/file", O_RDONLY, 0) == 0);
+    CHECK(posix_spawnp(&pid, shell[0], &actions, NULL, shell, environ) == ENOENT && pid == -1);
+    CHECK(access("stock-created-once", F_OK) == 0);
+    CHECK(posix_spawn_file_actions_destroy(&actions) == 0);
+
     // A native shell cannot inherit a mask changed inside the guest.
     sigset_t mask;
     CHECK(sigemptyset(&mask) == 0 && sigaddset(&mask, SIGTERM) == 0);

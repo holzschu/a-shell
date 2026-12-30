@@ -162,7 +162,11 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
     case_dir=$root/$label
     mkdir "$case_dir" "$case_dir/work"
     cd "$case_dir/work"
-    if [ "$lane" != host ]; then mkdir bin; fi
+    if [ "$lane" != host ]; then
+        mkdir bin
+        guest_bin=/bin
+        if [ "$engine" = wasmkit ]; then guest_bin="$(pwd -P)/bin"; fi
+    fi
     rc=0
     expected_rc=0
     marker=$label
@@ -188,7 +192,7 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
                     chmod 600 bin/redirects.sh >>"$case_dir/stdout" 2>>"$case_dir/stderr" ||
                     rc=$?
                 if [ "$rc" -eq 0 ]; then
-                    BASH_ENV='' ENV='' ZDOTDIR=/ "$engine" "$input/$label.wasm" "$@" /bin/redirects.sh \
+                    BASH_ENV='' ENV='' ZDOTDIR=/ "$engine" "$input/$label.wasm" "$@" "$guest_bin/redirects.sh" \
                         >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
                 fi
             else
@@ -210,7 +214,7 @@ for label in runtime-exit native-pipe spawn-path fork-exec errors descriptors mo
                         trap 'umask "$native_mask"' 0
                         umask 022
                     fi
-                    "$engine" "$probe" "$label" /bin/probe.wasm \
+                    "$engine" "$probe" "$label" "$guest_bin/probe.wasm" \
                         >"$case_dir/stdout" 2>"$case_dir/stderr" || rc=$?
                     if [ "$label" = modes ]; then
                         umask "$native_mask"

@@ -104,7 +104,7 @@ int ashell_extension_capacity(void) { return 1; }
 
 static NSXPCInterface *fixture_interface(Protocol *wire) {
     SEL indexed = wire == @protocol(AShellPaneWire)
-        ? @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:probe:env:cols:rows:tty:separateStderr:reply:)
+        ? @selector(prepareIndexedWasmKitV1:arguments:descriptors:handles:image:continuation:cwd:home:documents:bookmarks:probe:env:cols:rows:tty:separateStderr:reply:)
         : @selector(prepareIndexedChildV1:arguments:descriptors:handles:image:continuation:cwd:env:cols:rows:tty:separateStderr:reply:);
     // The baseline dylib can supply the older runtime protocol metadata.
     if (!protocol_getMethodDescription(wire, indexed, YES, YES).name)
@@ -531,7 +531,7 @@ static int check_native_stock(NSString *cwd, BOOL shell, BOOL verifyMask) {
     const char *catArgs[] = {"cat", "-", "two words; $HOME", NULL};
     const char *shellArgs[] = {"sh", "-c", "cat - 'two words; $HOME'", NULL};
     const char *const *args = shell ? shellArgs : catArgs;
-    const char *env[] = {"ASHELL_NATIVE_STOCK=preserved", NULL};
+    const char *env[] = {"ASHELL_NATIVE_STOCK=preserved", "COLUMNS=103", "LINES=41", NULL};
     void *receipt = NULL;
     int pid = -1;
     assert(spawn("absent-native-command", directory, args, env, streams, &receipt, &pid) == ENOENT);
@@ -857,6 +857,9 @@ __attribute__((used, visibility("default"))) int broker_admission_fixture(int ar
         }
         const char *value = ios_getenv("ASHELL_NATIVE_STOCK");
         if (strcmp(argv[0], "\xef\xbb\xbfliteral argv0") || !value || strcmp(value, "preserved")) return 93;
+        const char *columns = ios_getenv("COLUMNS");
+        const char *lines = ios_getenv("LINES");
+        if (!columns || strcmp(columns, "103") || !lines || strcmp(lines, "41")) return 93;
         if (fputc('E', thread_stderr) == EOF) return 94;
         return 23;
     }

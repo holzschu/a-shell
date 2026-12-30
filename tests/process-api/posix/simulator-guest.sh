@@ -20,6 +20,9 @@ run_probe() {
 }
 
 run_probe runtime-exit
-run_probe fd-launches /bin/posix-fds.wasm
+mkdir "$root/launch"
+cd "$root/launch"
+run_probe absolute-home "$root/receipts/absolute-dir"
+run_probe fd-launches "$HOME/Documents/bin/posix-fds.wasm"
 printf 'complete\n' > "$root/receipts/result.tmp"
 mv "$root/receipts/result.tmp" "$root/receipts/result"

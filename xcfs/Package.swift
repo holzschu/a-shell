@@ -64,7 +64,7 @@ let package = Package(
         .binaryTarget(name: "perlA", url: "https://github.com/holzschu/perl5/releases/download/iOS_1.0/perlA.xcframework.zip", checksum: "20a18a5aa496dc54af7a3a11161a1ef2b7bbf3bd037d527673f371f800e72665"),
         .binaryTarget(name: "perlB", url: "https://github.com/holzschu/perl5/releases/download/iOS_1.0/perlB.xcframework.zip", checksum: "593ba4f8f734d669040f9d9be63092e275d5dba72f1b1826c6806f3c4cec7604"),
         .binaryTarget(name: "lg2", url: "https://github.com/holzschu/libgit2/releases/download/ios_1.0/lg2.xcframework.zip", checksum: "7d205a771be8d120a80d2f7281135dfffd21a3713c86eb4f1957638f6b4b365e"),
-        .binaryTarget(name: "mandoc", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/mandoc.xcframework.zip", checksum: "86428238cb357ece2da6b813fe493dfcee1f4efc91ec535d73b3e581d9b8e21b"),
+        .binaryTarget(name: "mandoc", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/mandoc-015216a.xcframework.zip", checksum: "2e6faf9d8d5fb33214fe40335610fe3509244afac3d053da217d4753491b2870"),
         .binaryTarget(name: "make", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/make.xcframework.zip", checksum: "6f9dca82bfdee1be8ad0ec1e52870bee6b3e309ac29f0995a6d5a41003c26d4f"),
         .binaryTarget(name: "dash", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dash-1cef972.xcframework.zip", checksum: "92909c76fe1ca55612a59ac971f35bb1ff76da349db5a701b6f445cbe5856238"),
         .binaryTarget(name: "dashA", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/dashA-1cef972.xcframework.zip", checksum: "77a2e24949819ebec3440695cabc8bbf920d2874fc4d0b7b7fde41301cbf7ae3"),
@@ -77,7 +77,7 @@ let package = Package(
         .binaryTarget(name: "ffmpeg", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/ffmpeg.xcframework.zip", checksum: "627a9392a8d4704e4e04636692e3baeacb7af4f273e61fe676270aa16b1ef371"),
         .binaryTarget(name: "ffprobe", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/ffprobe.xcframework.zip", checksum: "c66df5198becb1e0432c27c8f0df628fa185224c9f0bcff2039e3bd21246b130"),
         .binaryTarget(name: "jq", url: "https://github.com/fprimex/jq/releases/download/ios/jq.xcframework.zip", checksum: "d3c4486e5ed788995b0ad9586465d3407e463d90f4e91b843846cabfe21f297f"),
-        .binaryTarget(name: "WasmKitCommand", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/WasmKitCommand-e7c23a9.xcframework.zip", checksum: "6d6323af9e5241d710d362cefceb1ce6bdacf346a90aff91910c5039e35ebdfa"),
+        .binaryTarget(name: "WasmKitCommand", url: "https://github.com/demrom/a-shell/releases/download/full-workers-bff0687c7fe8/WasmKitCommand-65ba2e7.xcframework.zip", checksum: "c2e07b74ed272caff55b704ccd581e7cfd2d8d35334e730f308e0e8396e52ae1"),
         .target(name: "build", dependencies: ["FMake"]),
     ]
 )

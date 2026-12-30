@@ -1,6 +1,7 @@
 #import "PaneWire.h"
 #import "ios_system/ios_system.h"
 #include "NativePane.h"
+#include "TerminalAttributes.h"
 #include "ProcessGrantWire.h"
 #include "WorkerLog.h"
 #include <unistd.h>
@@ -86,7 +87,7 @@ __attribute__((used, visibility("default"))) int ashell_run_foreground_wasmkit(i
 // ios_system dispatches the existing internal pane command. The parked pane
 // associates the preflight state with the matching resume function.
 __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int argc, char **argv) {
-    const ashell_owned_process_grant *grant = NULL;
+    ashell_owned_process_grant *grant = NULL;
     ashell_indexed_run resume = NULL;
     void *state = ashell_worker_borrow_indexed(&grant, &resume);
     if (!state || !resume) return 126;
@@ -96,7 +97,11 @@ __attribute__((used, visibility("default"))) int ashell_run_indexed_wasmkit(int 
         records[i] = grant->slots[i].descriptor;
         labels[i] = grant->slots[i].label;
     }
-    return resume(argc, argv, state, records, labels, grant->count, grant->cwd);
+    int status = resume(argc, argv, state, records, labels, grant->count, grant->cwd);
+    // A native exec already duplicated its streams. Keeping the fork snapshot
+    // through the replacement command can keep its own pipe reader alive.
+    ashell_close_process_grant(grant);
+    return status;
 }
 
 static void register_indexed_root(void) {
@@ -334,6 +339,19 @@ __attribute__((used, visibility("default"))) int ashell_worker_clang(int argc, c
 }
 
 __attribute__((used, visibility("default")))
+int ashell_worker_view(int argc, char **argv) {
+    if (argc != 2) { fprintf(thread_stderr, "usage: view file\n"); return 1; }
+    int fd = open(argv[1], O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) { fprintf(thread_stderr, "view: %s\n", strerror(errno)); return 1; }
+    NSFileHandle *file = [[NSFileHandle alloc] initWithFileDescriptor:fd closeOnDealloc:YES];
+    __block int error = EPIPE;
+    [spawnBroker previewFileV1:file reply:^(int status) { error = status; }];
+    [file closeAndReturnError:NULL];
+    if (error) fprintf(thread_stderr, "view: %s\n", strerror(error));
+    return error ? 1 : 0;
+}
+
+__attribute__((used, visibility("default")))
 int ashell_worker_native_terminal_control(int fd, int operation, int value, struct termios *attributes) {
     id<AShellSpawnBrokerWire> broker = spawnBroker;
     if (!broker) return -ENOTTY;
@@ -412,6 +430,27 @@ __attribute__((used, visibility("default"))) int ashell_worker_foreground_group(
         [broker foregroundGroupV1:operation device:device group:group reply:^(int status) { result = status; }];
         return result;
     }
+}
+
+// The guest uses a fixed wire layout, while the broker transports Darwin termios.
+__attribute__((used, visibility("default")))
+int ashell_process_tty_v1(int fd, int operation, int value, void *wire) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    uint64_t device = 0;
+    int status = ashell_terminal_attributes(fd, operation, value, wire, &device);
+    if (status != -ENOTTY) {
+        if (status || operation < AShellTTYGetGroup) return status;
+        return ashell_worker_foreground_group(operation, device, value);
+    }
+    if (operation < AShellTTYGetGroup && !wire) return -EFAULT;
+    struct termios attrs = {0};
+    if (operation == AShellTTYSetAttributes) {
+        status = ashell_termios_decode(wire, &attrs);
+        if (status) return status;
+    }
+    status = ashell_worker_native_terminal_control(fd, operation, value, &attrs);
+    if (!status && operation == AShellTTYGetAttributes) ashell_termios_encode(&attrs, wire);
+    return status;
 }
 
 // The host owns bookmark names; return a copy for the prompt renderer to free.
@@ -684,19 +723,24 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     if (!request) { reply(EINVAL, nil, nil, getpid()); return; }
     [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:stockSSH indexed:nil reply:reply];
 }
-- (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
-    [self prepareIndexedPane:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation spawn:NO cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr reply:reply];
+- (void)prepareIndexedWasmKitV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self prepareIndexedPane:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation spawn:NO cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr reply:reply];
 }
-- (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
-    [self prepareIndexedPane:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:nil spawn:YES cwd:cwd home:home documents:documents probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr reply:reply];
+- (void)prepareIndexedSpawnPaneV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+    [self prepareIndexedPane:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:nil spawn:YES cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr reply:reply];
 }
-- (void)prepareNativeSpawnPaneV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+- (void)prepareNativeSpawnPaneV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (!request || !arguments.count) { reply(EINVAL, nil, nil, getpid()); return; }
     NSString *name = ashell_stock_command_name(command.UTF8String);
     if (!name || ![name isEqualToString:command]) { reply(ENOENT, nil, nil, getpid()); return; }
-    int validation = ashell_decode_native_spawn_environment(env, NULL);
+    if (env.count > ASHELL_NATIVE_SPAWN_ENV_ENTRY_LIMIT) { reply(E2BIG, nil, nil, getpid()); return; }
+    const char **guestEnv = calloc(env.count + 1, sizeof(*guestEnv));
+    if (!guestEnv) { reply(ENOMEM, nil, nil, getpid()); return; }
+    int validation = ashell_decode_native_spawn_environment(env, guestEnv);
+    AShellProcessWindow window = ashell_process_window(validation ? NULL : guestEnv);
+    free(guestEnv);
     if (validation) { reply(validation, nil, nil, getpid()); return; }
-    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:@[] cols:80 rows:24 tty:NO separateStderr:NO secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
+    [self startPane:request command:command cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:@[] cols:window.columns rows:window.rows tty:NO separateStderr:NO secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
         *checkpointGuest = NO;
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
         size_t count;
@@ -721,17 +765,17 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
         image.environment = env;
         void *state = (__bridge_retained void *)image;
         register_indexed_root();
-        error = ashell_worker_pane_prepare_indexed(nativeArgv, path, 80, 24, environment, slots, count,
+        error = ashell_worker_pane_prepare_indexed(nativeArgv, path, window.columns, window.rows, environment, slots, count,
             workingDirectory, state, release_native_spawn, run_native_spawn, false, options, fd, pane);
         if (error) release_native_spawn(state);
         return error;
     } reply:reply];
 }
 
-- (void)prepareIndexedPane:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation spawn:(BOOL)spawn cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
+- (void)prepareIndexedPane:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation spawn:(BOOL)spawn cwd:(NSData *)cwd home:(NSData *)home documents:(NSData *)documents bookmarks:(NSArray<NSData *> *)bookmarks probe:(NSString *)probe env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separateStderr reply:(void (^)(int, NSFileHandle *, NSFileHandle *, int))reply {
     if (!request || !image || (!spawn && !continuation) || arguments.count < 2) { reply(EINVAL, nil, nil, getpid()); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil, getpid()); return; }
-    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents bookmarks:nil probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
+    [self startPane:request command:@"wasmkit-indexed-root" cwd:cwd home:home documents:documents bookmarks:bookmarks probe:probe env:env cols:cols rows:rows tty:tty separateStderr:separateStderr secretInput:nil stockSSH:NO indexed:^int(const char *path, const char *const *environment, ashell_pane_options *options, int *fd, void **pane, BOOL *checkpointGuest) {
         ashell_process_grant_slot slots[ASHELL_PROCESS_DESCRIPTOR_LIMIT];
         size_t count = 0;
         int workingDirectory = -1;
@@ -772,11 +816,25 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // Resolve the host's ephemeral grants explicitly and retain them for this
     // pane, including HOME for shared command configuration and authentication.
     _directories = [NSMutableArray array];
+    // After cd ~name, the cwd check may need the bookmarked parent grant.
+    for (id bookmark in bookmarks) {
+        if (![bookmark isKindOfClass:NSData.class]) continue;
+        NSError *failure = nil;
+        BOOL stale = NO;
+        NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
+            options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
+            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
+        BOOL scoped = [url startAccessingSecurityScopedResource];
+        if (scoped) [_directories addObject:url];
+        os_log_debug(ashell_worker_log(), "Shell worker bookmarked folder: url=%{public}@ stale=%d scoped=%d error=%{public}@", url.path, stale, scoped, failure);
+    }
     NSURL *directory = nil;
     NSURL *documentsURL = nil;
     unsigned index = 0;
     os_log_debug(ashell_worker_log(), "Shell worker sandbox: real_pid=%d own_home=%{public}@", getpid(), NSHomeDirectory());
-    for (NSData *bookmark in @[documents, home, cwd]) {
+    BOOL atHome = [cwd isEqualToData:home];
+    NSArray *grants = atHome ? @[documents, home] : @[documents, home, cwd];
+    for (NSData *bookmark in grants) {
         NSError *failure = nil;
         BOOL stale = NO;
         NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
@@ -798,9 +856,17 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     // A device may grant Documents without letting the worker list its
     // parent. Rejecting that parent also blocked tmux -V and every client.
     NSURL *homeURL = documentsURL.URLByDeletingLastPathComponent;
+    if (atHome) directory = homeURL;
     int readError = 0;
     for (NSURL *url in @[documentsURL, directory]) {
-        int code = check_directory(url);
+        // Launch needs search permission on HOME. Let ls report a denied
+        // listing itself instead of rejecting every command before startup.
+        int code = 0;
+        if (atHome && url == directory) {
+            if (access(url.fileSystemRepresentation, X_OK)) code = errno;
+        } else {
+            code = check_directory(url);
+        }
         os_log_debug(ashell_worker_log(), "Shell worker directory capability: url=%{public}@ read_error=%d", url.path, code);
         if (code && !readError) readError = code;
     }
@@ -808,18 +874,6 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     int capabilityError = check_documents_write(documentsURL, probe);
     os_log_debug(ashell_worker_log(), "Shell worker Documents capability: real_pid=%d read_write_error=%d", getpid(), capabilityError);
     if (capabilityError) { [self releasePane]; reply(capabilityError, nil, nil, getpid()); return; }
-    // Folders behind ~name bookmarks; a stale one must not block the shell.
-    for (id bookmark in bookmarks) {
-        if (![bookmark isKindOfClass:NSData.class]) continue;
-        NSError *failure = nil;
-        BOOL stale = NO;
-        NSURL *url = [NSURL URLByResolvingBookmarkData:bookmark
-            options:NSURLBookmarkResolutionWithoutUI | NSURLBookmarkResolutionWithoutImplicitStartAccessing
-            relativeToURL:nil bookmarkDataIsStale:&stale error:&failure];
-        BOOL scoped = [url startAccessingSecurityScopedResource];
-        if (scoped) [_directories addObject:url];
-        os_log_debug(ashell_worker_log(), "Shell worker bookmarked folder: url=%{public}@ stale=%d scoped=%d error=%{public}@", url.path, stale, scoped, failure);
-    }
     // ios_system globals are private to this extension. The adapter keeps its
     // original dedicated pthread and stream ownership/cleanup barrier.
     NSString *temporaryDirectory = NSTemporaryDirectory();
@@ -847,10 +901,12 @@ static void wait_for_debugger(NSString *command, NSArray<NSString *> *env) {
     [environment addObject:@"ASHELL_IOS_SOCKET_INPUT=1"];
     env = environment;
     initializeEnvironment();
+    ashell_register_stock_wasm3();
     // The app embeds Python and pythonA only. Reuse those slots instead of
     // resolving missing pythonB and pythonC on later invocations in this pane.
     numPythonInterpreters = 2;
     replaceCommand(@"clear", @"clear", true);
+    replaceCommand(@"view", @"ashell_worker_view", false);
     replaceCommand(@"wasmkit", @"ashell_run_foreground_wasmkit", true);
     NSString *group = app_group_identifier();
     if (group.length && [[NSFileManager defaultManager] containerURLForSecurityApplicationGroupIdentifier:group]) {

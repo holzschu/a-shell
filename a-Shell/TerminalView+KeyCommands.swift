@@ -15,6 +15,11 @@ import SwiftTerm
 
 extension TerminalView {
     
+    open override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        if action == #selector(clearScreen(_:)) { return isFirstResponder }
+        return super.canPerformAction(action, withSender: sender)
+    }
+    
     @objc private func newWindow(_ sender: UIBarButtonItem) {
         if (UIDevice.current.model.hasPrefix("iPad")) {
             UIApplication.shared.requestSceneSessionActivation(nil, userActivity: nil, options: nil)
@@ -26,6 +31,7 @@ extension TerminalView {
             if let delegate = scene.delegate as? SceneDelegate {
                 if delegate.terminalView == self {
                     delegate.clearScreen()
+                    delegate.printPrompt()
                     return
                 }
             }
@@ -73,12 +79,10 @@ extension TerminalView {
         let basicKeyCommands = [
             remote,
             // "discoverabilityTitle:)' was deprecated in iOS 13.0" but it's quite convenient
-            // These shortcuts work through direct implementation in SwiftTerm
             UIKeyCommand(input: "k", modifierFlags:.command, action: #selector(clearScreen), discoverabilityTitle: "Clear screen"),
             UIKeyCommand(input: "n", modifierFlags:.command, action: #selector(newWindow), discoverabilityTitle: "New window"),
-            // These don't, but they still show up in the summary, so we comment them:
-            // UIKeyCommand(input: "+", modifierFlags:.command, action: #selector(increaseTextSize), discoverabilityTitle: "Bigger text"),
-            // UIKeyCommand(input: "-", modifierFlags:.command, action: #selector(decreaseTextSize), discoverabilityTitle: "Smaller text"),
+            UIKeyCommand(input: "+", modifierFlags:.command, action: #selector(increaseTextSize), discoverabilityTitle: "Bigger text"),
+            UIKeyCommand(input: "-", modifierFlags:.command, action: #selector(decreaseTextSize), discoverabilityTitle: "Smaller text"),
             // back/forward one page keys for internal browser:
         ]
         return basicKeyCommands

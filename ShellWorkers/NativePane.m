@@ -24,13 +24,7 @@
 #include "ProcessGrant.h"
 #include "WorkerLog.h"
 
-// Darwin's native termios has machine-width fields; keep them off the guest wire.
-typedef struct {
-    uint32_t iflag, oflag, cflag, lflag;
-    uint8_t cc[20];
-    uint32_t ispeed, ospeed;
-} TerminalAttributes;
-_Static_assert(sizeof(TerminalAttributes) == ASHELL_TERMIOS_SIZE && NCCS == 20, "termios wire layout");
+#include "TerminalAttributes.h"
 
 static int terminal_attributes(int fd, int operation, int value, void *attributes, uint64_t *device, int drained) {
     if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
@@ -50,13 +44,7 @@ static int terminal_attributes(int fd, int operation, int value, void *attribute
     }
     if (!attributes) return -EFAULT;
     if (operation == AShellTTYGetAttributes) {
-        TerminalAttributes result = {
-            .iflag = native.c_iflag, .oflag = native.c_oflag,
-            .cflag = native.c_cflag, .lflag = native.c_lflag,
-            .ispeed = cfgetispeed(&native), .ospeed = cfgetospeed(&native),
-        };
-        memcpy(result.cc, native.c_cc, sizeof(result.cc));
-        memcpy(attributes, &result, sizeof(result));
+        ashell_termios_encode(&native, attributes);
         return 0;
     }
     if (value != TCSANOW && value != TCSADRAIN && value != TCSAFLUSH) return -EINVAL;
@@ -64,12 +52,8 @@ static int terminal_attributes(int fd, int operation, int value, void *attribute
     memcpy(&input, attributes, sizeof(input));
     // Darwin does not know the broker's logical groups.
     if ((native.c_lflag ^ input.lflag) & (ISIG | TOSTOP)) return -ENOTSUP;
-    native.c_iflag = input.iflag;
-    native.c_oflag = input.oflag;
-    native.c_cflag = input.cflag;
-    native.c_lflag = input.lflag;
-    memcpy(native.c_cc, input.cc, sizeof(input.cc));
-    if (cfsetispeed(&native, input.ispeed) || cfsetospeed(&native, input.ospeed)) return -errno;
+    int error = ashell_termios_decode(attributes, &native);
+    if (error) return error;
     if (drained) {
         if (value == TCSAFLUSH && tcflush(fd, TCIFLUSH) != 0) return -errno;
         value = TCSANOW;
@@ -108,7 +92,7 @@ typedef struct {
     FILE *streams[3];
     // Without a tty the session streams differ from the command streams, so stock isatty reports false.
     FILE *session_in, *session_out, *session_err;
-    FILE *secret_input;
+    FILE *secret_input, *exec_tty;
     void (*set_secret_input)(FILE *);
     void *registration;
     char key[64];
@@ -178,7 +162,7 @@ static pane_job *registered_indexed_pane(void) {
     return job && job->indexed_state && ios_getContext() == job->key ? job : NULL;
 }
 
-void *ashell_worker_borrow_indexed(const ashell_owned_process_grant **grant, ashell_indexed_run *run) {
+void *ashell_worker_borrow_indexed(ashell_owned_process_grant **grant, ashell_indexed_run *run) {
     if (!grant || !run) return NULL;
     *grant = NULL;
     *run = NULL;
@@ -222,7 +206,18 @@ bool ashell_worker_queue_guest_signal(void *handle, int signal) {
 }
 #endif
 
-NSString *ashell_stock_command_name(const char *path) {
+// A worker can use the enclosing app's path without loading it as a
+// second bundle. Its absolute bin/ls path must survive a guest fork.
+static NSString *stock_app_path(void) {
+    NSBundle *bundle = NSBundle.mainBundle;
+    if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"]) return bundle.resourcePath;
+    NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
+    return [app.pathExtension isEqualToString:@"app"] ? app.path : nil;
+}
+
+static NSString *stock_wasm3_image(NSString *name);
+
+static NSString *stock_command(const char *path, NSString **script) {
     if (!path || !*path) return nil;
     NSString *input = [NSString stringWithUTF8String:path];
     NSString *name = input.lastPathComponent;
@@ -231,13 +226,156 @@ NSString *ashell_stock_command_name(const char *path) {
     NSString *relative = [@"bin" stringByAppendingPathComponent:name];
     NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
     if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        NSURL *app = bundle.bundleURL.URLByDeletingLastPathComponent.URLByDeletingLastPathComponent;
-        if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] || ![app.pathExtension isEqualToString:@"app"] ||
-            ![input isEqualToString:[app.path stringByAppendingPathComponent:relative]]) return nil;
+        if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
     }
+    if (script && !name.pathExtension.length) {
+        // Only the enclosing app supplies the script. Neither APPDIR nor argv[0]
+        // can promote a non-executable user file to a shell command.
+        NSString *file = [stock_app_path() stringByAppendingPathComponent:relative];
+        struct stat st;
+        if (file && !lstat(file.fileSystemRepresentation, &st) && S_ISREG(st.st_mode) && st.st_size >= 10) {
+            int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+            if (fd >= 0) {
+                char header[11];
+                ssize_t n = read(fd, header, sizeof header);
+                close(fd);
+                if ((n >= 10 && !memcmp(header, "#!/bin/sh\n", 10)) ||
+                    (n == 11 && !memcmp(header, "#! /bin/sh\n", 11))) {
+                    *script = file;
+                    return @"dash";
+                }
+            }
+        }
+    }
+    // The host ships the actual module (for example bin/cowsay), not
+    // the empty placeholder generated for the extension.
+    if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] &&
+        (!name.pathExtension.length || [name.pathExtension isEqualToString:@"wasm3"]) &&
+        stock_wasm3_image(name)) return name;
+    // Both spellings share the extension's short placeholder. Validate the
+    // requested path above before looking up that placeholder.
+    if ([name.pathExtension isEqualToString:@"wasm3"])
+        placeholder = placeholder.stringByDeletingPathExtension;
     struct stat info;
     if (lstat(placeholder.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size) return nil;
     return name;
+}
+
+// Match spawn resolution before the runtime applies any file actions.
+NSString *ashell_stock_spawn_name(const char *path) {
+    NSString *script = nil;
+    return stock_command(path, &script);
+}
+
+NSString *ashell_stock_command_name(const char *path) {
+    return stock_command(path, NULL);
+}
+
+static NSString *stock_wasm3_image(NSString *name) {
+    if (!name.length) return nil;
+    NSString *bin = [stock_app_path() stringByAppendingPathComponent:@"bin"];
+    if (!bin) return nil;
+    // Keep the existing short name first. Only inspect the exact signed
+    // file for extensionless Wasm commands and explicit .wasm3 requests.
+    NSArray *candidates = [name.pathExtension isEqualToString:@"wasm3"]
+        ? @[name] : @[[name stringByAppendingPathExtension:@"wasm3"], name];
+    for (NSString *entry in candidates) {
+        NSString *image = [bin stringByAppendingPathComponent:entry];
+        struct stat info;
+        if (lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size < 8) continue;
+        int fd = open(image.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+        if (fd < 0) continue;
+        unsigned char header[8];
+        ssize_t count = read(fd, header, sizeof header);
+        close(fd);
+        if (count == sizeof header && !memcmp(header, "\0asm\1\0\0\0", sizeof header)) return image;
+    }
+    return nil;
+}
+
+static void close_stock_wasm3(void *handle) { dlclose(handle); }
+static NSSet<NSString *> *stock_wasm3_commands;
+
+__attribute__((used, visibility("default")))
+int ashell_run_stock_wasm3(int argc, char **argv) {
+    if (argc < 1 || argc == INT_MAX) return 126;
+    NSString *image __attribute__((objc_precise_lifetime)) = stock_wasm3_image(ashell_stock_command_name(argv[0]));
+    if (!image) return 126;
+    void *handle = dlopen("@rpath/shell.framework/shell", RTLD_NOW | RTLD_LOCAL | RTLD_FIRST);
+    if (!handle) return 126;
+    int status = 126;
+    pthread_cleanup_push(close_stock_wasm3, handle);
+    int (*run)(int, char **) = dlsym(handle, "wasm3");
+    if (run) {
+        char **arguments = calloc((size_t)argc + 2, sizeof(*arguments));
+        if (arguments) {
+            arguments[0] = "wasm3";
+            arguments[1] = (char *)image.fileSystemRepresentation;
+            memcpy(arguments + 2, argv + 1, (argc - 1) * sizeof(*argv));
+            pthread_cleanup_push(free, arguments);
+            status = run(argc + 1, arguments);
+            pthread_cleanup_pop(1);
+        }
+    }
+    pthread_cleanup_pop(1);
+    return status;
+}
+
+void ashell_register_stock_wasm3(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSString *bin = [stock_app_path() stringByAppendingPathComponent:@"bin"];
+        if (!bin) return;
+        NSMutableSet<NSString *> *registered = [NSMutableSet new];
+        for (NSString *entry in [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:NULL]) {
+            NSArray *names;
+            if ([entry.pathExtension isEqualToString:@"wasm3"])
+                names = @[entry.stringByDeletingPathExtension, entry];
+            else if (!entry.pathExtension.length)
+                names = @[entry];
+            else
+                continue;
+            for (NSString *name in names) {
+                if (!ios_executable(name.UTF8String) && ashell_stock_command_name(name.UTF8String) && stock_wasm3_image(name)) {
+                    replaceCommand(name, @"ashell_run_stock_wasm3", false);
+                    [registered addObject:name];
+                }
+            }
+        }
+        stock_wasm3_commands = [registered copy];
+    });
+}
+
+// Both exec and spawn must resolve the same signed file. The caller retains
+// the script until the broker has copied its argument vector.
+int ashell_stock_arguments(const char *path, const char *const *argv, NSString **command,
+                           NSString **script, NSMutableData **storage) {
+    *script = nil;
+    *storage = nil;
+    *command = stock_command(path, script);
+    if (!*command) return ENOENT;
+    if (!argv || !argv[0]) return EINVAL;
+    if (!*script && ![stock_wasm3_commands containsObject:*command]) return 0;
+
+    // Only the spawn wire limits vectors to 256 entries. Direct exec may
+    // receive longer vectors and ordinary native commands keep argv intact.
+    size_t count = 1;
+    while (argv[count]) {
+        if (count == INT_MAX - 1) return E2BIG;
+        count++;
+    }
+    size_t offset = *script ? 1 : 0;
+    *storage = [NSMutableData dataWithLength:(count + offset + 1) * sizeof(char *)];
+    if (!*storage) return ENOMEM;
+    char **args = (*storage).mutableBytes;
+    if (*script) {
+        args[0] = "sh";
+        args[1] = (char *)(*script).fileSystemRepresentation;
+    } else {
+        args[0] = (char *)(*command).UTF8String;
+    }
+    memcpy(args + 1 + offset, argv + 1, count * sizeof(*args));
+    return 0;
 }
 
 // Both a scene command and an indexed child can replace the guest with a
@@ -245,6 +383,11 @@ NSString *ashell_stock_command_name(const char *path) {
 __attribute__((used, visibility("default")))
 int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *const envp[],
                                     const int streams[3], int directory) {
+    NSString *name = nil;
+    NSString *script __attribute__((objc_precise_lifetime)) = nil;
+    NSMutableData *storage __attribute__((objc_precise_lifetime)) = nil;
+    int error = ashell_stock_arguments(path, (const char *const *)argv, &name, &script, &storage);
+    if (error) return error;
 #ifdef ASHELL_HOST_PANE
     if (!ios_getContext()) return ESRCH;
     const char *symbol = "ios_stage_command_exec";
@@ -256,10 +399,66 @@ int ashell_worker_stage_native_exec(const char *path, char *const argv[], char *
     int (*stage)(const char *, char *const [], char *const [], const int *, int) =
         dlsym(RTLD_DEFAULT, symbol);
     if (!stage) return ENOTSUP;
-    NSString *name = ashell_stock_command_name(path);
-    if (!name) return ENOENT;
-    int result = stage(name.UTF8String, argv, envp, streams, directory);
 #ifndef ASHELL_HOST_PANE
+    // A resumed shell can restore the app's TMPDIR over the Worker environment.
+    // The Documents grant excludes the app's tmp directory. Keep explicit overrides.
+    char **localEnv = NULL;
+    const char *home = NULL;
+    char *temporary = NULL;
+    for (char **entry = job->env; entry && *entry; entry++) {
+        if (!strncmp(*entry, "HOME=", 5)) home = *entry + 5;
+        if (!strncmp(*entry, "TMPDIR=", 7)) temporary = *entry;
+    }
+    if (home && temporary && envp) {
+        NSString *hostTmp = [@(home) stringByAppendingPathComponent:@"tmp"].stringByStandardizingPath;
+        for (size_t i = 0; envp[i]; i++) {
+            if (strncmp(envp[i], "TMPDIR=", 7) || envp[i][7] != '/') continue;
+            NSString *path = [NSString stringWithUTF8String:envp[i] + 7];
+            if (![path.stringByStandardizingPath isEqualToString:hostTmp]) continue;
+            if (!localEnv) {
+                size_t count = i;
+                while (envp[count]) count++;
+                localEnv = calloc(count + 1, sizeof(*localEnv));
+                if (!localEnv) return ENOMEM;
+                memcpy(localEnv, envp, count * sizeof(*envp));
+            }
+            localEnv[i] = temporary;
+        }
+        if (localEnv) envp = localEnv;
+    }
+#endif
+    int result = stage(name.UTF8String, storage ? storage.mutableBytes : argv, envp, streams, directory);
+#ifndef ASHELL_HOST_PANE
+    free(localEnv);
+#endif
+#ifndef ASHELL_HOST_PANE
+    // ios_system duplicates all three streams when it installs the image.
+    // The session's original fd numbers no longer identify the terminal.
+    // Let ios_isatty query the broker for each replacement stream instead.
+    if (!result) {
+        ios_useNativeTTY(true);
+        // less also opens the controlling terminal for input. Its original
+        // session stream is the worker relay, not the guest's keyboard.
+        // In a pipeline the child replaces stdin after fork. Keep the
+        // inherited terminal for /dev/tty without changing the data pipe.
+        int input = streams[0];
+        if (!ios_isatty(input) && job->indexed_grant.count) {
+            ashell_process_descriptor original = job->indexed_grant.slots[0].descriptor;
+            int mode = fcntl(original.fd, F_GETFL);
+            int access = ASHELL_GRANT_READ;
+            if ((mode & O_ACCMODE) == O_RDWR) access |= ASHELL_GRANT_WRITE;
+            if (original.slot == 0 && !(original.flags & (FD_CLOEXEC | ASHELL_GRANT_DIRECTORY)) &&
+                mode >= 0 && (mode & O_ACCMODE) != O_WRONLY &&
+                (!(original.flags & ASHELL_GRANT_ACCESS_EXPLICIT) || (original.flags & access) == access))
+                input = original.fd;
+        }
+        int fd = fcntl(input, F_DUPFD_CLOEXEC, 3);
+        if (fd >= 0) {
+            if (ios_isatty(fd)) job->exec_tty = fdopen(fd, "r");
+            if (job->exec_tty) ios_settty(job->exec_tty);
+            else close(fd);
+        }
+    }
     if (!result && job->indexed_wasi) {
         pthread_mutex_lock(&job->mutex);
         job->signal_pending = job->signal_interest = 0;
@@ -1303,6 +1502,8 @@ static int close_streams(pane_job *job) {
         if (*session[i] && fclose(*session[i]) && !error) error = errno;
         *session[i] = NULL;
     }
+    if (job->exec_tty && fclose(job->exec_tty) && !error) error = errno;
+    job->exec_tty = NULL;
     if (job->secret_input && fclose(job->secret_input) && !error) error = errno;
     job->secret_input = NULL;
     return error;

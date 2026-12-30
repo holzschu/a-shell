@@ -70,7 +70,9 @@ test -f "$receipt/pkg.stderr"
 test ! -s "$receipt/pkg.stderr"
 cmp "$catalog/posix-fds.wasm" "$data/Documents/bin/posix-fds.wasm"
 shasum -a 256 < "$data/Documents/bin/posix-fds.wasm" > "$out/installed.sha256"
-for label in runtime-exit fd-launches; do
+test -d "$receipt/absolute-dir"
+test -d "$fixture/launch/relative-dir"
+for label in runtime-exit absolute-home fd-launches; do
     expected=0
     if [[ "$label" == runtime-exit ]]; then expected=23; fi
     printf '%s\n' "$expected" | cmp - "$receipt/$label.status"

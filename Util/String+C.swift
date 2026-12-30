@@ -44,6 +44,7 @@ extension String {
     
     // takes as input a String that contains litteral UTF8 characters (like "\u{0009}")
     // and converts these to the actual UTF8 character (\u{0009}, or tabulation in that case)
+    // Literal "\n" sequences are also converted to newlines for toolbar button definitions.
     var convertUnicode: String {
         // converting "\u{00xx}" (litteral) into the actual character \u{00xx}:
         // a) match \u{00xx} using regex
@@ -69,7 +70,7 @@ extension String {
                 // NSLog("Edited prompt: \(newPrompt) offset: \(offset)")
             }
             newTitle += self[self.index(self.startIndex, offsetBy:offset)..<self.index(self.endIndex, offsetBy: 0)]
-            return newTitle
+            return newTitle.replacingOccurrences(of: "\\n", with: "\n")
         }
         catch {
             #if DEBUG

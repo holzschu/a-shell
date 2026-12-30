@@ -3,6 +3,7 @@
 #include "ProcessGrantWire.h"
 #include <stdint.h>
 #include <string.h>
+#include "ProcessWindow.h"
 
 // Shared by the host and the extension. The worker passes its synchronous
 // XPC proxy; a command running in the host passes a local broker instead.
@@ -44,6 +45,7 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NS
             [environment addObject:value];
             remaining -= length + 1;
         }
+        AShellProcessWindow window = ashell_process_window(envp);
         NSString *path = stock ? nil : [NSString stringWithUTF8String:cwd];
         if (!stock && !path) return EILSEQ;
         if (!stock && (fcntl(image, F_GETFD) < 0 || (!spawn && fcntl(continuation, F_GETFD) < 0))) return errno;
@@ -69,14 +71,14 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NS
             if (setup) {
                 NSData *words = [NSData dataWithBytes:setup length:AShellSpawnSetupWords * sizeof(*setup)];
                 [broker prepareIndexedSpawnChildWithSetupV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                                       setup:words cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+                                                       setup:words cwd:path env:environment cols:window.columns rows:window.rows tty:NO separateStderr:NO reply:prepared];
             } else if (spawn) {
                 [broker prepareIndexedSpawnChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                                cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+                                                cwd:path env:environment cols:window.columns rows:window.rows tty:NO separateStderr:NO reply:prepared];
             } else {
                 NSFileHandle *heldContinuation = [[NSFileHandle alloc] initWithFileDescriptor:continuation closeOnDealloc:NO];
                 [broker prepareIndexedChildV1:request arguments:arguments descriptors:metadata handles:handles image:heldImage
-                                  continuation:heldContinuation cwd:path env:environment cols:80 rows:24 tty:NO separateStderr:NO reply:prepared];
+                                  continuation:heldContinuation cwd:path env:environment cols:window.columns rows:window.rows tty:NO separateStderr:NO reply:prepared];
             }
         }
         // Release sender duplicates before commit, so they cannot keep a pipe alive.
@@ -134,14 +136,14 @@ static void release_indexed_fork(void *job) {
     if (job) CFRelease(job);
 }
 
-static NSString *native_stock_spawn_name(const char *path) {
+static const char *native_stock_spawn_path(const char *path) {
     // Resolve the conventional shell path through the registered placeholder.
-    return ashell_stock_command_name(path && strcmp(path, "/bin/sh") == 0 ? "sh" : path);
+    return path && strcmp(path, "/bin/sh") == 0 ? "sh" : path;
 }
 
 __attribute__((used, visibility("default"))) int ashell_wasi_check_stock_command(const char *path) {
     @autoreleasepool {
-        return native_stock_spawn_name(path) ? 0 : ENOENT;
+        return ashell_stock_spawn_name(native_stock_spawn_path(path)) ? 0 : ENOENT;
     }
 }
 
@@ -151,8 +153,11 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
     if (pid) *pid = 0;
     if (!job || !pid || !streams) return EINVAL;
     @autoreleasepool {
-        NSString *name = native_stock_spawn_name(path);
-        if (!name) return ENOENT;
+        NSString *name = nil;
+        NSString *script __attribute__((objc_precise_lifetime)) = nil;
+        NSMutableData *storage __attribute__((objc_precise_lifetime)) = nil;
+        int error = ashell_stock_arguments(native_stock_spawn_path(path), argv, &name, &script, &storage);
+        if (error) return error;
         ashell_process_grant_slot slots[] = {
             {{streams[0], 0, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_READ}, NULL},
             {{streams[1], 1, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
@@ -165,7 +170,9 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
             if (flags < 0) return errno;
             if ((flags & O_ACCMODE) == (i == 0 ? O_WRONLY : O_RDONLY)) return EBADF;
         }
-        return submit_indexed_child(broker, NO, name, argv, NULL, envp, slots, root < 0 ? 3 : 4, cwd, -1, -1, NULL, job, pid);
+        return submit_indexed_child(broker, NO, name,
+            storage ? (const char *const *)storage.bytes : argv, NULL, envp,
+            slots, root < 0 ? 3 : 4, cwd, -1, -1, NULL, job, pid);
     }
 }
 

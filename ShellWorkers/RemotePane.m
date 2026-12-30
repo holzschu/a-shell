@@ -60,12 +60,22 @@ __attribute__((used, visibility("default"))) int ashell_scene_open_null_device(i
     return openNullDevice(access, opened);
 }
 
-// Bind the guest's initial "." and "/" to the same directory, even if a
-// sibling changes cwd between opens. The interpreter owns both descriptors.
+// Match ordinary WasmKit commands for absolute paths such as $HOME and $TMPDIR.
+// Keep relative paths pinned to the launch directory. Workers use their own grants.
 __attribute__((used, visibility("default"))) int ashell_scene_open_indexed_preopens(int *cwd, int *root) {
     if (!cwd || !root || cwd == root) return EINVAL;
     if (hostCommandPid() < 0) return ENOTSUP;
-    return ashell_open_indexed_preopens(-1, cwd, root);
+    int directory = open(".", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (directory < 0) return errno;
+    int absolute = open("/", O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (absolute < 0) {
+        int error = errno;
+        close(directory);
+        return error;
+    }
+    *cwd = directory;
+    *root = absolute;
+    return 0;
 }
 
 __attribute__((used, visibility("default"))) int ashell_worker_submit_indexed_fork(
@@ -222,6 +232,7 @@ static int reserve_process_id(void) {
 @interface ProcessDomain : NSObject
 @property(nonatomic, strong, readonly) NSMapTable<NSNumber *, LogicalProcess *> *processes;
 @property(nonatomic) int terminalSession, foregroundGroup;
+@property(nonatomic) uint64_t sceneTicket;
 @property(nonatomic, strong) NSNumber *terminalDevice;
 @property(nonatomic, strong) NSSet<NSData *> *terminalStreams;
 @property(nonatomic) struct termios terminalAttributes;
@@ -268,7 +279,7 @@ static int reserve_process_id(void) {
 @end
 
 typedef void (^PaneAdopt)(int, NSFileHandle *, NSFileHandle *, int);
-typedef void (^IndexedPrepare)(id<AShellPaneWire>, NSData *, NSData *, NSData *, NSString *, NSArray<NSString *> *, PaneAdopt);
+typedef void (^IndexedPrepare)(id<AShellPaneWire>, NSData *, NSData *, NSData *, NSArray<NSData *> *, NSString *, NSArray<NSString *> *, PaneAdopt);
 
 static int remote_pane_start(const char *, const char *, unsigned, unsigned, const char *const *,
                              ashell_pane_options *, int *, void **, NSUUID *, int (^)(void), ProcessDomain *, LogicalProcess *, IndexedPrepare);
@@ -281,6 +292,12 @@ static NSData *terminal_identity(int fd) {
     return [NSData dataWithBytes:identity length:sizeof(identity)];
 }
 
+// The standalone broker fixture and builds without the scene have no input lease.
+extern uint64_t ashell_scene_wasm_ticket(void) __attribute__((weak_import));
+extern int ashell_scene_child_tty(uint64_t, int, int, int, struct termios *) __attribute__((weak_import));
+
+extern void ashell_preview_file(uint64_t, int, void (^)(int)) __attribute__((weak_import));
+
 @implementation SpawnBroker
 - (void)dealloc { [_compilerLease cancel]; }
 - (void)cancelHostCompilerRequests {
@@ -292,6 +309,22 @@ static NSData *terminal_identity(int fd) {
     [lease cancel];
 }
 
+- (void)previewFileV1:(NSFileHandle *)file reply:(void (^)(int))reply {
+    ProcessDomain *domain = self.processDomain;
+    NSXPCConnection *connection = NSXPCConnection.currentConnection;
+    uint64_t ticket = 0;
+    if (connection && connection == self.leaseConnection && domain && file) @synchronized (domain) {
+        LogicalProcess *caller = self.process;
+        if (caller.admitted && caller.session == domain.terminalSession && caller.group == domain.foregroundGroup)
+            ticket = domain.sceneTicket;
+    }
+    if (!ticket || !ashell_preview_file) { reply(ENOTTY); return; }
+    int fd = file.fileDescriptor;
+    struct stat info;
+    if (fstat(fd, &info)) { reply(errno); return; }
+    if (!S_ISREG(info.st_mode) || (fcntl(fd, F_GETFL) & O_ACCMODE) != O_RDONLY) { reply(EACCES); return; }
+    ashell_preview_file(ticket, fd, reply);
+}
 - (int)registerTerminal:(int)host input:(int)input output:(int)output {
     NSData *channel = terminal_identity(host), *reader = terminal_identity(input), *writer = terminal_identity(output);
     if (!channel || !reader || !writer) return ENOTTY;
@@ -321,7 +354,21 @@ static NSData *terminal_identity(int fd) {
     int status = -ENOTTY;
     if (connection && connection == self.leaseConnection && domain && identity) @synchronized (domain) {
         LogicalProcess *caller = self.process;
-        if (caller.admitted && caller.session == domain.terminalSession && [domain.terminalStreams containsObject:identity]) {
+        if (caller.admitted && caller.session == domain.terminalSession && domain.sceneTicket && ashell_scene_child_tty) {
+            struct termios attrs = {0};
+            if (operation == AShellTTYSetAttributes && attributes.length != sizeof(attrs)) {
+                status = -EINVAL;
+            } else if (operation == AShellTTYSetAttributes && caller.group != domain.foregroundGroup) {
+                status = -EPERM;
+            } else {
+                if (operation == AShellTTYSetAttributes) [attributes getBytes:&attrs length:sizeof(attrs)];
+                status = ashell_scene_child_tty(domain.sceneTicket, descriptor.fileDescriptor, operation, value, &attrs);
+                if (!status && operation == AShellTTYGetAttributes)
+                    output = [NSData dataWithBytes:&attrs length:sizeof(attrs)];
+                if (!status && (operation == AShellTTYGetGroup || operation == AShellTTYSetGroup))
+                    status = [self foregroundGroup:operation device:UINT64_MAX group:value];
+            }
+        } else if (caller.admitted && caller.session == domain.terminalSession && [domain.terminalStreams containsObject:identity]) {
             switch (operation) {
                 case AShellTTYGetAttributes: {
                     struct termios attrs = domain.terminalAttributes;
@@ -375,6 +422,7 @@ static NSData *terminal_identity(int fd) {
         root.creationMask = 0022;
         root.admitted = YES;
         domain.terminalSession = domain.foregroundGroup = pid;
+        if (self.commandPID && ashell_scene_wasm_ticket) domain.sceneTicket = ashell_scene_wasm_ticket();
         [domain.processes setObject:root forKey:@(pid)];
         self.process = root;
         self.processDomain = domain;
@@ -626,8 +674,8 @@ static NSData *terminal_identity(int fd) {
 - (void)prepareIndexedChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image continuation:(NSFileHandle *)continuation cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (arguments.count < 2 || !descriptors || !handles || !image || !continuation) { reply(EINVAL, nil, nil); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
-    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
-        [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSArray<NSData *> *bookmarks, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedWasmKitV1:request arguments:arguments descriptors:descriptors handles:handles image:image continuation:continuation cwd:cwdBookmark home:home documents:documents bookmarks:bookmarks probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
     } setup:NULL reply:reply];
 }
 - (void)prepareIndexedSpawnChildV1:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -646,8 +694,8 @@ static NSData *terminal_identity(int fd) {
 - (void)prepareIndexedSpawnChild:(NSUUID *)request arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles image:(NSFileHandle *)image setup:(const uint32_t *)setup cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
     if (arguments.count < 2 || !descriptors || !handles || !image) { reply(EINVAL, nil, nil); return; }
     if (arguments.count > 256) { reply(E2BIG, nil, nil); return; }
-    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
-        [proxy prepareIndexedSpawnPaneV1:request arguments:arguments descriptors:descriptors handles:handles image:image cwd:cwdBookmark home:home documents:documents probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
+    [self prepareChild:request command:@"wasmkit-indexed-root" cwd:cwd env:env cols:cols rows:rows tty:tty separateStderr:separate indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSArray<NSData *> *bookmarks, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+        [proxy prepareIndexedSpawnPaneV1:request arguments:arguments descriptors:descriptors handles:handles image:image cwd:cwdBookmark home:home documents:documents bookmarks:bookmarks probe:probe env:environment cols:cols rows:rows tty:tty separateStderr:separate reply:adopt];
     } setup:setup reply:reply];
 }
 - (void)prepareNativeSpawnChildV1:(NSUUID *)request command:(NSString *)command arguments:(NSArray<NSString *> *)arguments descriptors:(NSData *)descriptors handles:(NSArray<NSFileHandle *> *)handles env:(NSArray<NSString *> *)env reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -669,9 +717,9 @@ static NSData *terminal_identity(int fd) {
     const char *homePath = getenv("HOME");
     NSString *hostHome = self.leaseHome ?: (homePath ? [NSString stringWithUTF8String:homePath] : nil) ?: NSHomeDirectory();
     [self prepareChild:request command:command cwd:cwd env:@[[@"HOME=" stringByAppendingString:hostHome]]
-                  cols:80 rows:24 tty:NO separateStderr:NO indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
+                  cols:80 rows:24 tty:NO separateStderr:NO indexed:^(id<AShellPaneWire> proxy, NSData *cwdBookmark, NSData *home, NSData *documents, NSArray<NSData *> *bookmarks, NSString *probe, NSArray<NSString *> *environment, PaneAdopt adopt) {
         [proxy prepareNativeSpawnPaneV1:request command:command arguments:arguments descriptors:descriptors handles:handles
-                                    cwd:cwdBookmark home:home documents:documents probe:probe env:env reply:adopt];
+                                    cwd:cwdBookmark home:home documents:documents bookmarks:bookmarks probe:probe env:env reply:adopt];
     } setup:NULL reply:reply];
 }
 - (void)prepareChild:(NSUUID *)request command:(NSString *)command cwd:(NSString *)cwd env:(NSArray<NSString *> *)env cols:(unsigned)cols rows:(unsigned)rows tty:(BOOL)tty separateStderr:(BOOL)separate indexed:(IndexedPrepare)indexed setup:(const uint32_t *)setup reply:(void (^)(int, NSFileHandle *, NSFileHandle *))reply {
@@ -986,13 +1034,16 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         NSError *bookmarkFailure = nil;
         // Default bookmarks carry Foundation's implicit ephemeral sandbox scope.
         // A pathname alone grants no access to the containing app's private files.
-        NSData *cwdBookmark = [cwdURL
-            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure];
         // An absolute container-root bookmark can resolve to the extension's
-        // own home. Anchor the grant to the host Documents directory.
-        NSData *homeBookmark = cwdBookmark ? [homeURL
-            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:documentsURL error:&bookmarkFailure] : nil;
-        NSData *documentsBookmark = homeBookmark ? [documentsURL
+        // own home. Reuse the Documents-relative grant after a bare cd.
+        NSData *homeBookmark = [homeURL
+            bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:documentsURL error:&bookmarkFailure];
+        BOOL atHome = [cwdURL.path.stringByResolvingSymlinksInPath isEqualToString:homeURL.path.stringByResolvingSymlinksInPath];
+        NSData *cwdBookmark = homeBookmark;
+        if (homeBookmark && !atHome) {
+            cwdBookmark = [cwdURL bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure];
+        }
+        NSData *documentsBookmark = cwdBookmark ? [documentsURL
             bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:&bookmarkFailure] : nil;
         if (!cwdBookmark || !homeBookmark || !documentsBookmark) {
             os_log_error(ashell_worker_log(), "Shell pane directory bookmark failed: %{public}@", bookmarkFailure);
@@ -1099,7 +1150,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             pane.errorOutput = errorHandle;
         };
         if (indexed) {
-            indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, pane.probeDirectory, env, adopt);
+            indexed(pane.proxy, cwdBookmark, homeBookmark, documentsBookmark, bookmarks, pane.probeDirectory, env, adopt);
         } else if (request) {
             [pane.proxy preparePaneV1:request command:@(command) cwd:cwdBookmark home:homeBookmark documents:documentsBookmark bookmarks:bookmarks probe:pane.probeDirectory env:env cols:cols rows:rows tty:options->tty != 0 separateStderr:separate stockSSH:ashell_stock_ssh_enabled() reply:adopt];
         } else if (interactiveRoot) {
@@ -1344,4 +1395,23 @@ static NSObject<AShellSpawnBrokerWire> *sceneBroker(void) {
         thread[@"AShellSceneBroker"] = broker;
     }
     return broker;
+}
+
+// WasmKit has already resolved the guest slot. Only streams held by the
+// current command may use the scene terminal or its logical process group.
+extern int ashell_scene_wasm_tty(int, int, int, void *) __attribute__((weak_import));
+
+__attribute__((used, visibility("default")))
+int ashell_process_tty_v1(int fd, int operation, int value, void *attributes) {
+    if (operation < AShellTTYGetAttributes || operation > AShellTTYSetGroup) return -EINVAL;
+    int status = ashell_scene_wasm_tty ? ashell_scene_wasm_tty(fd, operation, value, attributes) : -ENOTTY;
+    uint64_t device = UINT64_MAX; // The scene has no Darwin device number.
+    if (status == -ENOTTY)
+        status = ashell_terminal_attributes(fd, operation, value, attributes, &device);
+    if (status || operation < AShellTTYGetGroup) return status;
+    id<AShellSpawnBrokerWire> broker = sceneBroker();
+    if (!broker) return -ENOTTY;
+    __block int result = -EPIPE;
+    [broker foregroundGroupV1:operation device:device group:value reply:^(int group) { result = group; }];
+    return result;
 }
