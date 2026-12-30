@@ -16,9 +16,57 @@ done
         printf 'filler-%s\n' "$filler"
         filler=$((filler + 1))
     done
-    printf '%s\n' sample-extra broken unfetchable '../outside' 'other#debug' sample
+    printf '%s\n' manual sample-extra broken unfetchable '../outside' 'other#debug' sample
 } > "$work/catalog/list"
 test "$(wc -c < "$work/catalog/list")" -gt 512
+# Model the pane broker: a host command gets the app's TMPDIR and no worker PID.
+mkdir -p "$work/host-tmp" "$HOME/Documents/bin" "$HOME/Documents/.pkg" "$HOME/Library/man/man1"
+worker="$work/a-Shell.app/PlugIns/ShellWorkerA.appex"
+mkdir -p "$worker/bin" "$work/a-Shell.app/bin"
+: > "$worker/bin/pkg"
+for exe in cat chmod curl grep mkdir rm rmdir sh; do
+    ln -s "$(command -v "$exe")" "$work/a-Shell.app/bin/$exe"
+    ln -s "$(command -v "$exe")" "$worker/bin/$exe"
+done
+cat > "$worker/bin/dash" <<'EOF'
+#!/bin/sh
+case " $ASHELL_HOST_COMMANDS " in
+    *" dash "*)
+        test ! -f "$HOME/broker-down" || exit 125
+        unset ASHELL_WORKER_PID ASHELL_WORKER_ROOT_PID
+        export TMPDIR="$HOME/host-tmp"
+        ;;
+esac
+exec /bin/dash "$@"
+EOF
+chmod +x "$worker/bin/dash"
+printf '#!/bin/sh\nexit 0\n' > "$APPDIR/bin/mandocdb"
+chmod +x "$APPDIR/bin/mandocdb"
+export PATH="$APPDIR/bin:$PATH"
+cat > "$work/catalog/packages/manual" <<'EOF'
+stage="$HOME/Documents/bin/manual"
+printf 'page\n' > "$stage" || exit 1
+trap 'rm -f "$stage"' EXIT
+# A worker can stage the file in Documents but cannot rename it into Library.
+if [ -n "${ASHELL_WORKER_PID:-}" ]; then
+    echo 'mv: rename manual to man1/manual.1: Operation not permitted' >&2
+    exit 1
+fi
+test "$ASHELL_HOST_COMMANDS" = man || exit 1
+test "$TMPDIR" = "$HOME/host-tmp" || exit 1
+if [ -d "$HOME/Library/man/man1/manual.1" ]; then
+    touch "$HOME/destination-blocked"
+    exit 1
+fi
+mv -f "$stage" "$HOME/Library/man/man1/manual.1" || exit 1
+cat > "$HOME/Documents/.pkg/manual" <<'REMOVE'
+test -z "${ASHELL_WORKER_PID:-}" || exit 1
+test "$TMPDIR" = "$HOME/host-tmp" || exit 1
+test "$ASHELL_HOST_COMMANDS" = man || exit 1
+rm -f "$HOME/Library/man/man1/manual.1"
+REMOVE
+EOF
+
 printf 'echo installed > "$HOME/installed"\n' > "$work/catalog/packages/sample"
 printf 'echo ran > "$HOME/broken-ran"\nexit 7\n' > "$work/catalog/packages/broken"
 cp "$work/catalog/packages/broken" "$work/catalog/packages/other"
@@ -39,8 +87,37 @@ check_pkg() {
     fi
 }
 
+worker_pkg() {
+    APPDIR="$worker" ASHELL_WORKER_PID=42 ASHELL_HOST_COMMANDS=man \
+        zsh -f -c 'sh "$@"' zsh "$work/a-Shell.app/bin/pkg" "$@"
+}
+
 for app in Resources Resources_mini; do
     pkg=$repo/$app/bin/pkg
+    cp "$pkg" "$work/a-Shell.app/bin/pkg"
+    worker_pkg install manual
+    test "$(cat "$HOME/Library/man/man1/manual.1")" = page
+    test -s "$HOME/Documents/.pkg/manual"
+    worker_pkg remove manual
+    test ! -e "$HOME/Library/man/man1/manual.1"
+    test ! -e "$HOME/Documents/.pkg/manual"
+    touch "$HOME/broker-down"
+    status=0
+    worker_pkg install manual || status=$?
+    test "$status" -eq 125
+    rm "$HOME/broker-down"
+    test ! -e "$HOME/Documents/.pkg/manual"
+    worker_pkg install manual
+    rm "$HOME/Library/man/man1/manual.1"
+    mkdir "$HOME/Library/man/man1/manual.1"
+    if worker_pkg update manual; then exit 1; fi
+    test -f "$HOME/destination-blocked"
+    rm "$HOME/destination-blocked"
+    test ! -e "$HOME/Documents/bin/manual"
+    test -s "$HOME/Documents/.pkg/manual"
+    rmdir "$HOME/Library/man/man1/manual.1"
+    worker_pkg uninstall manual
+
     check_pkg failure install
     mv "$work/catalog/list" "$work/catalog/full-list"
     printf 'sample\n' > "$work/catalog/list"

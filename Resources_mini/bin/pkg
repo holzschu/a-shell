@@ -8,6 +8,30 @@
 # list: show all installed packages
 # search + regexp: pull list from server, grep with regexp
 
+# Pane workers can write Documents but cannot install manuals in Library.
+# Send the whole operation to the app before creating a worker-private TMPDIR
+# download. The host broker clears ASHELL_WORKER_PID on the other side.
+if [ "${PKG_HOST_COMMANDS+x}" = x ]
+then
+	if [ -n "${ASHELL_WORKER_PID:-}" ]
+	then
+		echo "Could not run pkg in the host app" >&2
+		exit 1
+	fi
+	export ASHELL_HOST_COMMANDS="$PKG_HOST_COMMANDS"
+	APPDIR=${APPDIR%/PlugIns/*.appex}
+	unset PKG_HOST_COMMANDS
+elif [ -n "${ASHELL_WORKER_PID:-}" ]
+then
+	case $1 in
+		install|update|upgrade|remove|uninstall)
+			PKG_HOST_COMMANDS="${ASHELL_HOST_COMMANDS:-}" ASHELL_HOST_COMMANDS="${ASHELL_HOST_COMMANDS:-} dash" \
+				"$APPDIR/bin/dash" "${APPDIR%/PlugIns/*.appex}/bin/pkg" "$@"
+			exit "$?"
+			;;
+	esac
+fi
+
 # main url. Can be overidden by environment variable
 if [ -z "$PKG_SERVER" ]
 then
