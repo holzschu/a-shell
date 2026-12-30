@@ -77,6 +77,7 @@ let package = Package(
         .binaryTarget(name: "ffmpeg", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/ffmpeg.xcframework.zip", checksum: "627a9392a8d4704e4e04636692e3baeacb7af4f273e61fe676270aa16b1ef371"),
         .binaryTarget(name: "ffprobe", url: "https://github.com/holzschu/ios_system/releases/download/Auxiliary/ffprobe.xcframework.zip", checksum: "c66df5198becb1e0432c27c8f0df628fa185224c9f0bcff2039e3bd21246b130"),
         .binaryTarget(name: "jq", url: "https://github.com/fprimex/jq/releases/download/ios/jq.xcframework.zip", checksum: "d3c4486e5ed788995b0ad9586465d3407e463d90f4e91b843846cabfe21f297f"),
+        .binaryTarget(name: "heliocron", url: "https://github.com/demrom/a-shell/releases/download/heliocron-1.0.0-ios/heliocron.xcframework.zip", checksum: "596c09758108938c592e8d593b3f961cfb84e46d5b8a42069213efc525e2a172"),
         .target(name: "build", dependencies: ["FMake"]),
     ]
 )
