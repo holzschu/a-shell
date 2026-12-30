@@ -2,6 +2,8 @@
 #import <objc/runtime.h>
 
 NSString *ashell_stock_command_name(const char *path);
+int ashell_stock_arguments(const char *path, const char *const *argv, NSString **command,
+                           NSString **script, NSMutableData **storage);
 void ashell_register_stock_wasm3(void);
 
 // One connection owns one real process and one existing native pane handle.

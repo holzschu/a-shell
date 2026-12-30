@@ -3,8 +3,16 @@
 # A final exec stays in the app. A command followed by another runs in a Worker.
 set -eu
 shell=${1:?pass the path to bash.wasm or zsh.wasm}
-for command in 'cowsay Hello' 'tree.wasm3 --version' 'file.wasm3 --version' 'tree --version'; do
+# Dash adds one argument. Exercise the last valid slot on the spawn wire.
+long_help='pkg help'
+i=0
+while [ "$i" -lt 253 ]; do
+    long_help="$long_help x"
+    i=$((i + 1))
+done
+for command in 'cowsay Hello' 'tree.wasm3 --version' 'file.wasm3 --version' 'tree --version' 'pkg help' "$long_help"; do
     case "$command" in
+        pkg*) expected="Usage: pkg" ;;
         cowsay*) expected=Hello ;;
         tree*) expected=tree ;;
         file*) expected=file ;;
