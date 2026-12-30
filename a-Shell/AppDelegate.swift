@@ -301,6 +301,7 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
         joinMainThread = false
         ios_setBookmarkDictionaryName("bookmarkNames")
         replaceCommand("relay", "relay_main", true)
+        replaceCommand("openpgp-card-status", "openpgp_card_status", false)
         replaceCommand("history", "history", true)
         replaceCommand("help", "help", true)
         replaceCommand("clear", "clear", true)

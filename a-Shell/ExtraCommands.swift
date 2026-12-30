@@ -2752,3 +2752,25 @@ public func executeCommandAndWait(command: String) {
 }
 
 
+
+@_cdecl("openpgp_card_status")
+public func openPGPCardStatus(argc: Int32, argv: UnsafeMutablePointer<UnsafeMutablePointer<Int8>?>?) -> Int32 {
+    guard argc == 1 else {
+        fputs("Usage: openpgp-card-status\n", thread_stderr)
+        return 2
+    }
+    do {
+        let status = try OpenPGPCard.connectedStatus()
+        fputs(status + "\n", thread_stdout)
+        return 0
+    } catch OpenPGPCard.Failure.noReader {
+        fputs("openpgp-card-status: no smart card reader available\n", thread_stderr)
+    } catch OpenPGPCard.Failure.noCard {
+        fputs("openpgp-card-status: no card in the reader\n", thread_stderr)
+    } catch OpenPGPCard.Failure.invalidResponse {
+        fputs("openpgp-card-status: invalid OpenPGP application identifier\n", thread_stderr)
+    } catch {
+        fputs("openpgp-card-status: could not read the OpenPGP application\n", thread_stderr)
+    }
+    return 1
+}
