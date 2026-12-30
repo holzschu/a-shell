@@ -17,9 +17,10 @@ done
 # The extension forwards an open file to its owning terminal for Quick Look.
 touch "$resources/bin/view"
 chmod 755 "$resources/bin/view"
-# Scripts in the signed app have no execute bit. Advertise only plain sh
-# scripts that the native dispatcher can pass to Dash without parsing options.
-for image in "${source_dictionary%/*}"/bin/*; do
+# The dispatcher requires a newline within the first 1024 bytes.
+LC_ALL=C
+# Advertise the scripts the native dispatcher can run from the signed app.
+for image in "${source_dictionary%/*}"/{bin,Library/bin}/*; do
     [[ -f "$image" && -s "$image" && ! -L "$image" ]] || continue
     command=${image##*/}
     case $command in
@@ -27,9 +28,24 @@ for image in "${source_dictionary%/*}"/bin/*; do
         *.*) continue ;;
         *) name=$command ;;
     esac
-    case $(od -An -N11 -tx1 "$image" | tr -d '[:space:]') in
-        0061736d01000000*) ;;
-        23212f62696e2f73680a*|2321202f62696e2f73680a) [[ $name == "$command" ]] || continue ;;
+    case $(od -An -N8 -tx1 "$image" | tr -d '[:space:]') in
+        0061736d01000000) [[ $image != */Library/bin/* ]] || continue ;;
+        2321*)
+            [[ $name == "$command" ]] || continue
+            IFS= read -r -n 1024 line < "$image" || continue
+            [[ ${#line} -lt 1024 ]] || continue
+            # Bash can silently drop NUL bytes. Compare with the raw line including its newline.
+            [[ $(head -c 1024 "$image" | head -n 1 | wc -c) -eq $(("${#line}" + 1)) ]] || continue
+            case $line in
+                '#!/bin/sh'|'#! /bin/sh') ;;
+                '#! lua'|'#!/usr/bin/env lua') [[ -f "$resources/bin/lua" ]] || continue ;;
+                '#!./perl'|'#!perl'|'#!/usr/local/bin/perl'|'#!/usr/bin/perl'|'#!/usr/bin/env perl'|\
+                '#!perl -w'|'#!/usr/bin/perl -w'|'#!/usr/bin/env perl -w') [[ -f "$resources/bin/perl" ]] || continue ;;
+                '#!python'|'#!python3'|'#!/usr/bin/env python'|'#!/usr/bin/env python3'|'#!/usr/bin/python -O'|\
+                '#!/usr/bin/python3'|'#!/usr/local/bin/python3'|'#!/Library/bin/python3'|'#!/Library/bin/python3.13') ;;
+                '#!/'*/Library/bin/python3.13|'#!/'*/Library/bin/python3) [[ $line != *[![:graph:]]* ]] || continue ;;
+                *) continue ;;
+            esac ;;
         *) continue ;;
     esac
     # A .wasm3 placeholder would be opened as an empty module by ios_system.

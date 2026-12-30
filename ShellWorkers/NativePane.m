@@ -174,36 +174,78 @@ static NSString *stock_app_path(void) {
 
 static NSString *stock_wasm3_image(NSString *name);
 
-static NSString *stock_command(const char *path, NSString **script) {
+// Match only complete interpreter lines. Never run a path from the shebang:
+// Python entry points can retain a build path or an old app container UUID.
+static NSString *stock_interpreter(NSString *file, const char **option) {
+    struct stat st;
+    if (!file || lstat(file.fileSystemRepresentation, &st) || !S_ISREG(st.st_mode)) return nil;
+    int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
+    if (fd < 0) return nil;
+    char header[1024];
+    ssize_t n = read(fd, header, sizeof header);
+    close(fd);
+    if (n < 2 || memcmp(header, "#!", 2)) return nil;
+    const char *end = memchr(header, '\n', n);
+    if (!end) return nil;
+    NSString *line = [[NSString alloc] initWithBytes:header length:end - header encoding:NSUTF8StringEncoding];
+    if ([line isEqualToString:@"#!/bin/sh"] || [line isEqualToString:@"#! /bin/sh"]) return @"dash";
+    if ([line isEqualToString:@"#! lua"] || [line isEqualToString:@"#!/usr/bin/env lua"]) return @"lua";
+    if ([line isEqualToString:@"#!./perl"] || [line isEqualToString:@"#!perl"] ||
+        [line isEqualToString:@"#!/usr/local/bin/perl"] || [line isEqualToString:@"#!/usr/bin/perl"] ||
+        [line isEqualToString:@"#!/usr/bin/env perl"]) return @"perl";
+    if ([line isEqualToString:@"#!perl -w"] || [line isEqualToString:@"#!/usr/bin/perl -w"] ||
+        [line isEqualToString:@"#!/usr/bin/env perl -w"]) {
+        *option = "-w";
+        return @"perl";
+    }
+    if ([line isEqualToString:@"#!/usr/bin/python -O"]) {
+        *option = "-O";
+        return @"python3";
+    }
+    if ([line isEqualToString:@"#!python"] || [line isEqualToString:@"#!python3"] ||
+        [line isEqualToString:@"#!/usr/bin/env python"] || [line isEqualToString:@"#!/usr/bin/env python3"] ||
+        [line isEqualToString:@"#!/usr/bin/python3"] || [line isEqualToString:@"#!/usr/local/bin/python3"])
+        return @"python3";
+    if ([line hasPrefix:@"#!/"] && ([line hasSuffix:@"/Library/bin/python3.13"] ||
+                                   [line hasSuffix:@"/Library/bin/python3"])) {
+        // Only a single printable ASCII path can stand in for the bundled Python.
+        for (const char *p = header; p < end; p++)
+            if ((unsigned char)*p < 0x21 || (unsigned char)*p > 0x7e) return nil;
+        return @"python3";
+    }
+    return nil;
+}
+
+static NSString *stock_command(const char *path, NSString **script, const char **option) {
     if (!path || !*path) return nil;
     NSString *input = [NSString stringWithUTF8String:path];
     NSString *name = input.lastPathComponent;
     if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return nil;
     NSBundle *bundle = NSBundle.mainBundle;
+    NSString *app = stock_app_path();
     NSString *relative = [@"bin" stringByAppendingPathComponent:name];
     NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
-    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
-    }
+    NSString *bin = [app stringByAppendingPathComponent:relative];
+    NSString *library = [app stringByAppendingPathComponent:[@"Library" stringByAppendingPathComponent:relative]];
+    BOOL search = [input isEqualToString:name] ||
+        ([input isEqualToString:placeholder] && ![placeholder isEqualToString:bin]);
+    BOOL libraryBin = [input isEqualToString:library];
+    if (!search && !libraryBin && ![input isEqualToString:bin]) return nil;
     if (script && !name.pathExtension.length) {
-        // Only the enclosing app supplies the script. Neither APPDIR nor argv[0]
-        // can promote a non-executable user file to a shell command.
-        NSString *file = [stock_app_path() stringByAppendingPathComponent:relative];
-        struct stat st;
-        if (file && !lstat(file.fileSystemRepresentation, &st) && S_ISREG(st.st_mode) && st.st_size >= 10) {
-            int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-            if (fd >= 0) {
-                char header[11];
-                ssize_t n = read(fd, header, sizeof header);
-                close(fd);
-                if ((n >= 10 && !memcmp(header, "#!/bin/sh\n", 10)) ||
-                    (n == 11 && !memcmp(header, "#! /bin/sh\n", 11))) {
-                    *script = file;
-                    return @"dash";
-                }
-            }
+        // Workers advertise both directories in their own bin. Only the
+        // enclosing app supplies the script, independent of APPDIR and argv[0].
+        NSString *file = libraryBin ? library : bin;
+        NSString *interpreter = stock_interpreter(file, option);
+        if (!interpreter && search) {
+            file = library;
+            interpreter = stock_interpreter(file, option);
+        }
+        if (interpreter) {
+            *script = file;
+            return interpreter;
         }
     }
+    if (libraryBin) return nil;
     // The host ships the actual module (for example bin/cowsay), not
     // the empty placeholder generated for the extension.
     if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] &&
@@ -219,7 +261,7 @@ static NSString *stock_command(const char *path, NSString **script) {
 }
 
 NSString *ashell_stock_command_name(const char *path) {
-    return stock_command(path, NULL);
+    return stock_command(path, NULL, NULL);
 }
 
 static NSString *stock_wasm3_image(NSString *name) {
@@ -303,7 +345,8 @@ int ashell_stock_arguments(const char *path, const char *const *argv, NSString *
                            NSString **script, NSMutableData **storage) {
     *script = nil;
     *storage = nil;
-    *command = stock_command(path, script);
+    const char *option = NULL;
+    *command = stock_command(path, script, &option);
     if (!*command) return ENOENT;
     if (!argv || !argv[0]) return EINVAL;
     if (!*script && ![stock_wasm3_commands containsObject:*command]) return 0;
@@ -315,13 +358,14 @@ int ashell_stock_arguments(const char *path, const char *const *argv, NSString *
         if (count == INT_MAX - 1) return E2BIG;
         count++;
     }
-    size_t offset = *script ? 1 : 0;
+    size_t offset = *script ? (option ? 2 : 1) : 0;
     *storage = [NSMutableData dataWithLength:(count + offset + 1) * sizeof(char *)];
     if (!*storage) return ENOMEM;
     char **args = (*storage).mutableBytes;
     if (*script) {
-        args[0] = "sh";
-        args[1] = (char *)(*script).fileSystemRepresentation;
+        args[0] = [*command isEqualToString:@"dash"] ? "sh" : (char *)(*command).UTF8String;
+        if (option) args[1] = (char *)option;
+        args[offset] = (char *)(*script).fileSystemRepresentation;
     } else {
         args[0] = (char *)(*command).UTF8String;
     }
