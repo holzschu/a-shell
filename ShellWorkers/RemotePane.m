@@ -973,7 +973,7 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
             for (NSString *entry in entries) {
                 NSString *file = [bin stringByAppendingPathComponent:entry];
                 const char *option;
-                if (!script_interpreter(file, YES, &option)) continue;
+                if (!script_interpreter(file, YES, NO, &option)) continue;
                 NSURL *url = [NSURL fileURLWithPath:file isDirectory:NO];
                 NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil
                     relativeToURL:nil error:nil];

@@ -13,6 +13,9 @@
 #include <unistd.h>
 
 // Observe the vector at the ios_system boundary before the image is replaced.
+extern void ashell_register_stock_wasm3(void);
+int ios_executable(const char *command) { return 0; }
+void replaceCommand(NSString *name, NSString *function, bool all) {}
 static unsigned staged;
 const void *ios_getContext(void) { return "scene"; }
 
@@ -22,7 +25,8 @@ int ios_stage_command_exec(const char *command, char *const argv[], char *const 
     const char *option = getenv("OPTION");
     assert(!strcmp(command, getenv("INTERPRETER")));
     if (!strcmp(command, "collision")) {
-        assert(!strcmp(argv[0], "ignored"));
+        assert(!strcmp(argv[0], "collision"));
+        assert(!strcmp(argv[1], "two words") && !strcmp(argv[2], "") && !argv[3]);
         return 0;
     }
     assert(!strcmp(argv[0], !strcmp(command, "dash") ? "sh" : command));
@@ -102,6 +106,7 @@ int main(void) {
         NSString *other = [root stringByAppendingPathComponent:@"Library/bin/collision"];
         assert([[NSData dataWithBytes:"\0asm\1\0\0\0" length:8] writeToFile:image atomically:YES]);
         assert([@"#!perl\n" writeToFile:other atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        ashell_register_stock_wasm3();
         setenv("INTERPRETER", "collision", 1);
         check("collision", argv, 0);
         check(image.fileSystemRepresentation, argv, 0);
@@ -112,10 +117,13 @@ int main(void) {
 
         NSString *modulePath = [image stringByAppendingPathExtension:@"wasm3"];
         assert([[NSData dataWithBytes:"\0asm\1\0\0\0" length:8] writeToFile:modulePath atomically:YES]);
-        assert([@"#!python3\n" writeToFile:image atomically:YES encoding:NSUTF8StringEncoding error:nil]);
         setenv("INTERPRETER", "collision", 1);
-        check("collision", argv, 0);
-        check(image.fileSystemRepresentation, argv, 0);
+        for (NSString *line in @[@"#!python3", @"#!perl -w", @"#!/usr/bin/python -O",
+                                 @"#!/usr/bin/env awk", @"#!/usr/bin/env sh", @"#!/bin/dash"]) {
+            assert([[line stringByAppendingString:@"\n"] writeToFile:image atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+            check("collision", argv, 0);
+            check(image.fileSystemRepresentation, argv, 0);
+        }
 
         // Only write inside a disposable home supplied by the test runner.
         NSString *home = NSHomeDirectory();

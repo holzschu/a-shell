@@ -7,7 +7,7 @@
 
 // Shared by the resource build and native dispatch. Never evaluate shell
 // syntax or execute an absolute path supplied by a script.
-static NSString *script_interpreter(NSString *file, BOOL installed, const char **option) {
+static NSString *script_interpreter(NSString *file, BOOL installed, BOOL wrapperOnly, const char **option) {
     *option = NULL;
     if (!file) return nil;
     struct stat info;
@@ -28,6 +28,7 @@ static NSString *script_interpreter(NSString *file, BOOL installed, const char *
     for (const char *p = header; p < end; p++)
         if ((*p < 0x20 && *p != '\t') || *p > 0x7e) return nil;
     NSString *line = [[NSString alloc] initWithBytes:header + 2 length:end - header - 2 encoding:NSASCIIStringEncoding];
+    if (wrapperOnly && ![line isEqualToString:@"/bin/sh"] && ![line isEqualToString:@" /bin/sh"]) return nil;
     NSMutableArray<NSString *> *words = [NSMutableArray array];
     for (NSString *word in [line componentsSeparatedByCharactersInSet:NSCharacterSet.whitespaceCharacterSet])
         if (word.length) [words addObject:word];

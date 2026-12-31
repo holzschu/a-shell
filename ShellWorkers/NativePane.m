@@ -203,9 +203,9 @@ static NSString *wasm_image(NSString *bin, NSArray<NSString *> *candidates) {
     return nil;
 }
 
-static NSString *stock_interpreter(NSString *file, BOOL installed, NSArray<NSString *> **prefix) {
+static NSString *stock_interpreter(NSString *file, BOOL installed, BOOL wrapperOnly, NSArray<NSString *> **prefix) {
     const char *option;
-    NSString *name = script_interpreter(file, installed, &option);
+    NSString *name = script_interpreter(file, installed, wrapperOnly, &option);
     if (!name) return nil;
     static NSDictionary *catalog;
     static dispatch_once_t once;
@@ -267,7 +267,7 @@ static NSString *stock_command(const char *path, NSString **script, NSArray<NSSt
         NSString *dir = [home stringByAppendingPathComponent:@"Library/bin"];
 #endif
         if (![input isEqualToString:[dir stringByAppendingPathComponent:name]]) return nil;
-        NSString *interpreter = stock_interpreter(input, YES, prefix);
+        NSString *interpreter = stock_interpreter(input, YES, NO, prefix);
         if (interpreter) *script = input;
         return interpreter;
     }
@@ -275,14 +275,14 @@ static NSString *stock_command(const char *path, NSString **script, NSArray<NSSt
         // Workers advertise both directories in their own bin. Only the
         // enclosing app supplies the script, independent of APPDIR and argv[0].
         NSString *file = libraryBin ? library : bin;
-        NSString *interpreter = stock_interpreter(file, NO, prefix);
-        // Preserve the existing sh wrapper dispatch. Other scripts must
-        // not shadow a signed Wasm command registered under the same name.
-        if (!libraryBin && ![interpreter isEqualToString:@"dash"] && stock_wasm3_image(name))
-            return name;
+        // A signed Wasm command wins unless the file is a legacy sh wrapper.
+        // Select the command before committing any interpreter arguments.
+        BOOL hasImage = !libraryBin && stock_wasm3_image(name) != nil;
+        NSString *interpreter = stock_interpreter(file, NO, hasImage, prefix);
+        if (!interpreter && hasImage) return name;
         if (!interpreter && search) {
             file = library;
-            interpreter = stock_interpreter(file, NO, prefix);
+            interpreter = stock_interpreter(file, NO, NO, prefix);
         }
         if (interpreter) {
             *script = file;

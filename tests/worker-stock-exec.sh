@@ -49,6 +49,7 @@ printf '%s\n' 'printf "inner:<%s>\n" "$1"' > "$inner"
 test "$(wasmkit "$shell" "$outer" "$shell" "$inner" 'two words')" = 'inner:<two words>'
 
 # Use a stale app path like a pip entry point after an iOS update.
+mkdir -p "$HOME/Library/bin"
 installed=$(mktemp "$HOME/Library/bin/ashell-test.XXXXXX")
 trap 'rm -f "$installed" "$outer" "$inner"' EXIT
 printf '%s\n' '#!/private/var/containers/Bundle/Application/OLD/App.app/Library/bin/python3' \
