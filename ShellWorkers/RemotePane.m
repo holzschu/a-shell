@@ -2,6 +2,7 @@
 #import <ios_system/ios_system.h>
 #import "HostPane.h"
 #include "NativePane.h"
+#include "ScriptInterpreter.h"
 #include "WorkerLog.h"
 #include <errno.h>
 #include <dlfcn.h>
@@ -964,6 +965,21 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         // ~cloud/file arrives as a path outside HOME and cwd. Grant the host's
         // bookmarked folders as well; skip any that cannot be bookmarked now.
         NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+        // An indexed child can exec a script after fork. Grant just the
+        // executable scripts, never Library or a guest-supplied HOME.
+        if (indexed) {
+            NSString *bin = installed_script_bin(NSHomeDirectory());
+            NSArray *entries = bin ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:nil] : nil;
+            for (NSString *entry in entries) {
+                NSString *file = [bin stringByAppendingPathComponent:entry];
+                const char *option;
+                if (!script_interpreter(file, YES, &option)) continue;
+                NSURL *url = [NSURL fileURLWithPath:file isDirectory:NO];
+                NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil
+                    relativeToURL:nil error:nil];
+                if (bookmark) [bookmarks addObject:bookmark];
+            }
+        }
         NSDictionary *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"bookmarkNames"];
         for (id value in [NSSet setWithArray:names.allValues ?: @[]]) {
             if (![value isKindOfClass:NSString.class]) continue;

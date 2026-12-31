@@ -3,6 +3,8 @@
 // clang -fobjc-arc -DASHELL_HOST_PANE -I"$headers" -framework Foundation \
 //   -Wl,-dead_strip -Wl,-undefined,dynamic_lookup -Wl,-exported_symbol,_ios_stage_command_exec \
 //   ShellWorkers/NativePane.m tests/worker-stock-arguments.m -o "$fixture.app/check"
+// cp Resources/commandDictionary.plist Resources/texCommandsDictionary.plist "$fixture.app/"
+// CFFIXED_USER_HOME="$fixture.app/Home" "$fixture.app/check"
 #import <Foundation/Foundation.h>
 #include "../ShellWorkers/NativePane.h"
 #include <assert.h>
@@ -19,8 +21,15 @@ int ios_stage_command_exec(const char *command, char *const argv[], char *const 
     staged++;
     const char *option = getenv("OPTION");
     assert(!strcmp(command, getenv("INTERPRETER")));
-    assert(!strcmp(argv[0], command));
+    assert(!strcmp(argv[0], !strcmp(command, "dash") ? "sh" : command));
     int index = 1;
+    if (!strcmp(command, "dash")) {
+        assert(!strcmp(argv[index++], "-c"));
+        assert(!strcmp(argv[index++], "exec \"$@\""));
+        assert(!strcmp(argv[index++], "sh"));
+        assert(!strcmp(argv[index++], "texlua"));
+    }
+    if (getenv("TEST_SCRIPT_MODULE")) assert(!strcmp(argv[index++], getenv("TEST_SCRIPT_MODULE")));
     if (option) assert(!strcmp(argv[index++], option));
     assert(!strcmp(argv[index++], getenv("SCRIPT")));
     assert(!strcmp(argv[index++], "two words") && !strcmp(argv[index++], "") && !argv[index]);
@@ -53,6 +62,7 @@ int main(void) {
             {@"Library/bin/root-python", @"#!/Library/bin/python3\n", "python3", NULL},
             {@"Library/bin/root-python-versioned", @"#!/Library/bin/python3.13\n", "python3", NULL},
             {@"bin/lua-script", @"#! lua\n", "lua", NULL},
+            {@"bin/awk-runner", @"#!/usr/bin/env awk\n", "awk", NULL},
             {@"bin/jsi", @"#!python\n", "python3", NULL},
             {@"bin/long-valid", valid, "python3", NULL},
             {@"bin/truncated", truncated, NULL, NULL},
@@ -83,5 +93,47 @@ int main(void) {
             assert(!symlink("warnings", link.fileSystemRepresentation));
         check(link.fileSystemRepresentation, argv, ENOENT);
         check("/tmp/bin/warnings", argv, ENOENT);
+
+        // Only write inside a disposable home supplied by the test runner.
+        NSString *home = NSHomeDirectory();
+        assert([home isEqualToString:[root stringByAppendingPathComponent:@"Home"]]);
+        NSString *bin = [home stringByAppendingPathComponent:@"Library/bin"];
+        assert([NSFileManager.defaultManager createDirectoryAtPath:bin withIntermediateDirectories:YES attributes:nil error:nil]);
+        NSString *user = [bin stringByAppendingPathComponent:@"my.tool"];
+        assert([@"#!/private/var/containers/Bundle/Application/OLD/App.app/Library/bin/python3\n"
+            writeToFile:user atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        unsetenv("OPTION");
+        setenv("SCRIPT", user.fileSystemRepresentation, 1);
+        setenv("INTERPRETER", "python3", 1);
+        assert(!chmod(user.fileSystemRepresentation, 0644));
+        check(user.fileSystemRepresentation, argv, ENOENT);
+        assert(!chmod(user.fileSystemRepresentation, 0755));
+        check(user.fileSystemRepresentation, argv, 0);
+        NSString *alias = [bin stringByAppendingPathComponent:@"linked"];
+        if (![NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:alias error:nil])
+            assert(!symlink("my.tool", alias.fileSystemRepresentation));
+        check(alias.fileSystemRepresentation, argv, ENOENT);
+        check("/tmp/Library/bin/my.tool", argv, ENOENT);
+
+        assert([@"#!/usr/bin/env texlua\n" writeToFile:user atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        assert(!chmod(user.fileSystemRepresentation, 0755));
+        setenv("INTERPRETER", "dash", 1);
+        check(user.fileSystemRepresentation, argv, [NSBundle.mainBundle pathForResource:@"texCommandsDictionary" ofType:@"plist"] ? 0 : ENOENT);
+
+        NSString *modules = [home stringByAppendingPathComponent:@"Documents/bin"];
+        assert([NSFileManager.defaultManager createDirectoryAtPath:modules withIntermediateDirectories:YES attributes:nil error:nil]);
+        for (NSString *header in @[@"#!/usr/bin/env bash\n", @"#!/bin/bash\n", @"#!/usr/bin/env samplelang\n"]) {
+            NSString *module = [modules stringByAppendingPathComponent:
+                [header containsString:@"samplelang"] ? @"samplelang.wasm" : @"bash.wasm3"];
+            assert([header writeToFile:user atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+            assert(!chmod(user.fileSystemRepresentation, 0755));
+            assert([@"invalid" writeToFile:module atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+            check(user.fileSystemRepresentation, argv, ENOENT);
+            assert([[NSData dataWithBytes:"\0asm\1\0\0\0" length:8] writeToFile:module atomically:YES]);
+            setenv("INTERPRETER", "wasmkit", 1);
+            setenv("TEST_SCRIPT_MODULE", module.fileSystemRepresentation, 1);
+            check(user.fileSystemRepresentation, argv, 0);
+            unsetenv("TEST_SCRIPT_MODULE");
+        }
     }
 }

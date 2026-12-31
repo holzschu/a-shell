@@ -47,3 +47,18 @@ trap 'rm -f "$outer" "$inner"' EXIT
 printf '%s\n' 'exec "$@"' > "$outer"
 printf '%s\n' 'printf "inner:<%s>\n" "$1"' > "$inner"
 test "$(wasmkit "$shell" "$outer" "$shell" "$inner" 'two words')" = 'inner:<two words>'
+
+# Use a stale app path like a pip entry point after an iOS update.
+installed=$(mktemp "$HOME/Library/bin/ashell-test.XXXXXX")
+trap 'rm -f "$installed" "$outer" "$inner"' EXIT
+printf '%s\n' '#!/private/var/containers/Bundle/Application/OLD/App.app/Library/bin/python3' \
+    'import sys' 'print("installed:<%s>, count=%d" % (sys.argv[1], len(sys.argv)-1))' > "$installed"
+chmod 755 "$installed"
+for command in 'exec "$1" "two words" ""' '"$1" "two words" ""; exit $?'; do
+    test "$(wasmkit "$shell" -c "$command" sh "$installed")" = 'installed:<two words>, count=2'
+done
+chmod 644 "$installed"
+if wasmkit "$shell" -c 'exec "$1" "two words" ""' sh "$installed"; then
+    echo "Executed a script without permission" >&2
+    exit 1
+fi

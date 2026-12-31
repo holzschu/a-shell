@@ -17,10 +17,13 @@ done
 # The extension forwards an open file to its owning terminal for Quick Look.
 touch "$resources/bin/view"
 chmod 755 "$resources/bin/view"
-# The dispatcher requires a newline within the first 1024 bytes.
-LC_ALL=C
-# Advertise the scripts the native dispatcher can run from the signed app.
-for image in "${source_dictionary%/*}"/{bin,Library/bin}/*; do
+# Xcode sets SDKROOT to the app SDK. Build the catalog reader for the Mac.
+reader="$DERIVED_FILE_DIR/script-catalog"
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+xcrun --sdk macosx clang -isysroot "$sdk" -target "$(uname -m)-apple-macos11" -fobjc-arc \
+    -framework Foundation "$SRCROOT/ShellWorkers/ScriptCatalog.m" -o "$reader"
+"$reader" "$source_dictionary" "$resources/bin"
+for image in "${source_dictionary%/*}"/bin/*; do
     [[ -f "$image" && -s "$image" && ! -L "$image" ]] || continue
     command=${image##*/}
     case $command in
@@ -28,26 +31,7 @@ for image in "${source_dictionary%/*}"/{bin,Library/bin}/*; do
         *.*) continue ;;
         *) name=$command ;;
     esac
-    case $(od -An -N8 -tx1 "$image" | tr -d '[:space:]') in
-        0061736d01000000) [[ $image != */Library/bin/* ]] || continue ;;
-        2321*)
-            [[ $name == "$command" ]] || continue
-            IFS= read -r -n 1024 line < "$image" || continue
-            [[ ${#line} -lt 1024 ]] || continue
-            # Bash can silently drop NUL bytes. Compare with the raw line including its newline.
-            [[ $(head -c 1024 "$image" | head -n 1 | wc -c) -eq $(("${#line}" + 1)) ]] || continue
-            case $line in
-                '#!/bin/sh'|'#! /bin/sh') ;;
-                '#! lua'|'#!/usr/bin/env lua') [[ -f "$resources/bin/lua" ]] || continue ;;
-                '#!./perl'|'#!perl'|'#!/usr/local/bin/perl'|'#!/usr/bin/perl'|'#!/usr/bin/env perl'|\
-                '#!perl -w'|'#!/usr/bin/perl -w'|'#!/usr/bin/env perl -w') [[ -f "$resources/bin/perl" ]] || continue ;;
-                '#!python'|'#!python3'|'#!/usr/bin/env python'|'#!/usr/bin/env python3'|'#!/usr/bin/python -O'|\
-                '#!/usr/bin/python3'|'#!/usr/local/bin/python3'|'#!/Library/bin/python3'|'#!/Library/bin/python3.13') ;;
-                '#!/'*/Library/bin/python3.13|'#!/'*/Library/bin/python3) [[ $line != *[![:graph:]]* ]] || continue ;;
-                *) continue ;;
-            esac ;;
-        *) continue ;;
-    esac
+    [[ $(od -An -N8 -tx1 "$image" | tr -d '[:space:]') == 0061736d01000000 ]] || continue
     # A .wasm3 placeholder would be opened as an empty module by ios_system.
     touch "$resources/bin/$name"
     chmod 755 "$resources/bin/$name"

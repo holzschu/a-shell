@@ -60,6 +60,7 @@ printf '#!/old\302\240path/Library/bin/python3\n' > "$fixture/bin/nbsp-path"
 printf '#!/old\303\251/Library/bin/python3.13\n' > "$fixture/bin/non-ascii"
 printf '#!/old\000path/Library/bin/python3\n' > "$fixture/bin/nul-path"
 printf '#!py\000thon\n' > "$fixture/bin/nul-short"
+printf '%s\n' '#!/usr/bin/env awk' > "$fixture/bin/awk-runner"
 suffix=/Library/bin/python3
 printf '#!/%0*d%s\n' "$((1023 - 3 - ${#suffix}))" 0 "$suffix" > "$fixture/bin/long-valid"
 printf '#!/%0*d%s -I\n' "$((1024 - 3 - ${#suffix}))" 0 "$suffix" > "$fixture/bin/truncated"
@@ -67,14 +68,14 @@ printf '%s\n' 'data' > "$fixture/Library/bin/data"
 ln -s tool "$fixture/Library/bin/linked-script"
 chmod 644 "$fixture/Library/bin/"* "$fixture/bin/"*
 mkdir -p "$TARGET_BUILD_DIR/ShellWorkers"
-cp "$SRCROOT/ShellWorkers/Worker.swift" "$TARGET_BUILD_DIR/ShellWorkers/"
+cp "$SRCROOT/ShellWorkers/"{Worker.swift,ScriptCatalog.m,ScriptInterpreter.h} "$TARGET_BUILD_DIR/ShellWorkers/"
 build_phase="$SRCROOT/ShellWorkers/resources.sh"
 export SRCROOT="$TARGET_BUILD_DIR"
 export ASHELL_WORKER_COMMAND_CATALOG=fixture/commandDictionary.plist
 export UNLOCALIZED_RESOURCES_FOLDER_PATH=worker
 bash "$build_phase"
 bin="$TARGET_BUILD_DIR/worker/bin"
-for command in tool entry relative-perl short-perl warnings env-warnings short-python optimized stale long-valid \
+for command in awk-runner tool entry relative-perl short-perl warnings env-warnings short-python optimized stale long-valid \
     root-python root-python-versioned; do
     test -x "$bin/$command" && test ! -s "$bin/$command" || {
         echo "Missing script placeholder: $command" >&2
