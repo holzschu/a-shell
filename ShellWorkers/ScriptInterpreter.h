@@ -7,13 +7,13 @@
 
 // Shared by the resource build and native dispatch. Never evaluate shell
 // syntax or execute an absolute path supplied by a script.
-static NSString *script_interpreter(NSString *file, BOOL installed, BOOL wrapperOnly, const char **option) {
+static NSString *script_interpreter(NSString *file, BOOL installed, BOOL wrapperOnly, int pinned, const char **option) {
     *option = NULL;
     if (!file) return nil;
     struct stat info;
     if (lstat(file.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode)) return nil;
     if (installed && access(file.fileSystemRepresentation, X_OK)) return nil;
-    int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+    int fd = pinned >= 0 ? pinned : open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
     if (fd < 0) return nil;
     struct stat st;
     char header[1024];
@@ -21,7 +21,7 @@ static NSString *script_interpreter(NSString *file, BOOL installed, BOOL wrapper
     if (!fstat(fd, &st) && S_ISREG(st.st_mode) && st.st_dev == info.st_dev && st.st_ino == info.st_ino &&
         (!installed || (st.st_uid == getuid() && (st.st_mode & S_IXUSR))))
         n = read(fd, header, sizeof header);
-    close(fd);
+    if (pinned < 0) close(fd);
     if (n < 3 || memcmp(header, "#!", 2)) return nil;
     const char *end = memchr(header, '\n', n);
     if (!end) return nil;
@@ -73,4 +73,20 @@ static NSString *installed_script_bin(NSString *home) {
         if (lstat(dir.fileSystemRepresentation, &st) || !S_ISDIR(st.st_mode)) return nil;
     }
     return dir;
+}
+
+// Return a bookmark only for the executable that was inspected.
+static inline NSData *script_bookmark(NSString *file, int descriptor) {
+    NSURL *url = [NSURL fileURLWithPath:file isDirectory:NO];
+    NSData *data = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil relativeToURL:nil error:nil];
+    if (!data) return nil;
+    BOOL stale = NO;
+    NSURL *target = [NSURL URLByResolvingBookmarkData:data options:NSURLBookmarkResolutionWithoutUI |
+        NSURLBookmarkResolutionWithoutImplicitStartAccessing relativeToURL:nil bookmarkDataIsStale:&stale error:nil];
+    if (stale || ![target.path isEqualToString:file]) return nil;
+    struct stat original, current;
+    if (fstat(descriptor, &original) || lstat(target.fileSystemRepresentation, &current) ||
+        !S_ISREG(current.st_mode) || current.st_dev != original.st_dev || current.st_ino != original.st_ino ||
+        current.st_uid != getuid() || !(current.st_mode & S_IXUSR)) return nil;
+    return data;
 }

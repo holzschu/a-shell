@@ -7,6 +7,7 @@
 // CFFIXED_USER_HOME="$fixture.app/Home" "$fixture.app/check"
 #import <Foundation/Foundation.h>
 #include "../ShellWorkers/NativePane.h"
+#include "../ShellWorkers/ScriptInterpreter.h"
 #include <assert.h>
 #include <errno.h>
 #include <sys/stat.h>
@@ -31,7 +32,7 @@ int ios_stage_command_exec(const char *command, char *const argv[], char *const 
     }
     assert(!strcmp(argv[0], !strcmp(command, "dash") ? "sh" : command));
     int index = 1;
-    if (!strcmp(command, "dash")) {
+    if (!strcmp(command, "dash") && !strcmp(argv[index], "-c")) {
         assert(!strcmp(argv[index++], "-c"));
         assert(!strcmp(argv[index++], "exec \"$@\""));
         assert(!strcmp(argv[index++], "sh"));
@@ -125,6 +126,14 @@ int main(void) {
             check(image.fileSystemRepresentation, argv, 0);
         }
 
+        setenv("INTERPRETER", "dash", 1);
+        setenv("SCRIPT", image.fileSystemRepresentation, 1);
+        for (NSString *line in @[@"#!/bin/sh\n", @"#! /bin/sh\n"]) {
+            assert([line writeToFile:image atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+            check("collision", argv, 0);
+            check(image.fileSystemRepresentation, argv, 0);
+        }
+
         // Only write inside a disposable home supplied by the test runner.
         NSString *home = NSHomeDirectory();
         assert([home isEqualToString:[root stringByAppendingPathComponent:@"Home"]]);
@@ -140,6 +149,13 @@ int main(void) {
         check(user.fileSystemRepresentation, argv, ENOENT);
         assert(!chmod(user.fileSystemRepresentation, 0755));
         check(user.fileSystemRepresentation, argv, 0);
+        int original = open(user.fileSystemRepresentation, O_RDONLY);
+        assert(original >= 0);
+        assert(script_bookmark(user, original));
+        assert([@"#!perl\n" writeToFile:user atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        assert(!chmod(user.fileSystemRepresentation, 0755));
+        assert(!script_bookmark(user, original));
+        close(original);
         NSString *alias = [bin stringByAppendingPathComponent:@"linked"];
         if (![NSFileManager.defaultManager destinationOfSymbolicLinkAtPath:alias error:nil])
             assert(!symlink("my.tool", alias.fileSystemRepresentation));

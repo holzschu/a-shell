@@ -20,7 +20,7 @@ chmod 755 "$resources/bin/view"
 # Xcode sets SDKROOT to the app SDK. Build the catalog reader for the Mac.
 reader="$DERIVED_FILE_DIR/script-catalog"
 sdk=$(xcrun --sdk macosx --show-sdk-path)
-xcrun --sdk macosx clang -isysroot "$sdk" -target "$(uname -m)-apple-macos11" -fobjc-arc \
+xcrun --sdk macosx clang -isysroot "$sdk" -target "$(uname -m)-apple-macos11.2" -fobjc-arc \
     -framework Foundation "$SRCROOT/ShellWorkers/ScriptCatalog.m" -o "$reader"
 "$reader" "$source_dictionary" "$resources/bin"
 for image in "${source_dictionary%/*}"/bin/*; do

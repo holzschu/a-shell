@@ -16,7 +16,7 @@ int main(int argc, char **argv) {
             for (NSString *entry in entries) {
                 if ([entry containsString:@"."]) continue;
                 const char *option;
-                NSString *name = script_interpreter([dir stringByAppendingPathComponent:entry], NO, NO, &option);
+                NSString *name = script_interpreter([dir stringByAppendingPathComponent:entry], NO, NO, -1, &option);
                 if (!name || !catalog[name]) continue;
                 NSString *path = [@(argv[2]) stringByAppendingPathComponent:entry];
                 if (![files createFileAtPath:path contents:nil attributes:@{NSFilePosixPermissions: @0755}]) return 1;

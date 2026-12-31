@@ -970,14 +970,21 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         if (indexed) {
             NSString *bin = installed_script_bin(NSHomeDirectory());
             NSArray *entries = bin ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:nil] : nil;
-            for (NSString *entry in entries) {
-                NSString *file = [bin stringByAppendingPathComponent:entry];
-                const char *option;
-                if (!script_interpreter(file, YES, NO, &option)) continue;
-                NSURL *url = [NSURL fileURLWithPath:file isDirectory:NO];
-                NSData *bookmark = [url bookmarkDataWithOptions:0 includingResourceValuesForKeys:nil
-                    relativeToURL:nil error:nil];
-                if (bookmark) [bookmarks addObject:bookmark];
+            // Anchor the lookup in the app home. Neither Library nor bin
+            // may turn into a symlink between enumeration and validation.
+            int homeFD = bin ? open(NSHomeDirectory().fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+            if (homeFD >= 0) {
+                for (NSString *entry in entries) {
+                    NSString *file = [bin stringByAppendingPathComponent:entry];
+                    NSString *relative = [@"Library/bin" stringByAppendingPathComponent:entry];
+                    int fd = openat(homeFD, relative.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+                    if (fd < 0) continue;
+                    const char *option;
+                    NSData *bookmark = script_interpreter(file, YES, NO, fd, &option) ? script_bookmark(file, fd) : nil;
+                    close(fd);
+                    if (bookmark) [bookmarks addObject:bookmark];
+                }
+                close(homeFD);
             }
         }
         NSDictionary *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"bookmarkNames"];

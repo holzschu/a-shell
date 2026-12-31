@@ -205,7 +205,7 @@ static NSString *wasm_image(NSString *bin, NSArray<NSString *> *candidates) {
 
 static NSString *stock_interpreter(NSString *file, BOOL installed, BOOL wrapperOnly, NSArray<NSString *> **prefix) {
     const char *option;
-    NSString *name = script_interpreter(file, installed, wrapperOnly, &option);
+    NSString *name = script_interpreter(file, installed, wrapperOnly, -1, &option);
     if (!name) return nil;
     static NSDictionary *catalog;
     static dispatch_once_t once;
