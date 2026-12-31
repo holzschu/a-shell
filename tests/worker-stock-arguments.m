@@ -110,6 +110,13 @@ int main(void) {
         unsetenv("OPTION");
         check(other.fileSystemRepresentation, argv, 0);
 
+        NSString *modulePath = [image stringByAppendingPathExtension:@"wasm3"];
+        assert([[NSData dataWithBytes:"\0asm\1\0\0\0" length:8] writeToFile:modulePath atomically:YES]);
+        assert([@"#!python3\n" writeToFile:image atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        setenv("INTERPRETER", "collision", 1);
+        check("collision", argv, 0);
+        check(image.fileSystemRepresentation, argv, 0);
+
         // Only write inside a disposable home supplied by the test runner.
         NSString *home = NSHomeDirectory();
         assert([home isEqualToString:[root stringByAppendingPathComponent:@"Home"]]);

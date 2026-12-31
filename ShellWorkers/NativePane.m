@@ -276,7 +276,11 @@ static NSString *stock_command(const char *path, NSString **script, NSArray<NSSt
         // enclosing app supplies the script, independent of APPDIR and argv[0].
         NSString *file = libraryBin ? library : bin;
         NSString *interpreter = stock_interpreter(file, NO, prefix);
-        if (!interpreter && search && !stock_wasm3_image(name)) {
+        // Preserve the existing sh wrapper dispatch. Other scripts must
+        // not shadow a signed Wasm command registered under the same name.
+        if (!libraryBin && ![interpreter isEqualToString:@"dash"] && stock_wasm3_image(name))
+            return name;
+        if (!interpreter && search) {
             file = library;
             interpreter = stock_interpreter(file, NO, prefix);
         }

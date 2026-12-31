@@ -58,7 +58,8 @@ for command in 'exec "$1" "two words" ""' '"$1" "two words" ""; exit $?'; do
     test "$(wasmkit "$shell" -c "$command" sh "$installed")" = 'installed:<two words>, count=2'
 done
 chmod 644 "$installed"
-if wasmkit "$shell" -c 'exec "$1" "two words" ""' sh "$installed"; then
-    echo "Executed a script without permission" >&2
-    exit 1
-fi
+for command in 'exec "$1" "two words" ""' '"$1" "two words" ""; exit $?'; do
+    status=0
+    wasmkit "$shell" -c "$command" sh "$installed" || status=$?
+    test "$status" = 126 || { echo "Expected permission failure (126), got $status" >&2; exit 1; }
+done
