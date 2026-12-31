@@ -276,7 +276,7 @@ static NSString *stock_command(const char *path, NSString **script, NSArray<NSSt
         // enclosing app supplies the script, independent of APPDIR and argv[0].
         NSString *file = libraryBin ? library : bin;
         NSString *interpreter = stock_interpreter(file, NO, prefix);
-        if (!interpreter && search) {
+        if (!interpreter && search && !stock_wasm3_image(name)) {
             file = library;
             interpreter = stock_interpreter(file, NO, prefix);
         }

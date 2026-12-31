@@ -52,7 +52,9 @@ static NSString *script_interpreter(NSString *file, BOOL installed, const char *
         "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_+.-") != strlen(key)) return nil;
     if ([name isEqualToString:@"sh"]) name = @"dash";
     if ([name isEqualToString:@"python"]) name = @"python3";
+    if ([name isEqualToString:@"awk"]) *option = "-f";
     if (words.count == 2) {
+        if (*option) return [words.lastObject isEqualToString:@"-f"] ? name : nil;
         if ([name isEqualToString:@"perl"] && [words.lastObject isEqualToString:@"-w"]) *option = "-w";
         else if ([name isEqualToString:@"python3"] && [words.lastObject isEqualToString:@"-O"]) *option = "-O";
         else return nil;

@@ -21,6 +21,10 @@ int ios_stage_command_exec(const char *command, char *const argv[], char *const 
     staged++;
     const char *option = getenv("OPTION");
     assert(!strcmp(command, getenv("INTERPRETER")));
+    if (!strcmp(command, "collision")) {
+        assert(!strcmp(argv[0], "ignored"));
+        return 0;
+    }
     assert(!strcmp(argv[0], !strcmp(command, "dash") ? "sh" : command));
     int index = 1;
     if (!strcmp(command, "dash")) {
@@ -62,7 +66,7 @@ int main(void) {
             {@"Library/bin/root-python", @"#!/Library/bin/python3\n", "python3", NULL},
             {@"Library/bin/root-python-versioned", @"#!/Library/bin/python3.13\n", "python3", NULL},
             {@"bin/lua-script", @"#! lua\n", "lua", NULL},
-            {@"bin/awk-runner", @"#!/usr/bin/env awk\n", "awk", NULL},
+            {@"bin/awk-runner", @"#!/usr/bin/env awk\n", "awk", "-f"},
             {@"bin/jsi", @"#!python\n", "python3", NULL},
             {@"bin/long-valid", valid, "python3", NULL},
             {@"bin/truncated", truncated, NULL, NULL},
@@ -93,6 +97,18 @@ int main(void) {
             assert(!symlink("warnings", link.fileSystemRepresentation));
         check(link.fileSystemRepresentation, argv, ENOENT);
         check("/tmp/bin/warnings", argv, ENOENT);
+
+        NSString *image = [root stringByAppendingPathComponent:@"bin/collision"];
+        NSString *other = [root stringByAppendingPathComponent:@"Library/bin/collision"];
+        assert([[NSData dataWithBytes:"\0asm\1\0\0\0" length:8] writeToFile:image atomically:YES]);
+        assert([@"#!perl\n" writeToFile:other atomically:YES encoding:NSUTF8StringEncoding error:nil]);
+        setenv("INTERPRETER", "collision", 1);
+        check("collision", argv, 0);
+        check(image.fileSystemRepresentation, argv, 0);
+        setenv("INTERPRETER", "perl", 1);
+        setenv("SCRIPT", other.fileSystemRepresentation, 1);
+        unsetenv("OPTION");
+        check(other.fileSystemRepresentation, argv, 0);
 
         // Only write inside a disposable home supplied by the test runner.
         NSString *home = NSHomeDirectory();
