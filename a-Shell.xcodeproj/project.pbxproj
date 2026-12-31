@@ -5881,6 +5881,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -5900,6 +5902,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -5919,6 +5923,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -5938,6 +5944,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -5957,6 +5965,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -5976,6 +5986,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -5995,6 +6007,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6014,6 +6028,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6033,6 +6049,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6052,6 +6070,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6071,6 +6091,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6090,6 +6112,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6109,6 +6133,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6128,6 +6154,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6147,6 +6175,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6166,6 +6196,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6185,6 +6217,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6204,6 +6238,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6223,6 +6259,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";
@@ -6242,6 +6280,8 @@
 			inputPaths = (
 				"$(SRCROOT)/$(ASHELL_WORKER_COMMAND_CATALOG)",
 				"$(SRCROOT)/ShellWorkers/resources.sh",
+				"$(SRCROOT)/ShellWorkers/ScriptCatalog.m",
+				"$(SRCROOT)/ShellWorkers/ScriptInterpreter.h",
 				"$(SRCROOT)/ShellWorkers/Worker.swift",
 			);
 			name = "Prepare worker assets";

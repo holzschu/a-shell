@@ -2,6 +2,7 @@
 #import <ios_system/ios_system.h>
 #import "HostPane.h"
 #include "NativePane.h"
+#include "ScriptInterpreter.h"
 #include "WorkerLog.h"
 #include <errno.h>
 #include <dlfcn.h>
@@ -964,6 +965,28 @@ static int remote_pane_start(const char *command, const char *cwd, unsigned cols
         // ~cloud/file arrives as a path outside HOME and cwd. Grant the host's
         // bookmarked folders as well; skip any that cannot be bookmarked now.
         NSMutableArray<NSData *> *bookmarks = [NSMutableArray array];
+        // An indexed child can exec a script after fork. Grant just the
+        // executable scripts, never Library or a guest-supplied HOME.
+        if (indexed) {
+            NSString *bin = installed_script_bin(NSHomeDirectory());
+            NSArray *entries = bin ? [NSFileManager.defaultManager contentsOfDirectoryAtPath:bin error:nil] : nil;
+            // Anchor the lookup in the app home. Neither Library nor bin
+            // may turn into a symlink between enumeration and validation.
+            int homeFD = bin ? open(NSHomeDirectory().fileSystemRepresentation, O_RDONLY | O_DIRECTORY | O_CLOEXEC) : -1;
+            if (homeFD >= 0) {
+                for (NSString *entry in entries) {
+                    NSString *file = [bin stringByAppendingPathComponent:entry];
+                    NSString *relative = [@"Library/bin" stringByAppendingPathComponent:entry];
+                    int fd = openat(homeFD, relative.fileSystemRepresentation, O_RDONLY | O_NOFOLLOW_ANY | O_NONBLOCK | O_CLOEXEC);
+                    if (fd < 0) continue;
+                    const char *option;
+                    NSData *bookmark = script_interpreter(file, YES, NO, fd, &option) ? script_bookmark(file, fd) : nil;
+                    close(fd);
+                    if (bookmark) [bookmarks addObject:bookmark];
+                }
+                close(homeFD);
+            }
+        }
         NSDictionary *names = [NSUserDefaults.standardUserDefaults dictionaryForKey:@"bookmarkNames"];
         for (id value in [NSSet setWithArray:names.allValues ?: @[]]) {
             if (![value isKindOfClass:NSString.class]) continue;

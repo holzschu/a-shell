@@ -17,8 +17,12 @@ done
 # The extension forwards an open file to its owning terminal for Quick Look.
 touch "$resources/bin/view"
 chmod 755 "$resources/bin/view"
-# Scripts in the signed app have no execute bit. Advertise only plain sh
-# scripts that the native dispatcher can pass to Dash without parsing options.
+# Xcode sets SDKROOT to the app SDK. Build the catalog reader for the Mac.
+reader="$DERIVED_FILE_DIR/script-catalog"
+sdk=$(xcrun --sdk macosx --show-sdk-path)
+xcrun --sdk macosx clang -isysroot "$sdk" -target "$(uname -m)-apple-macos11.2" -fobjc-arc \
+    -framework Foundation "$SRCROOT/ShellWorkers/ScriptCatalog.m" -o "$reader"
+"$reader" "$source_dictionary" "$resources/bin"
 for image in "${source_dictionary%/*}"/bin/*; do
     [[ -f "$image" && -s "$image" && ! -L "$image" ]] || continue
     command=${image##*/}
@@ -27,11 +31,7 @@ for image in "${source_dictionary%/*}"/bin/*; do
         *.*) continue ;;
         *) name=$command ;;
     esac
-    case $(od -An -N11 -tx1 "$image" | tr -d '[:space:]') in
-        0061736d01000000*) ;;
-        23212f62696e2f73680a*|2321202f62696e2f73680a) [[ $name == "$command" ]] || continue ;;
-        *) continue ;;
-    esac
+    [[ $(od -An -N8 -tx1 "$image" | tr -d '[:space:]') == 0061736d01000000 ]] || continue
     # A .wasm3 placeholder would be opened as an empty module by ios_system.
     touch "$resources/bin/$name"
     chmod 755 "$resources/bin/$name"

@@ -174,36 +174,122 @@ static NSString *stock_app_path(void) {
 
 static NSString *stock_wasm3_image(NSString *name);
 
-static NSString *stock_command(const char *path, NSString **script) {
+#include "ScriptInterpreter.h"
+
+static NSString *script_home(void) {
+#ifdef ASHELL_HOST_PANE
+    return NSHomeDirectory();
+#else
+    // Worker.m constructs this from the Documents bookmark, stripping guest HOME.
+    pane_job *job = registered_indexed_pane();
+    for (char **entry = job ? job->env : NULL; entry && *entry; entry++)
+        if (!strncmp(*entry, "HOME=", 5)) return @(*entry + 5);
+    return nil;
+#endif
+}
+
+static NSString *wasm_image(NSString *bin, NSArray<NSString *> *candidates) {
+    for (NSString *entry in candidates) {
+        NSString *image = [bin stringByAppendingPathComponent:entry];
+        struct stat info;
+        if (lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size < 8) continue;
+        int fd = open(image.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK);
+        if (fd < 0) continue;
+        unsigned char header[8];
+        ssize_t count = read(fd, header, sizeof header);
+        close(fd);
+        if (count == sizeof header && !memcmp(header, "\0asm\1\0\0\0", sizeof header)) return image;
+    }
+    return nil;
+}
+
+static NSString *stock_interpreter(NSString *file, BOOL installed, BOOL wrapperOnly, NSArray<NSString *> **prefix) {
+    const char *option;
+    NSString *name = script_interpreter(file, installed, wrapperOnly, -1, &option);
+    if (!name) return nil;
+    static NSDictionary *catalog;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        catalog = [NSDictionary dictionaryWithContentsOfFile:
+            [NSBundle.mainBundle pathForResource:@"commandDictionary" ofType:@"plist"]];
+    });
+    if (catalog[name]) {
+        if (option) *prefix = @[@(option)];
+        return name;
+    }
+    if (!installed || option) return nil;
+    // Full registers optional tools (e.g. texlua) on the host. Pass the
+    // interpreter as data to Dash's normal lookup, never as shell source.
+    if (catalog[@"dash"] && ![name isEqualToString:file.lastPathComponent]) {
+        for (NSString *plist in @[@"texCommandsDictionary.plist", @"luatexCommandsDictionary.plist", @"llvmDictionary.plist"]) {
+            NSString *path = [stock_app_path() stringByAppendingPathComponent:plist];
+            if ([NSDictionary dictionaryWithContentsOfFile:path][name]) {
+                *prefix = @[@"-c", @"exec \"$@\"", @"sh", name];
+                return @"dash";
+            }
+        }
+    }
+    // Launch a pkg interpreter directly without recursing into its wrapper.
+    NSString *bin = [script_home() stringByAppendingPathComponent:@"Documents/bin"];
+    if (!bin || !catalog[@"wasmkit"]) return nil;
+    NSString *module = wasm_image(bin, @[[name stringByAppendingPathExtension:@"wasm3"],
+                                         [name stringByAppendingPathExtension:@"wasm"]]);
+    if (!module) return nil;
+    *prefix = @[module];
+    return @"wasmkit";
+}
+
+static NSString *stock_command(const char *path, NSString **script, NSArray<NSString *> **prefix) {
     if (!path || !*path) return nil;
     NSString *input = [NSString stringWithUTF8String:path];
     NSString *name = input.lastPathComponent;
     if (!name.length || [name isEqualToString:@"."] || [name isEqualToString:@".."]) return nil;
     NSBundle *bundle = NSBundle.mainBundle;
+    NSString *app = stock_app_path();
     NSString *relative = [@"bin" stringByAppendingPathComponent:name];
     NSString *placeholder = [bundle.resourcePath stringByAppendingPathComponent:relative];
-    if (![input isEqualToString:name] && ![input isEqualToString:placeholder]) {
-        if (![input isEqualToString:[stock_app_path() stringByAppendingPathComponent:relative]]) return nil;
+    NSString *bin = [app stringByAppendingPathComponent:relative];
+    NSString *library = [app stringByAppendingPathComponent:[@"Library" stringByAppendingPathComponent:relative]];
+    BOOL search = [input isEqualToString:name] ||
+        ([input isEqualToString:placeholder] && ![placeholder isEqualToString:bin]);
+    BOOL libraryBin = [input isEqualToString:library];
+    if (!search && !libraryBin && ![input isEqualToString:bin]) {
+        // PATH search has already selected this exact executable. Never
+        // promote arbitrary paths, bare names, or a guest-supplied HOME.
+        if (!script || ![input hasPrefix:@"/"]) return nil;
+        NSString *home = script_home();
+        if (!home) return nil;
+#ifdef ASHELL_HOST_PANE
+        NSString *dir = installed_script_bin(home);
+#else
+        // The host checked the parents. A file bookmark need not grant stat
+        // on its parent directory.
+        NSString *dir = [home stringByAppendingPathComponent:@"Library/bin"];
+#endif
+        if (![input isEqualToString:[dir stringByAppendingPathComponent:name]]) return nil;
+        NSString *interpreter = stock_interpreter(input, YES, NO, prefix);
+        if (interpreter) *script = input;
+        return interpreter;
     }
     if (script && !name.pathExtension.length) {
-        // Only the enclosing app supplies the script. Neither APPDIR nor argv[0]
-        // can promote a non-executable user file to a shell command.
-        NSString *file = [stock_app_path() stringByAppendingPathComponent:relative];
-        struct stat st;
-        if (file && !lstat(file.fileSystemRepresentation, &st) && S_ISREG(st.st_mode) && st.st_size >= 10) {
-            int fd = open(file.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-            if (fd >= 0) {
-                char header[11];
-                ssize_t n = read(fd, header, sizeof header);
-                close(fd);
-                if ((n >= 10 && !memcmp(header, "#!/bin/sh\n", 10)) ||
-                    (n == 11 && !memcmp(header, "#! /bin/sh\n", 11))) {
-                    *script = file;
-                    return @"dash";
-                }
-            }
+        // Workers advertise both directories in their own bin. Only the
+        // enclosing app supplies the script, independent of APPDIR and argv[0].
+        NSString *file = libraryBin ? library : bin;
+        // A signed Wasm command wins unless the file is a legacy sh wrapper.
+        // Select the command before committing any interpreter arguments.
+        BOOL hasImage = !libraryBin && stock_wasm3_image(name) != nil;
+        NSString *interpreter = stock_interpreter(file, NO, hasImage, prefix);
+        if (!interpreter && hasImage) return name;
+        if (!interpreter && search) {
+            file = library;
+            interpreter = stock_interpreter(file, NO, NO, prefix);
+        }
+        if (interpreter) {
+            *script = file;
+            return interpreter;
         }
     }
+    if (libraryBin) return nil;
     // The host ships the actual module (for example bin/cowsay), not
     // the empty placeholder generated for the extension.
     if (![bundle.bundleURL.pathExtension isEqualToString:@"appex"] &&
@@ -219,7 +305,7 @@ static NSString *stock_command(const char *path, NSString **script) {
 }
 
 NSString *ashell_stock_command_name(const char *path) {
-    return stock_command(path, NULL);
+    return stock_command(path, NULL, NULL);
 }
 
 static NSString *stock_wasm3_image(NSString *name) {
@@ -230,18 +316,7 @@ static NSString *stock_wasm3_image(NSString *name) {
     // file for extensionless Wasm commands and explicit .wasm3 requests.
     NSArray *candidates = [name.pathExtension isEqualToString:@"wasm3"]
         ? @[name] : @[[name stringByAppendingPathExtension:@"wasm3"], name];
-    for (NSString *entry in candidates) {
-        NSString *image = [bin stringByAppendingPathComponent:entry];
-        struct stat info;
-        if (lstat(image.fileSystemRepresentation, &info) || !S_ISREG(info.st_mode) || info.st_size < 8) continue;
-        int fd = open(image.fileSystemRepresentation, O_RDONLY | O_CLOEXEC | O_NOFOLLOW);
-        if (fd < 0) continue;
-        unsigned char header[8];
-        ssize_t count = read(fd, header, sizeof header);
-        close(fd);
-        if (count == sizeof header && !memcmp(header, "\0asm\1\0\0\0", sizeof header)) return image;
-    }
-    return nil;
+    return wasm_image(bin, candidates);
 }
 
 static void close_stock_wasm3(void *handle) { dlclose(handle); }
@@ -303,7 +378,8 @@ int ashell_stock_arguments(const char *path, const char *const *argv, NSString *
                            NSString **script, NSMutableData **storage) {
     *script = nil;
     *storage = nil;
-    *command = stock_command(path, script);
+    NSArray<NSString *> *prefix = nil;
+    *command = stock_command(path, script, &prefix);
     if (!*command) return ENOENT;
     if (!argv || !argv[0]) return EINVAL;
     if (!*script && ![stock_wasm3_commands containsObject:*command]) return 0;
@@ -315,17 +391,24 @@ int ashell_stock_arguments(const char *path, const char *const *argv, NSString *
         if (count == INT_MAX - 1) return E2BIG;
         count++;
     }
-    size_t offset = *script ? 1 : 0;
-    *storage = [NSMutableData dataWithLength:(count + offset + 1) * sizeof(char *)];
+    size_t offset = *script ? 1 + prefix.count : 0;
+    size_t vectorBytes = (count + offset + 1) * sizeof(char *);
+    // Keep synthesized arguments alive across the return to exec or spawn.
+    size_t length = vectorBytes;
+    for (NSString *word in prefix) length += strlen(word.UTF8String) + 1;
+    *storage = [NSMutableData dataWithLength:length];
     if (!*storage) return ENOMEM;
     char **args = (*storage).mutableBytes;
-    if (*script) {
-        args[0] = "sh";
-        args[1] = (char *)(*script).fileSystemRepresentation;
-    } else {
-        args[0] = (char *)(*command).UTF8String;
+    args[0] = [*command isEqualToString:@"dash"] ? "sh" : (char *)(*command).UTF8String;
+    char *next = (char *)args + vectorBytes;
+    size_t index = 1;
+    for (NSString *word in prefix) {
+        size_t bytes = strlen(word.UTF8String) + 1;
+        args[index++] = memcpy(next, word.UTF8String, bytes);
+        next += bytes;
     }
-    memcpy(args + 1 + offset, argv + 1, count * sizeof(*args));
+    if (*script) args[index++] = (char *)(*script).fileSystemRepresentation;
+    memcpy(args + index, argv + 1, count * sizeof(*args));
     return 0;
 }
 
