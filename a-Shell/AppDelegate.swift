@@ -258,7 +258,9 @@ class AppDelegate: UIResponder, UIApplicationDelegate {
                 for name in ["llvmDictionary", "texCommandsDictionary", "luatexCommandsDictionary"] {
                     if let path = Bundle.main.path(forResource: name, ofType: "plist"),
                        let catalog = NSDictionary(contentsOfFile: path) as? [String: Any] {
-                        commands += " " + catalog.keys.sorted().joined(separator: " ")
+                        // Full workers have registered compiler entries that preserve argv and streams.
+                        let hostNames = catalog.keys.filter { $0 != "cc" && $0 != "clang" }
+                        commands += " " + hostNames.sorted().joined(separator: " ")
                     }
                 }
             }

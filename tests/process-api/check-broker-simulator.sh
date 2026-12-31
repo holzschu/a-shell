@@ -1,7 +1,7 @@
 #!/bin/bash
 # Compare two source directories with the same real ios_system Simulator runtime.
 set -euo pipefail
-if [[ $# != 6 && ( $# != 7 || ( ${7-} != --groups && ${7-} != --umask && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
+if [[ $# != 6 && ( $# != 7 || ( ${7-} != --host-compiler && ${7-} != --groups && ${7-} != --umask && ${7-} != --worker-endpoints && ${7-} != --logical-root && ${7-} != --command-terminal && ${7-} != --command-eof && ${7-} != --command-line-eof && ${7-} != --command-after-eof && ${7-} != --pane-hup-mask && ${7-} != --pane-hangup ) ) &&
       ( $# != 8 || ( ${7-} != --aot-host && ${7-} != --aot-host-null && ${7-} != --native-stock ) ) &&
       ( $# != 9 || ( ${7-} != --command-tty && ${7-} != --command-wasm-eof && ${7-} != --indexed-spawn && ${7-} != --spawn-setup && ${7-} != --directed-signals ) ) &&
       ( $# != 10 || ( ${7-} != --native-exec && ${7-} != --indexed && ${7-} != --indexed-sender && ${7-} != --indexed-receipt-poll && ${7-} != --indexed-pid && ${7-} != --aot-indexed && ${7-} != --aot-pause && ${7-} != --indexed-broker-tstp && ${7-} != --indexed-broker-jobs && ${7-} != --indexed-broker-resume ) ) &&
@@ -56,7 +56,7 @@ run_row() {
         printf F > "$home/Documents/two words; \$HOME"
     elif [[ $mode == indexed-scene-groups || $mode == scene-direct ]]; then
         cp "$indexed_image" "$home/Documents/image.wasm"
-    elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe ]]; then
+    elif [[ $mode == indexed-native-exec || $mode == indexed-native-pipe || $mode == indexed-pipe-eof ]]; then
         cp "$indexed_image" "$home/image.wasm"
     elif [[ $mode == indexed-spawn || $mode == spawn-setup || $mode == directed-signals ]]; then
         cp "$indexed_image" "$home/image.wasm"
@@ -94,6 +94,14 @@ build_row "$red" "$proof/red" ${red_flags[@]+"${red_flags[@]}"} > "$proof/red-bu
 build_row "$green" "$proof/green" > "$proof/green-build.log" 2>&1
 printf '%s\n' "$sim" > "$proof/simulator-uuid"
 shasum -a 256 "$product/ios_system.framework/ios_system" > "$proof/runtime.sha256"
+if [[ ${7-} == --host-compiler ]]; then
+    for row in red green; do
+        plutil -insert cc -json '["MAIN","compiler_fixture","","file"]' "$proof/$row/commandDictionary.plist"
+    done
+    run_row "$proof/red" host-compiler 87 'host compiler broker unavailable' host-compiler
+    run_row "$proof/green" host-compiler 0 process-host-compiler-ok host-compiler
+    exit 0
+fi
 if [[ ${7-} == --native-stock ]]; then
     for row in red green; do
         ditto "$8" "$proof/$row/Frameworks/text.framework"
@@ -247,6 +255,7 @@ if [[ ${7-} == --native-exec ]]; then
     run_row "$proof/green" indexed-native-exec 0 'indexed native fork/exec/wait: PASS' indexed-native-exec
     run_row "$proof/green" scene-direct 0 ' two words; $HOME' scene-direct
     run_row "$proof/green" indexed-scene-groups 0 'scene process group: PASS' indexed-scene-groups
+    run_row "$proof/green" indexed-pipe-eof 0 'indexed pipe EOF: PASS' indexed-pipe-eof
     run_row "$proof/green" indexed-native-pipe 0 'indexed native fork/exec/wait: PASS' indexed-native-pipe
     run_row "$proof/green" tracked 0 process-broker-admission-ok
     exit 0

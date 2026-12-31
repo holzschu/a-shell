@@ -1,0 +1,37 @@
+#!/bin/sh
+# Clang's WASI driver supplies the output as its final "-o FILE" pair.
+set -eu
+
+# The driver owns the scratch directory and renames the finished file.
+work=$1
+shift
+for arg do
+    output=$arg
+done
+if [ "$output" = /dev/null ]; then
+    wasm-ld "$@"
+    exit $?
+fi
+postlink=$HOME/Library/ashell-posix-sdk/tools/ashell-postlink
+if [ ! -r "$postlink" ]; then
+    echo "ashell-wasm-link: missing fork post-link launcher: $postlink" >&2
+    exit 1
+fi
+
+# LLD uses the last -o. Keep its original argv intact, including SDK response files.
+mkdir "$work/raw"
+linked="$work/raw/${output##*/}"
+if [ "$output" = - ]; then
+    linked="$work/raw/stdout.wasm"
+fi
+wasm-ld "$@" -o "$linked"
+sh "$postlink" "$linked" "$work/final.wasm"
+if [ ! -s "$work/final.wasm" ]; then
+    echo 'ashell-wasm-link: ashell-postlink did not produce an output module' >&2
+    exit 1
+fi
+if [ "$output" = - ]; then
+    cat "$work/final.wasm"
+else
+    chmod +x "$work/final.wasm"
+fi

@@ -131,7 +131,7 @@ final class ShellWorkerPool {
                     }
                     let connection = try process.makeXPCConnection()
                     connection.exportedInterface = ashell_spawn_broker_wire_interface()
-                    connection.exportedObject = ashell_spawn_broker()
+                    connection.exportedObject = ashell_worker_spawn_broker(connection)
                     slots[key] = .connected(generation, process, connection, nil)
                     return connection
                 } catch {

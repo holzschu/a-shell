@@ -1,6 +1,8 @@
 #pragma once
 #import "PaneWire.h"
 #include "ProcessGrantWire.h"
+#include <stdint.h>
+#include <string.h>
 #include "ProcessWindow.h"
 
 // Shared by the host and the extension. The worker passes its synchronous
@@ -28,15 +30,20 @@ static int submit_indexed_child(id<AShellSpawnBrokerWire> broker, BOOL spawn, NS
         NSMutableArray<NSString *> *environment = [NSMutableArray new];
         for (size_t i = 0; argv[i]; i++) {
             if (i == 256) return E2BIG;
-            NSString *value = [NSString stringWithUTF8String:argv[i]];
+            NSString *value = ashell_process_string(argv[i], strlen(argv[i]));
             if (!value) return EILSEQ;
             [arguments addObject:value];
         }
+        size_t entryLimit = stock ? ASHELL_NATIVE_SPAWN_ENV_ENTRY_LIMIT : 256;
+        size_t remaining = stock ? ASHELL_NATIVE_SPAWN_ENV_BYTE_LIMIT : SIZE_MAX;
         for (size_t i = 0; envp && envp[i]; i++) {
-            if (i == 256) return E2BIG;
-            NSString *value = [NSString stringWithUTF8String:envp[i]];
+            if (i == entryLimit) return E2BIG;
+            size_t length = strnlen(envp[i], remaining);
+            if (length == remaining) return E2BIG;
+            NSString *value = ashell_process_string(envp[i], length);
             if (!value) return EILSEQ;
             [environment addObject:value];
+            remaining -= length + 1;
         }
         AShellProcessWindow window = ashell_process_window(envp);
         NSString *path = stock ? nil : [NSString stringWithUTF8String:cwd];
@@ -129,7 +136,18 @@ static void release_indexed_fork(void *job) {
     if (job) CFRelease(job);
 }
 
-static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *path, int cwd,
+static const char *native_stock_spawn_path(const char *path) {
+    // Resolve the conventional shell path through the registered placeholder.
+    return path && strcmp(path, "/bin/sh") == 0 ? "sh" : path;
+}
+
+__attribute__((used, visibility("default"))) int ashell_wasi_check_stock_command(const char *path) {
+    @autoreleasepool {
+        return ashell_stock_spawn_name(native_stock_spawn_path(path)) ? 0 : ENOENT;
+    }
+}
+
+static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *path, int cwd, int root,
         const char *const *argv, const char *const *envp, const int streams[3], void **job, int *pid) {
     if (job) *job = NULL;
     if (pid) *pid = 0;
@@ -138,12 +156,13 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
         NSString *name = nil;
         NSString *script __attribute__((objc_precise_lifetime)) = nil;
         NSMutableData *storage __attribute__((objc_precise_lifetime)) = nil;
-        int error = ashell_stock_arguments(path, argv, &name, &script, &storage);
+        int error = ashell_stock_arguments(native_stock_spawn_path(path), argv, &name, &script, &storage);
         if (error) return error;
         ashell_process_grant_slot slots[] = {
             {{streams[0], 0, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_READ}, NULL},
             {{streams[1], 1, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
             {{streams[2], 2, ASHELL_GRANT_ACCESS_EXPLICIT | ASHELL_GRANT_WRITE}, NULL},
+            {{root, INT_MAX, ASHELL_GRANT_DIRECTORY}, "/"},
         };
         if (cwd < 0) return EBADF;
         for (int i = 0; i < 3; i++) {
@@ -151,7 +170,9 @@ static int submit_native_stock(id<AShellSpawnBrokerWire> broker, const char *pat
             if (flags < 0) return errno;
             if ((flags & O_ACCMODE) == (i == 0 ? O_WRONLY : O_RDONLY)) return EBADF;
         }
-        return submit_indexed_child(broker, NO, name, storage ? (const char *const *)storage.bytes : argv, NULL, envp, slots, 3, cwd, -1, -1, NULL, job, pid);
+        return submit_indexed_child(broker, NO, name,
+            storage ? (const char *const *)storage.bytes : argv, NULL, envp,
+            slots, root < 0 ? 3 : 4, cwd, -1, -1, NULL, job, pid);
     }
 }
 

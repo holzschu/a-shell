@@ -173,8 +173,17 @@ grep -Fqx 'runtime help' "$fixture/Neovim/nvim/doc/help.txt"
 grep -q '^fixture-help[[:space:]]*help.txt' "$fixture/Neovim/nvim/doc/tags"
 prepare
 
-# A linked help directory or output file must not be used to write the index.
 cp "$fixture/manifest.json" "$fixture/regular-runtime.json"
+# Full's llvm-22 sysroot cannot use LLVM 14, even if the release has both slices.
+# Keep the malformed release in the cache so accidental selection fails offline.
+jq --arg sha "$malformed" '.artifacts.fork.required = true |
+  .releases.Second = {sha256: $sha, url: "https://example.invalid/malformed.zip"}' \
+  "$fixture/regular-runtime.json" > "$fixture/manifest.json"
+prepare
+cmp "$fixture/Staged/Second.xcframework/ios-sim/libFixture.a" "$fixture/Vendor/Second.xcframework/ios-sim/libFixture.a"
+cp "$fixture/regular-runtime.json" "$fixture/manifest.json"
+
+# A linked help directory or output file must not be used to write the index.
 for link in doc tags; do
   runtime_root="$fixture/$link/nvim"
   mkdir -p "$runtime_root/text"

@@ -114,15 +114,15 @@ jobs:
           path: ${{ runner.temp }}/posix-apps
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: demrom/a-Shell-commands
-          ref: e1533a49bbe2d412a7d73e3f8bfa3efb287b1567
+          repository: holzschu/a-Shell-commands
+          ref: b681907a72121a10ed265a5e9d187cc6f5c5e052
           path: .build/posix-commands
           sparse-checkout: rust-pkg
           persist-credentials: false
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
-          repository: demrom/a-shell
-          ref: 3d2e0c61653966bf7210168dc082f278368f915b
+          repository: holzschu/a-shell
+          ref: 0ce9e2441a4182a4ca50c1348188521efc088c14
           path: .build/posix-overlay
           sparse-checkout: wasm-process
           persist-credentials: false

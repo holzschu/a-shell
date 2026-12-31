@@ -481,6 +481,10 @@ def stage(root, manifest, scheme, platform, dry_run):
         release = data["releases"].get(name)
         choices = [(release, None)] if release else []
         if name in artifacts:
+            # A versioned toolchain must stay together, even when a legacy
+            # release in the SwiftPM manifest has a compatible architecture.
+            if artifacts[name][0].get("required"):
+                choices.clear()
             choices.append(artifacts[name])
         if choices:
             options[path] = (name, choices)

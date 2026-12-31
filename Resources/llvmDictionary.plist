@@ -32,8 +32,8 @@
 	</array>
 	<key>wasm-ld</key>
 	<array>
-		<string>lld.framework/lld</string>
-		<string>main</string>
+		<string>MAIN</string>
+		<string>ashellWasmLinker</string>
 		<string></string>
 		<string>file</string>
 	</array>
@@ -58,10 +58,17 @@
 		<string></string>
 		<string>file</string>
 	</array>
+	<key>cc</key>
+	<array>
+		<string>MAIN</string>
+		<string>ashellClang</string>
+		<string></string>
+		<string>file</string>
+	</array>
 	<key>clang</key>
 	<array>
-		<string>clang.framework/clang</string>
-		<string>main</string>
+		<string>MAIN</string>
+		<string>ashellClang</string>
 		<string></string>
 		<string>file</string>
 	</array>
