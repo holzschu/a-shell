@@ -462,6 +462,26 @@ def report(scheme, platform, result):
             stream.write(body)
 
 
+def build_ssh_server(root, directory, archive, options, platform):
+    _, sdk, archs = DESTINATIONS[platform]
+    inputs = directory / "ssh-inputs"
+    inputs.mkdir()
+    (inputs / "libssh-0.12.2.tar.xz").symlink_to(archive.resolve())
+    for name in ("ios_system", "openssl"):
+        path = next((p for p in options if p.name == f"{name}.xcframework"), None)
+        if path is None:
+            raise InputError(f"SSHServer requires {name}.xcframework")
+        library = select_library(root / path, platform, archs)
+        (inputs / library.name).symlink_to(library.resolve())
+    output = directory / "ssh-build"
+    subprocess.run(
+        ["bash", root / "SSHServer/build.sh", sdk, inputs, output, inputs], check=True
+    )
+    product = output / "sdk/SSHServer.framework"
+    verify_archs(product / "SSHServer", archs)
+    return product
+
+
 def stage(root, manifest, scheme, platform, dry_run):
     data = json.loads(manifest.read_text())
     paths = required_paths(root, scheme) | {
@@ -473,8 +493,14 @@ def stage(root, manifest, scheme, platform, dry_run):
         for name, member in artifact["frameworks"].items()
     }
     missing, options = {}, {}
+    ssh = Path("SSHServer/build/sdk/SSHServer.framework")
+    libssh = data.get("sources", {}).get("libssh")
     for path in sorted(paths):
         checkout_path(root, path)
+        if path == ssh and libssh:
+            if dry_run:
+                print(path)
+            continue
         name = path.stem
         if name not in data["releases"] and name not in artifacts:
             name = python_a_source(path) or name
@@ -558,6 +584,9 @@ def stage(root, manifest, scheme, platform, dry_run):
                 ) as error:
                     missing[path] = str(error)
                     break
+        if not missing and ssh in paths:
+            product = build_ssh_server(root, Path(directory), get_archive(libssh), options, platform)
+            install(root, ssh, product, owned, owned_file)
         if not missing:
             stage_resources(
                 root,
